@@ -72,6 +72,12 @@ describe('Timeline (espera em segundo plano, OPE-216)', () => {
   })
 })
 
+/** Rolagem do usuário: o gesto (roda) antes do evento de rolagem (OPE-188: só ela solta o acompanhamento). */
+const userScroll = (element: HTMLElement) => {
+  fireEvent.wheel(element)
+  fireEvent.scroll(element)
+}
+
 describe('Timeline (scroll)', () => {
   it('acompanha o fim mesmo quando um item do meio cresce (fim de turno)', () => {
     // Regressão: o `turn-end` atualiza um item do meio — a quantidade de itens e o último item
@@ -99,7 +105,7 @@ describe('Timeline (scroll)', () => {
     const { container, rerender } = render(<Timeline timeline={state([text('x1', 'a')])} running />)
     const layout = stubLayout(scrollContainer(container), { scrollHeight: 1000, clientHeight: 200 })
 
-    fireEvent.scroll(scrollContainer(container))
+    userScroll(scrollContainer(container))
     expect(toBottomButton()).not.toBeNull()
 
     layout.scrollHeight = 1400
@@ -112,7 +118,7 @@ describe('Timeline (scroll)', () => {
   it('o botão volta ao fim e retoma o acompanhamento', () => {
     const { container, rerender } = render(<Timeline timeline={state([text('x1', 'a')])} running />)
     const layout = stubLayout(scrollContainer(container), { scrollHeight: 1000, clientHeight: 200 })
-    fireEvent.scroll(scrollContainer(container))
+    userScroll(scrollContainer(container))
 
     fireEvent.click(toBottomButton()!)
     expect(layout.scrollTop).toBe(1000)
@@ -143,7 +149,7 @@ describe('Timeline (scroll)', () => {
       expect(layout.scrollTop).toBe(1500)
 
       layout.scrollTop = 0
-      fireEvent.scroll(element)
+      userScroll(element)
       layout.scrollHeight = 1900
       callbacks[0]!()
       expect(layout.scrollTop).toBe(0)
@@ -157,11 +163,28 @@ describe('Timeline (scroll)', () => {
     const element = scrollContainer(container)
     const layout = stubLayout(element, { scrollHeight: 1000, clientHeight: 200 })
 
-    fireEvent.scroll(element)
+    userScroll(element)
     expect(toBottomButton()).not.toBeNull()
 
     layout.scrollTop = 1000 - 200 - 10
     fireEvent.scroll(element)
     expect(toBottomButton()).toBeNull()
+  })
+
+  it('OPE-188 regressão: rolagem que não veio do usuário (a lista virtual voltando ao topo ao montar) não solta o fim', () => {
+    const { container, rerender } = render(<Timeline timeline={state([text('x1', 'a')])} running />)
+    const element = scrollContainer(container)
+    const layout = stubLayout(element, { scrollHeight: 1000, clientHeight: 200 })
+    layout.scrollTop = 1000
+
+    // O virtualizador rola para 0 por conta própria: sem gesto, a saída volta ao fim e o botão não aparece.
+    layout.scrollTop = 0
+    fireEvent.scroll(element)
+    expect(layout.scrollTop).toBe(1000)
+    expect(toBottomButton()).toBeNull()
+
+    layout.scrollHeight = 1600
+    rerender(<Timeline timeline={state([text('x1', 'a e mais')])} running />)
+    expect(layout.scrollTop).toBe(1600)
   })
 })
