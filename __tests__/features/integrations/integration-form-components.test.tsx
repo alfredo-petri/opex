@@ -31,7 +31,7 @@ import type { PublicDraft } from "@nandobfer/integracoes/react"
 import { buildIntegrationUpdateSchema, type SecretAction } from "@nandobfer/integracoes"
 import type { IntegrationDetailDto } from "@nandobfer/integracoes"
 
-function SecretHarness({ configured, onAction, multiline }: { configured: boolean; onAction: (a: SecretAction | undefined) => void; multiline?: boolean }) {
+function SecretHarness({ configured, onAction, multiline, onReveal }: { configured: boolean; onAction: (a: SecretAction | undefined) => void; multiline?: boolean; onReveal?: () => Promise<string> }) {
     const [action, setAction] = useState<SecretAction | undefined>()
     return (
         <SecretField
@@ -43,26 +43,35 @@ function SecretHarness({ configured, onAction, multiline }: { configured: boolea
                 onAction(next)
             }}
             encryptionAvailable
+            onReveal={onReveal}
         />
     )
 }
 
+// Campo privado da lib ≥ 0.7.0: sem o lápis, o campo inteiro (`role="button"`, "Substituir/Definir <campo>") abre a edição.
 describe("SecretField (issue #604)", () => {
     it("nunca mostra o valor salvo, só que está configurado", () => {
         render(<SecretHarness configured onAction={vi.fn()} />)
         expect(screen.getByText("Configurado")).toBeTruthy()
         expect(screen.queryByRole("textbox")).toBeNull()
+        expect(screen.queryByRole("button", { name: "Visualizar" })).toBeNull()
     })
 
-    it("substituir abre um campo vazio e emite a ação set", () => {
+    it("clicar no campo abre um campo vazio e emite a ação set", () => {
         const onAction = vi.fn()
         render(<SecretHarness configured onAction={onAction} />)
-        fireEvent.click(screen.getByRole("button", { name: "Substituir" }))
+        fireEvent.click(screen.getByRole("button", { name: "Substituir senha" }))
         const input = screen.getByPlaceholderText(/Novo valor/) as HTMLInputElement
         expect(input.value).toBe("")
         expect(input.getAttribute("type")).toBe("password")
         fireEvent.change(input, { target: { value: "nova" } })
         expect(onAction).toHaveBeenLastCalledWith({ action: "set", value: "nova" })
+    })
+
+    it("Enter no campo também abre a edição", () => {
+        render(<SecretHarness configured onAction={vi.fn()} />)
+        fireEvent.keyDown(screen.getByRole("button", { name: "Substituir senha" }), { key: "Enter" })
+        expect(screen.getByPlaceholderText(/Novo valor/)).toBeTruthy()
     })
 
     it("limpar marca a remoção e desfazer volta a manter", () => {
@@ -75,17 +84,33 @@ describe("SecretField (issue #604)", () => {
         expect(onAction).toHaveBeenLastCalledWith(undefined)
     })
 
-    it("ações são botões somente-ícone com rótulo acessível", () => {
+    it("ações são botões somente-ícone com rótulo acessível; não existe mais o botão Substituir à parte", () => {
         render(<SecretHarness configured onAction={vi.fn()} />)
-        const substituir = screen.getByRole("button", { name: "Substituir" })
-        expect(substituir.textContent).toBe("")
         expect(screen.getByRole("button", { name: "Limpar" }).textContent).toBe("")
+        expect(screen.queryByRole("button", { name: "Substituir" })).toBeNull()
+    })
+
+    it("Visualizar busca o valor salvo na hora e Ocultar esconde de novo", async () => {
+        const onReveal = vi.fn(async () => "s3gredo")
+        render(<SecretHarness configured onAction={vi.fn()} onReveal={onReveal} />)
+        expect(screen.queryByText("s3gredo")).toBeNull()
+        fireEvent.click(screen.getByRole("button", { name: "Visualizar" }))
+        expect(await screen.findByText("s3gredo")).toBeTruthy()
+        expect(onReveal).toHaveBeenCalledTimes(1)
+        expect(screen.queryByPlaceholderText(/Novo valor/)).toBeNull()
+        fireEvent.click(screen.getByRole("button", { name: "Ocultar" }))
+        expect(screen.queryByText("s3gredo")).toBeNull()
+    })
+
+    it("sem valor configurado não oferece Visualizar, mesmo com onReveal", () => {
+        render(<SecretHarness configured={false} onAction={vi.fn()} onReveal={vi.fn(async () => "x")} />)
+        expect(screen.queryByRole("button", { name: "Visualizar" })).toBeNull()
     })
 
     it("campo de várias linhas (chave privada SSH) usa área de texto e preserva as quebras", () => {
         const onAction = vi.fn()
         render(<SecretHarness configured={false} multiline onAction={onAction} />)
-        fireEvent.click(screen.getByRole("button", { name: "Definir" }))
+        fireEvent.click(screen.getByRole("button", { name: "Definir senha" }))
         const area = screen.getByPlaceholderText(/Cole senha/)
         expect(area.tagName).toBe("TEXTAREA")
         fireEvent.change(area, { target: { value: "-----BEGIN\nabc\n-----END" } })
@@ -94,7 +119,7 @@ describe("SecretField (issue #604)", () => {
 
     it("sem valor configurado oferece Definir e não oferece Limpar", () => {
         render(<SecretHarness configured={false} onAction={vi.fn()} />)
-        expect(screen.getByRole("button", { name: "Definir" })).toBeTruthy()
+        expect(screen.getByRole("button", { name: "Definir senha" })).toBeTruthy()
         expect(screen.queryByRole("button", { name: "Limpar" })).toBeNull()
     })
 })

@@ -6,6 +6,7 @@ import React from "react"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { IntegrationListItemDto } from "@nandobfer/integracoes/modules/core/dto"
+import { framerMotionMock } from "../../helpers/framer-motion"
 
 const mocks = vi.hoisted(() => ({ useIntegrations: vi.fn(), testDialog: vi.fn(), debugDialog: vi.fn() }))
 
@@ -24,18 +25,7 @@ vi.mock("@nandobfer/integracoes/modules/react/central/IntegrationDebugDialog", a
         return null
     },
 }))(importOriginal)) as Record<string, unknown>), }))
-vi.mock("framer-motion", () => {
-    const MOTION_PROPS = new Set(["initial", "animate", "exit", "variants", "transition", "whileTap", "layout"])
-    const passthrough = (tag: string) =>
-        function Motion({ children, ...props }: Record<string, unknown> & { children?: React.ReactNode }) {
-            const domProps = Object.fromEntries(Object.entries(props).filter(([key]) => !MOTION_PROPS.has(key)))
-            return React.createElement(tag, domProps, children)
-        }
-    return {
-        AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-        motion: { ul: passthrough("ul"), li: passthrough("li"), span: passthrough("span"), div: passthrough("div") },
-    }
-})
+vi.mock("framer-motion", () => framerMotionMock())
 
 import { IntegrationList } from "@nandobfer/integracoes/modules/react/central/IntegrationList"
 
@@ -51,6 +41,7 @@ const item = (overrides: Partial<IntegrationListItemDto>): IntegrationListItemDt
 
 beforeEach(() => {
     vi.clearAllMocks()
+    window.history.replaceState(null, "", "/integracoes")
 })
 
 describe("IntegrationList", () => {
@@ -114,5 +105,62 @@ describe("IntegrationList", () => {
         mocks.useIntegrations.mockReturnValue({ data: undefined, isLoading: false, isError: true })
         render(<IntegrationList />)
         expect(screen.getByText("Não foi possível carregar as integrações.")).toBeTruthy()
+    })
+})
+
+// Filtros da lista (lib ≥ 0.7.2): vêm prontos da biblioteca, com o estado na URL.
+describe("IntegrationList — filtros da biblioteca", () => {
+    const list = [
+        item({}),
+        item({ id: "engramind", name: "Engramind", description: "Memórias", source: "app" }),
+        item({ id: "ai", name: "Inteligência Artificial", description: "Provedores de IA" }),
+    ]
+
+    it("mostra o cartão Filtros na lista principal", () => {
+        mocks.useIntegrations.mockReturnValue({ data: list, isLoading: false })
+        render(<IntegrationList />)
+        expect(screen.getByText("Filtros")).toBeTruthy()
+        expect(screen.getByText("Pusher")).toBeTruthy()
+        expect(screen.getByText("Engramind")).toBeTruthy()
+    })
+
+    it("a busca da URL ignora acentos e recorta a lista", () => {
+        window.history.replaceState(null, "", "/integracoes?busca=inteligencia")
+        mocks.useIntegrations.mockReturnValue({ data: list, isLoading: false })
+        render(<IntegrationList />)
+        expect(screen.getByText("Inteligência Artificial")).toBeTruthy()
+        expect(screen.queryByText("Pusher")).toBeNull()
+        expect(screen.queryByText("Engramind")).toBeNull()
+    })
+
+    it("a origem da URL filtra Biblioteca ou Próprio", () => {
+        window.history.replaceState(null, "", "/integracoes?origem=app")
+        mocks.useIntegrations.mockReturnValue({ data: list, isLoading: false })
+        render(<IntegrationList />)
+        expect(screen.getByText("Engramind")).toBeTruthy()
+        expect(screen.queryByText("Pusher")).toBeNull()
+    })
+
+    it("sem resultado mostra o estado vazio e Limpar filtros volta a lista inteira", () => {
+        window.history.replaceState(null, "", "/integracoes?busca=zzzzqqqq")
+        mocks.useIntegrations.mockReturnValue({ data: list, isLoading: false })
+        render(<IntegrationList />)
+        expect(screen.getByText("Nenhuma integração encontrada com esses filtros")).toBeTruthy()
+        expect(screen.queryByText("Pusher")).toBeNull()
+        const clear = screen.getAllByRole("button", { name: "Limpar filtros" })
+        fireEvent.click(clear[clear.length - 1]!)
+        expect(screen.getByText("Pusher")).toBeTruthy()
+        expect(window.location.search).toBe("")
+    })
+
+    it("a lista das filhas (parentId) não tem filtros", () => {
+        window.history.replaceState(null, "", "/integracoes/ia?busca=zzzzqqqq")
+        mocks.useIntegrations.mockReturnValue({
+            data: [item({ id: "ai", name: "Inteligência Artificial" }), item({ id: "ai_gemini", name: "Gemini", parent: "ai" })],
+            isLoading: false,
+        })
+        render(<IntegrationList parentId="ai" />)
+        expect(screen.queryByText("Filtros")).toBeNull()
+        expect(screen.getByText("Gemini")).toBeTruthy()
     })
 })

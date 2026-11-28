@@ -1055,7 +1055,8 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
   `OpexScopeProvider`, `VirtualStack`; `chat/` (com `OpexSessionWatches`), `jobs/`, `watches/` (aba Observações),
   `scheduled/` (peças compartilhadas das abas Jobs e Observações: `AgentOriginFilter`, `AgentScheduledRow`), `settings/` (com `settings/mcp/`, `settings/skills/` e `ToolConfirmMeta`) e `settings/client/` (com
   `ClienteOpexMcpCard`). O campo secreto somente-escrita é `SecretValueInput`
-  (`src/components/ui/secret-value-input.tsx`), compartilhado com `SecretField` das Integrações.
+  (`src/components/ui/secret-value-input.tsx`, cópia do Opex sem Visualizar; o `SecretField` das Integrações usa o da
+  lib `@nandobfer/integracoes`).
 - Pontos de montagem: `AppSidebar` (`footerItems`), `AppShell` (`sidebarFooterItems`),
   `AppLayoutShell`, `AiEditorForm`/`AI_TABS`, `prepareModel`/`PreparedModel` exportados de
   `@nandobfer/integracoes/modules/integrations/ia/ai/stream`, `loadFeature`/`availability`/`assertCatalog`/`persistFeature`/

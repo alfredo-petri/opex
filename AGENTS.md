@@ -39,8 +39,9 @@ sem pedido explícito.
 - **O app só pode ser exposto à internet atrás do login** (dono ou usuário de cliente). Outros
   sistemas acessam endpoints públicos por **token de sistema** (Integrações › API interna).
 - Credenciais de serviços externos (ex.: token do GitHub, chaves dos provedores de IA) ficam como
-  **campo privado da integração** (cifrado no banco); nunca no código, no navegador ou em `.env`
-  versionado.
+  **campo privado da integração** (cifrado no banco); nunca no código ou em `.env` versionado. No
+  navegador, o valor só aparece pelo "Visualizar" explícito do dono no campo privado da central (buscado
+  na hora, fora de cache, auditado como `REVELAR_SEGREDO`; OPE-223).
 - **Configuração de integrações só pela tela `/integracoes`**: integração ou campo novo **não**
   declara `env` nem ganha variável no `.env`/`.env.example` (o `env` legado existe só nas
   integrações herdadas do CRM).
@@ -409,7 +410,9 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
   instalada por `github:nandobfer/integracoes#vX.Y.Z`, `dist/` versionado; OPE-212): lista, página, campos,
   segredos, teste, debug, explorador, agendador e rotas da central, mais Pusher, SMTP, Storage S3, Gotenberg, GitHub, Crons,
   API interna e a camada de IA; o Opex registra os adaptadores em `src/features/integrations/registry/`
-  (`aicontext/modules/integrations.md`)
+  (`aicontext/modules/integrations.md`). A interface da lib usa o pacote único `radix-ui` (dependência de par
+  exigida pela lib ≥ 0.6.0, ao lado dos `@radix-ui/react-*` do Opex); partes de diálogo passadas para um diálogo
+  da lib vêm de `@nandobfer/integracoes/modules/react/ui/dialog`
 - Integrações: terminal de logs com `@xterm/xterm` (+ `@xterm/addon-fit`, `@xterm/addon-search`),
   Swagger UI via `swagger-ui-dist` (CDN)
 
@@ -513,7 +516,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
 2. Não introduzi autenticação, permissões nem multiempresa **no app do dono** sem pedido explícito.
    (Usuários e a flag `admin` por vínculo existem só no portal do cliente.)
 3. Mantive tipos, validação, auditoria e logging quando aplicável.
-4. Segredos (tokens, JWT) ficaram só em campo privado de integração, nunca no cliente.
+4. Segredos (tokens, JWT) ficaram só em campo privado de integração, nunca no cliente (exceção: o
+   "Visualizar" auditado do campo privado da central).
 5. Segui o fluxo obrigatório da seção 4 (implementar → documentar → testar).
 6. Escrevi testes Vitest cobrindo a mudança (ou justifiquei explicitamente por que não).
    Executei apenas os testes específicos do código afetado (`vitest run <arquivos>`, `related`

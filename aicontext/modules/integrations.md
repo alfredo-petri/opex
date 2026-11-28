@@ -33,7 +33,7 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
     (`OPEX_CLIENT_ADAPTERS`) e o `OpexIntegrationsProvider` (montado no `app/layout.tsx`);
   - `config-map.ts`: `IntegrationConfigMap` (valores resolvidos tipados por id).
 - **Comuns da biblioteca**: Pusher, API interna, Crons, GitHub, Inteligência Artificial (hub, 8 provedores,
-  provedores customizados, PTAX e models.dev), SMTP, Storage S3 e Gotenberg (PDF) (OPE-217, lib `v0.5.0`). **Do Opex**
+  provedores customizados, PTAX e models.dev), SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.7.3` desde a OPE-223). **Do Opex**
   (`src/features/integrations/adapters/`): Clientes (`orcamentos`), Builder Machine, Engramind, Evolution API e Google Drive (em
   desenvolvimento); e as **extensões** das comuns: rotas do GitHub (vínculos, mapeamento, sincronização),
   tokens e escopos da API interna, todas as rotinas do Opex nos Crons (abas **Jobs** e **Observações** do
@@ -72,6 +72,12 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   `integration_cron_jobs`, `api_tokens` e as de IA), mesmos campos, cifra e ids, mesmos canais e eventos
   Pusher. A única coleção nova é `ai_custom_providers`. Os modelos vêm de `@nandobfer/integracoes/mongoose`.
 - **Integrações-filhas** (`parent`): somem da lista e aparecem dentro da página da mãe.
+- **Filtros da lista** (lib ≥ 0.7.2, OPE-223, vindos prontos da biblioteca): o cartão "Filtros" mostra o
+  contador de registros e a busca local (nome, descrição e id), que tolera erro de digitação, ignora acentos e
+  espera 500 ms de pausa. Também filtra por Origem (Biblioteca/Próprio), Situação da conexão e Configuração.
+  O estado fica na URL (`busca`, `origem`, `situacao`, `config`, sem os valores padrão). Os itens "Em
+  desenvolvimento" só entram na busca. Sem resultado, aparece o estado vazio com "Limpar filtros". A lista das
+  filhas (`parentId`, ex.: provedores da IA) fica sem filtros. O Opex não reimplementa nada disso.
 - **Em desenvolvimento** (`status: "in-development"`): `google_drive` (fonte de tarefas a partir de
   planilhas do Google Sheets), na lista com o selo, sem ações nem página.
 - ⚠️ **Sem `.env` para integrações novas**: só as herdadas do CRM (Pusher, Crons) têm `env` legado.
@@ -88,8 +94,20 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   **`INTEGRATIONS_ENCRYPTION_KEY`**. Aceita qualquer texto não vazio: base64 de 32 bytes ou hex de
   64 caracteres são usados diretamente; outro valor é derivado com SHA-256 (recomendado
   `openssl rand -base64 32`). Valor persistido: `{ v, iv, tag, ct }`.
-- **Somente escrita**: a API nunca devolve o valor, só `{ configured, source: db|env|none,
-  unreadable }`. A tela mostra "Configurado ••••" com botões Substituir/Definir, Limpar e Desfazer.
+- **Fora do DTO**: o detalhe nunca traz o valor, só `{ configured, source: db|env|none, unreadable }`. A tela
+  mostra "Configurado ••••" (lib ≥ 0.7.0): o **campo inteiro** é o botão de edição (`role="button"`, rótulo
+  "Substituir <campo>"/"Definir <campo>", clique, Enter ou Espaço), sem lápis à parte; Limpar e Desfazer seguem
+  como botões de ícone, e o motivo de bloqueio (sem chave de criptografia) vai para a dica do próprio campo.
+- **Visualizar** (lib ≥ 0.6.0, OPE-223, decisão do dono): o olho busca o valor salvo só no clique
+  (`POST /api/integrations/:id/secrets/:key/reveal`, `Cache-Control: no-store`, do banco ou do `.env`) e o mostra
+  apenas no estado do campo, com Ocultar e Copiar; nunca entra no cache do TanStack Query. A lib audita com a ação
+  `REVELAR_SEGREDO` (`campo` e `origem`, nunca o valor; a ação está em `ACOES_AUDITORIA`) e o log não leva o valor.
+  Campos de chaveiro e gerenciados pelo card são recusados. O Opex não injeta o gancho `permissions`, então o dono
+  tem todas as capacidades (`FULL_CAPABILITIES`). O campo privado próprio do Opex (`SecretValueInput` de
+  `src/components/ui/secret-value-input.tsx`, MCPs do Agente Opex e Engramind) não tem Visualizar.
+- **Diálogos da lib** usam o pacote `radix-ui` (dependência de par, lib ≥ 0.6.0), que é outra cópia do Radix: as
+  partes passadas para dentro de um diálogo da lib (título, descrição, fechar) vêm de
+  `@nandobfer/integracoes/modules/react/ui/dialog`, nunca de `@/components/ui/dialog` (ex.: `PluginDebugDialog`).
 - PATCH de segredo: `{ action: "set", value }` criptografa; `{ action: "clear" }` grava `null`;
   ausente mantém. Sem chave → **409** "configure INTEGRATIONS_ENCRYPTION_KEY".
 - Auditoria (`entidade: "Integracao"`, ator `local`) registra os campos públicos alterados e, para

@@ -1,6 +1,8 @@
 "use client"
 
-import { DialogClose, DialogDescription, DialogTitle } from "@/components/ui/dialog"
+// Título, descrição e fechar vêm do diálogo da lib: o `DebugLogsDialog` usa o `radix-ui` dela (lib ≥ 0.6.0), e as
+// partes do `@/components/ui/dialog` do Opex (outro `@radix-ui/react-dialog`) não enxergam esse contexto.
+import { DialogClose, DialogDescription, DialogTitle } from "@nandobfer/integracoes/modules/react/ui/dialog"
 import { DebugConsoleCloseButton } from "@nandobfer/integracoes/react"
 import { DebugLogsDialog } from "@nandobfer/integracoes/react"
 import { PluginDebugConsole } from "./PluginDebugConsole"

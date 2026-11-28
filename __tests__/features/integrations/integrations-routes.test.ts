@@ -63,7 +63,8 @@ describe('GET /api/integrations', () => {
     const body = await res.json()
     expect(res.status).toBe(200)
     expect(body.data.map((i: { id: string }) => i.id)).toEqual(['pusher', 'crons'])
-    expect(mocks.listIntegrations).toHaveBeenCalledWith()
+    // Sem o gancho `permissions` (app do dono), a lib passa o verificador vazio: tudo liberado.
+    expect(mocks.listIntegrations).toHaveBeenCalledWith(undefined)
   })
 
   it('na raiz o Next chama o catch-all opcional sem `path` e a lista vem em JSON', async () => {
@@ -93,7 +94,7 @@ describe('GET/PATCH /api/integrations/[id]', () => {
     mocks.getIntegrationDetail.mockResolvedValue({ id: 'pusher' })
     const res = await detailGET(new NextRequest('http://x'), params('pusher'))
     expect(res.status).toBe(200)
-    expect(mocks.getIntegrationDetail).toHaveBeenCalledWith('pusher')
+    expect(mocks.getIntegrationDetail).toHaveBeenCalledWith('pusher', undefined)
   })
 
   it('PATCH valida o payload', async () => {
@@ -113,7 +114,7 @@ describe('GET/PATCH /api/integrations/[id]', () => {
     )
     expect(res.status).toBe(200)
     expect((await res.json()).message).toBe('Integração salva')
-    expect(mocks.updateIntegration).toHaveBeenCalledWith('pusher', { publicValues: { appId: '123' } }, 'local')
+    expect(mocks.updateIntegration).toHaveBeenCalledWith('pusher', { publicValues: { appId: '123' } }, 'local', undefined)
   })
 
   it('PATCH recusa ambiente e modo debug (400, sem gravar)', async () => {
@@ -129,7 +130,7 @@ describe('GET/PATCH /api/integrations/[id]', () => {
       params('pusher'),
     )
     expect(ok.status).toBe(200)
-    expect(mocks.updateIntegration).toHaveBeenCalledWith('pusher', { swaggerUrl: 'https://api.exemplo.com/openapi.json' }, 'local')
+    expect(mocks.updateIntegration).toHaveBeenCalledWith('pusher', { swaggerUrl: 'https://api.exemplo.com/openapi.json' }, 'local', undefined)
 
     const bad = await PATCH(
       new NextRequest('http://x', { method: 'PATCH', body: JSON.stringify({ swaggerUrl: 'ftp://arquivo' }) }),
