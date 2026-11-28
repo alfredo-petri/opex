@@ -96,6 +96,12 @@ describe('ferramentas de documentos (motor mockado no S3 e no Gotenberg)', () =>
     expect(result.previa).toMatchObject({ url: expect.stringContaining('relatorio.png') })
     expect(mocks.saved[0]).toMatchObject({ kind: 'pdf', origin: { type: 'routine', agentName: 'Candidatador', runId: '6af650affbe1defce0845968', tool: 'gerar_pdf' } })
     expect(JSON.stringify(result)).not.toMatch(/secretKey|accessKey|agent-files\/[a-f0-9]{24}\/relatorio\.pdf"/)
+    // OPE-222: envelope do cartão no chat, e a URL continua no resultado bruto (execuções e MCP).
+    expect(result.arquivo).toEqual({ id: result.id, nome: 'relatorio.pdf', tamanho: result.tamanho, paginas: 1, tipo: 'application/pdf', previaId: (result.previa as { id: string }).id })
+  })
+
+  it('só as 4 ferramentas que entregam PDF viram cartão no chat (OPE-222)', () => {
+    expect(documentTools.filter((item) => item.chatFiles).map((item) => item.name).sort()).toEqual(['gerar_pdf', 'obter_curriculo', 'obter_pdf', 'preparar_curriculo'])
   })
 
   it('gerar_pdf: HTML acima de 1 MB e HTML com recurso externo são recusados', async () => {
@@ -141,8 +147,16 @@ describe('ferramentas de documentos (motor mockado no S3 e no Gotenberg)', () =>
     expect(read.arquivos[0]).toMatchObject({ nome: 'a.txt', conteudo: 'conteúdo do arquivo', url: expect.stringContaining('a.txt') })
     expect(mocks.auditRead).toHaveBeenCalledWith('local', [doc], 'get_s3')
 
-    await run('obter_pdf', { metadados: { jobId: '1' } })
+    expect(read.arquivos[0]).not.toHaveProperty('arquivo')
+
+    const pdf = { ...doc, _id: new Types.ObjectId(), name: 'b.pdf', mimeType: 'application/pdf', size: 2048, pages: 2, kind: 'pdf' }
+    const pending = { ...pdf, _id: new Types.ObjectId(), name: 'c.pdf', status: 'pending' }
+    mocks.lookup.mockResolvedValue([pdf, pending])
+    const pdfs = (await run('obter_pdf', { metadados: { jobId: '1' } })) as { arquivos: Record<string, unknown>[] }
     expect(mocks.lookup.mock.calls[1]![1]).toEqual({ mimeType: 'application/pdf' })
+    // Um envelope por arquivo pronto (o pendente não tem o que baixar); a URL continua no resultado bruto.
+    expect(pdfs.arquivos[0]).toMatchObject({ url: expect.stringContaining('b.pdf'), arquivo: { id: String(pdf._id), nome: 'b.pdf', tamanho: 2048, paginas: 2, tipo: 'application/pdf', previaId: null } })
+    expect(pdfs.arquivos[1]).not.toHaveProperty('arquivo')
   })
 
   it('preparar_curriculo e obter_curriculo chamam o motor do currículo', async () => {

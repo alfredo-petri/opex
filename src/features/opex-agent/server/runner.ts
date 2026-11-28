@@ -572,6 +572,7 @@ async function executeTurn(args: TurnArgs): Promise<void> {
                         error: null,
                         confirmation,
                         durationMs: runtime.durations.get(part.toolCallId) ?? null,
+                        files: runtime.files.get(part.toolCallId) ?? null,
                     })
                     break
                 }

@@ -23,11 +23,19 @@ const origin = async (context: OpexToolContext, tool: string) => {
 
 const sizeLabel = (value: string | undefined) => (value === undefined ? undefined : `<${value.length.toLocaleString("pt-BR")} caracteres>`)
 
-async function listFiles(input: FindFilesInput, context: OpexToolContext, tool: string, scope: { mimeType?: string }, options: { content?: boolean } = {}) {
+async function listFiles(input: FindFilesInput, context: OpexToolContext, tool: string, scope: { mimeType?: string }, options: { content?: boolean; envelope?: boolean } = {}) {
     const store = await import("@/features/agent-documents/server/store")
+    const { fileEnvelopeOf } = await import("@/features/agent-documents/chat-files")
     const docs = await store.lookupAgentFiles(input, scope)
     const ttl = await store.urlTtl(input.validadeMinutos)
-    const arquivos = await Promise.all(docs.map((doc) => store.withDownload(doc, ttl, options)))
+    const arquivos = await Promise.all(
+        docs.map(async (doc) => {
+            const dto = await store.withDownload(doc, ttl, options)
+            // Envelope do cartão no chat (OPE-222): só para arquivo pronto (pendente não tem o que baixar).
+            if (!options.envelope || dto.status !== "pronto") return dto
+            return { ...dto, arquivo: fileEnvelopeOf({ id: dto.id, nome: dto.nome, tamanho: dto.tamanho, paginas: dto.paginas, tipo: dto.tipo, previaId: doc.resume?.pngFileId ? String(doc.resume.pngFileId) : null }) }
+        }),
+    )
     await store.auditAgentFileRead(context.actorId, docs, tool)
     return { total: arquivos.length, arquivos }
 }
@@ -38,6 +46,7 @@ export const documentTools: OpexTool[] = [
         group: "documents",
         label: "Gerar PDF",
         risk: "write",
+        chatFiles: true,
         description:
             "Gera um PDF a partir de um HTML completo (CSS num <style>, imagens como data: URI; sem endereços externos nem JavaScript) e guarda no catálogo dos agentes. Opções: formato A4/Carta, orientação, margens (mm), fundo, usar o @page do CSS, máximo de páginas (reduz a escala até caber e avisa se não couber), prévia PNG, nome e metadados. Devolve id, nome, páginas, tamanho, se coube, a escala usada e uma URL de download temporária.",
         input: generatePdfInputSchema,
@@ -56,7 +65,8 @@ export const documentTools: OpexTool[] = [
         description:
             "Busca PDFs do catálogo dos agentes por id ou por filtros (origem: agente, execução ou ferramenta; metadados; período; parte do nome). Devolve os metadados e URLs novas de download temporárias, sem o conteúdo.",
         input: findFilesInputSchema,
-        execute: (input, context) => listFiles(input, context, "obter_pdf", { mimeType: "application/pdf" }),
+        chatFiles: true,
+        execute: (input, context) => listFiles(input, context, "obter_pdf", { mimeType: "application/pdf" }, { envelope: true }),
     }),
     defineTool({
         name: "upload_s3",
@@ -108,6 +118,7 @@ export const documentTools: OpexTool[] = [
         description:
             "Gera o currículo no modelo aprovado pelo dono (fixo): recebe só o conteúdo estruturado (nome, subtítulo, contato, perfil, competências por grupo, experiências com tópicos, linha \"Earlier\", trabalhos em destaque, formação, certificações, idiomas e o idioma do currículo) mais empresa, vaga e jobId. Ajusta a 1 página, guarda o PDF, o HTML e a prévia PNG e devolve o id, as páginas, se coube e as URLs de download. Para anexar numa candidatura, baixe o PDF pela URL (ex.: page.request.get(url)) e use o buffer no setInputFiles.",
         input: prepareResumeInputSchema,
+        chatFiles: true,
         summarize: (input) => `Preparar o currículo para ${input.vaga} (${input.empresa})`,
         execute: async (input, context) => {
             const { prepareResume } = await import("@/features/agent-documents/server/resume/service")
@@ -122,6 +133,7 @@ export const documentTools: OpexTool[] = [
         description:
             "Busca currículos já gerados por id, empresa, parte do título da vaga, jobId ou período, para reaproveitar sem gerar de novo. Devolve os metadados, URLs novas (PDF, HTML e PNG) e o conteúdo estruturado usado.",
         input: findResumesInputSchema,
+        chatFiles: true,
         execute: async (input, context) => {
             const { findResumes } = await import("@/features/agent-documents/server/resume/service")
             const curriculos = await findResumes(input, { actorId: context.actorId, tool: "obter_curriculo" })

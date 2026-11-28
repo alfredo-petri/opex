@@ -45,6 +45,16 @@ describe('resposta ao vivo (applyLiveLine)', () => {
     expect(applyLiveLine(waiting, { type: 'background', subagents: 0, shells: 0, other: 0 })?.background).toBeNull()
   })
 
+  it('OPE-222: os arquivos do tool-end viram cartões na parte e ficam ao normalizar o histórico', () => {
+    const file = { id: '6af650affbe1defce0845967', nome: 'cv.pdf', tamanho: 1024, paginas: 1, tipo: 'application/pdf', previaId: null }
+    let state = applyLiveLine(live(), { type: 'tool-start', id: 't1', name: 'preparar_curriculo', group: 'documents', label: 'Preparar currículo' })
+    state = applyLiveLine(state, { type: 'tool-end', id: 't1', state: 'done', output: '{}', error: null, confirmation: null, durationMs: 5, files: [file] })
+    expect(state?.parts[0]).toMatchObject({ type: 'tool', state: 'done', files: [file] })
+    expect(normalizeOpexParts(state!.parts)[0]).toMatchObject({ files: [file] })
+    const plain = applyLiveLine(applyLiveLine(live(), { type: 'tool-start', id: 't2', name: 'list_tasks', group: 'tasks', label: 'Listar' }), { type: 'tool-end', id: 't2', state: 'done', output: '[]', error: null, confirmation: null, durationMs: 1, files: null })
+    expect(plain?.parts[0]).not.toHaveProperty('files')
+  })
+
   it('linhas sem turno ativo são ignoradas e o snapshot substitui o estado', () => {
     expect(applyLiveLine(null, { type: 'text-delta', text: 'x' })).toBeNull()
     expect(applyLiveLine(live(), { type: 'snapshot', status: 'idle', live: null })).toBeNull()

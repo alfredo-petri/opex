@@ -293,6 +293,12 @@ carrega só as ferramentas e as memórias dele e **nenhuma instrução** além d
     de executar uma ação confirmada, a política é conferida de novo (`assertRoutineChatToolAllowed`: ainda
     liberada, não desligada, fora dos grupos proibidos, MCP ainda liberado; falha fechada), e a ação
     confirmada recebe os segredos do agente;
+  - **arquivos (OPE-222)**: `gerar_pdf`, `obter_pdf`, `preparar_curriculo` e `obter_curriculo` aparecem como **cartão
+    de arquivo** na conversa (Baixar gera a URL na hora) e o modelo recebe o resultado **sem as URLs assinadas**, com a
+    instrução de não escrever link (ver `opex-agent.md`, "Chat"). Só na conversa: nas **execuções** o motor Opex
+    (`engines/opex.ts`) continua entregando o resultado inteiro, com as URLs, e o anexo da candidatura
+    (`page.request.get(url)` no `setInputFiles`) não muda. Se, na conversa, o agente precisar da URL, o `get_s3` pelo id
+    continua devolvendo-a;
   - **teto técnico** do turno: 30 min (`ROUTINE_CHAT_TURN_TIMEOUT_MS`); estourou → erro, e o turno fecha
     15 s depois mesmo se o motor não parar;
   - consumo com a origem `routine-agent-chat` (título: `routine-agent-chat-title`, pelo subagente de título

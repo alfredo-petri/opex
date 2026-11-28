@@ -52,6 +52,11 @@ export interface OpexToolDef<I = unknown> {
     modelInputSchema?: FlexibleSchema<unknown>
     /** Ferramenta vinda de um MCP cadastrado (revalidada antes de executar no portal). */
     mcpServerId?: string
+    /**
+     * Resultado com o envelope `arquivo` (OPE-222): no chat, vira cartão de arquivo e o modelo recebe a saída sem as
+     * URLs assinadas (`chatFileResult`). Fora do chat (execuções dos rotineiros, MCP do dono) nada muda.
+     */
+    chatFiles?: boolean
     /** Frase do card de confirmação ("Excluir o apontamento de 2 h da GO-DEV-12"). */
     // Sintaxe de método: permite guardar ferramentas de entradas diferentes numa lista `OpexTool`.
     summarize?(input: I): string
