@@ -227,10 +227,26 @@ export async function listBuilds(workbenchId: string): Promise<WorkbenchBuildDto
  * Stream NDJSON do log de um build: `snapshot` (tudo até agora), os `append` ao vivo e o `status`
  * final. Build encerrado: `snapshot` e fim.
  */
-export async function openBuildLogStream(workbenchId: string, buildId: string, signal: AbortSignal): Promise<Response> {
+async function loadBuildForLog(workbenchId: string, buildId: string) {
     await dbConnect()
     const doc = /^[a-f0-9]{24}$/i.test(buildId) ? await AgenticBuild.findOne({ _id: buildId, workbenchId }).lean() : null
     if (!doc) throw new DomainError(404, "Build não encontrado", "BUILD_NOT_FOUND")
+    return doc
+}
+
+/**
+ * Retrato do log em JSON (OPE-188, `?snapshot=1`): a mesma primeira linha do stream (tudo até agora e o
+ * status). Inspeções de rede seguram o stream por segundos; o JSON passa assim que termina.
+ */
+export async function buildLogSnapshot(workbenchId: string, buildId: string): Promise<BuildLogLine> {
+    const doc = await loadBuildForLog(workbenchId, buildId)
+    const active = state.active.get(workbenchId)
+    if (active?.buildId === buildId) return { type: "snapshot", offset: active.dropped, text: active.log, status: "running", message: null, runUrl: githubRunUrl(active.githubRun) }
+    return { type: "snapshot", offset: doc.droppedChars ?? 0, text: doc.log ?? "", status: effectiveStatus(doc), message: doc.message ?? null, runUrl: githubRunUrl(doc.githubRun) }
+}
+
+export async function openBuildLogStream(workbenchId: string, buildId: string, signal: AbortSignal): Promise<Response> {
+    const doc = await loadBuildForLog(workbenchId, buildId)
     const encoder = new TextEncoder()
     let cleanup = () => {}
     const stream = new ReadableStream<Uint8Array>({

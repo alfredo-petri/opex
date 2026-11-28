@@ -1,18 +1,46 @@
+import { DomainError } from "@/lib/api/route"
+import { ok } from "@/lib/api/responses"
 import { logger } from "@/lib/logger"
+import type { StreamHistory } from "../stream-query"
 import type { WorkbenchEvent, WorkbenchStreamLine } from "../types"
-import { flushWorkbenchEvents, streamWorkbenchEvents, subscribeWorkbench } from "./hub"
+import { flushWorkbenchEvents, listWorkbenchEvents, streamWorkbenchEvents, subscribeWorkbench } from "./hub"
+import { streamQueryOf } from "./stream-mode"
 import { assertWorkbenchExists } from "./workflow"
 
 const PING_MS = 15_000
+
+type Verify = (id: string) => Promise<unknown>
+
+/**
+ * Histórico da saída em JSON (OPE-188, `?history=1`): grava o pendente, lê todos os eventos e devolve o
+ * maior `seq` gravado, de onde o stream ao vivo continua (`?after=lastSeq`).
+ */
+export async function historyResponse(id: string, verify?: Verify): Promise<Response> {
+    if (verify) await verify(id)
+    await flushWorkbenchEvents(id)
+    const events = await listWorkbenchEvents(id)
+    const lastSeq = events.reduce((max, event) => Math.max(max, event.seq ?? 0), 0)
+    return ok<StreamHistory<WorkbenchEvent>>({ events, lastSeq })
+}
+
+/** Resposta da rota de eventos de uma execução longa, conforme o modo pedido na URL. */
+export async function eventStreamResponse(req: Pick<Request, "url" | "signal">, id: string, verify?: Verify): Promise<Response> {
+    const query = streamQueryOf(req)
+    if (query.mode === "snapshot") throw new DomainError(400, "Use history=1 ou after=N", "INVALID_STREAM_QUERY")
+    if (query.mode === "history") return historyResponse(id, verify)
+    return openEventStream(id, req.signal, verify, query.mode === "live" ? { after: query.after } : {})
+}
 
 /**
  * Stream NDJSON de uma execução longa (mesa ou refinamento): assina o barramento (guardando o que
  * chega), grava o pendente, manda `reset`, escreve o histórico do banco conforme o cursor lê, fecha o
  * histórico com `ready` e só então repassa os eventos ao vivo com `seq` maior que o último lido.
- * `verify` confere a existência da execução (404 antes de abrir o stream).
+ * `verify` confere a existência da execução (404 antes de abrir o stream). Com `after` (OPE-188: o
+ * histórico já veio em JSON), não manda `reset` e lê do banco só os eventos de `seq` maior.
  */
-export async function openEventStream(id: string, signal: AbortSignal, verify?: (id: string) => Promise<unknown>): Promise<Response> {
+export async function openEventStream(id: string, signal: AbortSignal, verify?: Verify, options: { after?: number } = {}): Promise<Response> {
     if (verify) await verify(id)
+    const after = options.after
     const encoder = new TextEncoder()
     let cleanup = () => {}
     const stream = new ReadableStream<Uint8Array>({
@@ -28,7 +56,7 @@ export async function openEventStream(id: string, signal: AbortSignal, verify?: 
             }
             const queued: WorkbenchEvent[] = []
             let live = false
-            let lastSeq = 0
+            let lastSeq = after ?? 0
             const forward = (event: WorkbenchEvent) => {
                 if (event.seq !== undefined) {
                     if (event.seq <= lastSeq) return
@@ -53,9 +81,9 @@ export async function openEventStream(id: string, signal: AbortSignal, verify?: 
             signal.addEventListener("abort", cleanup, { once: true })
 
             await flushWorkbenchEvents(id)
-            write({ type: "reset" })
+            if (after === undefined) write({ type: "reset" })
             try {
-                for await (const event of streamWorkbenchEvents(id, () => open && !signal.aborted)) forward(event)
+                for await (const event of streamWorkbenchEvents(id, () => open && !signal.aborted, after ?? 0)) forward(event)
             } catch (error) {
                 // Falha ao ler o histórico: fecha o stream (o cliente reconecta e relê, mantendo a saída exibida).
                 logger.warn({ err: error, id }, "[agentic] Falha ao ler o histórico da saída")
@@ -84,4 +112,9 @@ export async function openEventStream(id: string, signal: AbortSignal, verify?: 
 /** Stream da mesa de trabalho: exige que a mesa exista (só a existência; o DTO vem do `by-task`). */
 export function openWorkbenchStream(id: string, signal: AbortSignal): Promise<Response> {
     return openEventStream(id, signal, assertWorkbenchExists)
+}
+
+/** Rota de eventos da mesa de trabalho (histórico em JSON, ao vivo depois do `seq` ou o stream completo). */
+export function workbenchEventsResponse(req: Pick<Request, "url" | "signal">, id: string): Promise<Response> {
+    return eventStreamResponse(req, id, assertWorkbenchExists)
 }

@@ -5,7 +5,9 @@ import { useQuery } from "@tanstack/react-query"
 import { api, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { withBasePath } from "@/lib/base-path"
-import { applyBuildLogLine, INITIAL_BUILD_LOG_VIEW, splitBuildLogChunk, type BuildLogViewState, type WorkbenchBuildDto } from "../build-log"
+import { fetchStreamJson } from "@/lib/stream-json"
+import { snapshotUrl, type StreamSnapshot } from "../stream-query"
+import { applyBuildLogLine, INITIAL_BUILD_LOG_VIEW, splitBuildLogChunk, type BuildLogLine, type BuildLogViewState, type WorkbenchBuildDto } from "../build-log"
 import { agenticKey } from "./useAgentic"
 
 /**
@@ -34,6 +36,8 @@ const STALE_MS = 45_000
  * Log de um build ao vivo (`GET /api/agentic/workbenches/[id]/builds/[buildId]/log`, NDJSON). Cada
  * conexão começa com um `snapshot`; os `append` seguintes são conferidos pela posição (`offset`) e
  * um trecho faltando faz reconectar. Build encerrado: o servidor fecha o stream e o hook para.
+ * OPE-188: o `snapshot` também é pedido em JSON (`?snapshot=1`), em paralelo, e desenha o log enquanto o
+ * stream não entregou nada (inspeções de rede seguram o stream por segundos).
  */
 export function useBuildLogStream(workbenchId: string, buildId: string | null, sink: BuildLogSink): { view: BuildLogViewState; connected: boolean; error: boolean; retry: () => void } {
     const [state, setState] = useState<{ key: string | null; view: BuildLogViewState; connected: boolean; error: boolean }>({ key: null, view: INITIAL_BUILD_LOG_VIEW, connected: false, error: false })
@@ -59,11 +63,26 @@ export function useBuildLogStream(workbenchId: string, buildId: string | null, s
 
         const connect = async () => {
             controller = new AbortController()
+            const signal = controller.signal
             view = INITIAL_BUILD_LOG_VIEW
             armWatchdog()
             let resync = false
+            // O stream já entregou alguma linha: o retrato em JSON chegou tarde e é descartado.
+            let streamed = false
+            void fetchStreamJson<StreamSnapshot<BuildLogLine>>(snapshotUrl(url), { signal })
+                .then((snapshot) => {
+                    if (disposed || streamed || signal.aborted) return
+                    for (const line of snapshot.lines) {
+                        const step = applyBuildLogLine(view, line)
+                        view = step.state
+                        if (step.reset !== undefined) sinkRef.current.reset(step.reset)
+                        if (step.write) sinkRef.current.write(step.write)
+                    }
+                    setState((current) => ({ ...current, key, view, error: false }))
+                })
+                .catch(() => undefined)
             try {
-                const res = await fetch(url, { signal: controller.signal, cache: "no-store" })
+                const res = await fetch(url, { signal, cache: "no-store" })
                 if (!res.ok || !res.body) {
                     // Build inexistente (excluído) ou erro do servidor: mostra o erro com Tentar novamente.
                     if (!disposed) setState({ key, view, connected: false, error: true })
@@ -80,6 +99,7 @@ export function useBuildLogStream(workbenchId: string, buildId: string | null, s
                     buffer += decoder.decode(value, { stream: true })
                     const parsed = splitBuildLogChunk(buffer)
                     buffer = parsed.rest
+                    if (parsed.lines.length) streamed = true
                     for (const line of parsed.lines) {
                         const step = applyBuildLogLine(view, line)
                         view = step.state

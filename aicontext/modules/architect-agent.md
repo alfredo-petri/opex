@@ -219,7 +219,9 @@ O diagrama é construído na tela enquanto o agente trabalha.
   processo, o retrato vem do grafo/rascunho gravado e fecha com `end`; uma versão ainda "gerando" sem
   geração viva (o app reiniciou) vira **interrompida** antes (e publica), então o `end` traz o estado real
   e o cliente não fica reconectando. No fim, o grafo final vai como
-  `reset` antes do `end`.
+  `reset` antes do `end`. `?snapshot=1` devolve só o retrato em JSON (`diagramStreamSnapshot`, OPE-188): o
+  cliente o pede em paralelo e desenha com ele enquanto o stream não entregou nada (inspeções de rede seguram o
+  NDJSON por segundos); o `end` continua vindo só pelo stream.
 - **Cliente** (`useLiveDiagram`): abre o stream da versão gerando; aplica o retrato e as operações
   (`seq` repetido ou antigo é ignorado); caiu, reconecta (novo retrato, nada se perde) e a faixa mostra
   "Reconectando…"; no `end`, relê as versões da mesa.

@@ -61,6 +61,12 @@ describe('hub da mesa', () => {
     expect(cursor.close).toHaveBeenCalled()
   })
 
+  it('OPE-188: com after, o cursor consulta só os eventos de seq maior (ao vivo depois do histórico em JSON)', async () => {
+    cursor.docs = []
+    for await (const event of streamWorkbenchEvents('wb-after', () => true, 42)) void event
+    expect(find).toHaveBeenLastCalledWith({ workbenchId: 'wb-after', seq: { $gt: 42 } })
+  })
+
   it('coalesceEvents junta textos consecutivos com o seq do último pedaço', () => {
     const merged = coalesceEvents([
       { type: 'text', text: 'a', seq: 1, ts },

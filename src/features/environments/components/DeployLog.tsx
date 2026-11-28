@@ -3,7 +3,10 @@
 import { useEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { CheckCircle2, Loader2, XCircle } from "lucide-react"
+import { withBasePath } from "@/lib/base-path"
 import { readNdjson } from "@/lib/ndjson-client"
+import { fetchStreamJson } from "@/lib/stream-json"
+import { snapshotUrl, type StreamSnapshot } from "@/features/agentic/stream-query"
 import { cn } from "@/lib/utils"
 import { IntegrationConsole, type IntegrationConsoleHandle } from "@nandobfer/integracoes/react"
 import { clockSkewMs } from "../deploy-progress"
@@ -19,7 +22,9 @@ type LogState = { value: DeployStatus; error: string | null; reconnecting: boole
 /**
  * Log do deploy ao vivo (NDJSON) com o status, a barra de progresso e o terminal (OPE-208: saiu da gaveta para a
  * página `/ambientes/deploys/[id]`). O stream manda o log inteiro a cada conexão: reabrir a página, voltar a ela
- * ou reconectar redesenha o terminal do zero, sem perder nada.
+ * ou reconectar redesenha o terminal do zero, sem perder nada. OPE-188: o retrato (`meta`, log até agora e status
+ * final) também é pedido em JSON (`?snapshot=1`), em paralelo, e desenha o terminal enquanto o stream não entregou
+ * nada (inspeções de rede seguram o stream por segundos); a primeira linha do stream redesenha tudo de novo.
  */
 export function DeployLog({ deployId, className }: { deployId: string; className?: string }) {
     const consoleRef = useRef<IntegrationConsoleHandle>(null)
@@ -39,6 +44,18 @@ export function DeployLog({ deployId, className }: { deployId: string; className
             let first = true
             let ended = false
             let failure: string | null = null
+            const path = `/api/environments/deploys/${deployId}/events`
+            void fetchStreamJson<StreamSnapshot<DeployStreamEvent>>(snapshotUrl(withBasePath(path)), { signal: controller.signal, method: "POST" })
+                .then((snapshot) => {
+                    if (controller.signal.aborted || !first) return
+                    consoleRef.current?.clear()
+                    for (const event of snapshot.lines) {
+                        if (event.type === "meta") setMeta({ ...event, skewMs: clockSkewMs(event.serverNow, Date.now()) })
+                        else if (event.type === "log" && event.text) consoleRef.current?.writeLines(event.text.replace(/\n$/, "").split("\n"))
+                        else if (event.type === "status") setStatus({ value: event.status, error: event.error, reconnecting: false })
+                    }
+                })
+                .catch(() => undefined)
             const flush = () => {
                 const lines = pending.split("\n")
                 pending = lines.pop() ?? ""
@@ -46,7 +63,7 @@ export function DeployLog({ deployId, className }: { deployId: string; className
             }
             try {
                 await readNdjson<DeployStreamEvent | { type: "ping" }>(
-                    `/api/environments/deploys/${deployId}/events`,
+                    path,
                     (event) => {
                         if (first && event.type !== "ping") {
                             first = false

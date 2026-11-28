@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ getDiagram: vi.fn() }))
 vi.mock('@/features/architect-agent/server/diagrams', () => ({ getDiagramForStream: mocks.getDiagram }))
 
-import { openDiagramStream } from '@/features/architect-agent/server/stream'
+import { diagramStreamSnapshot, openDiagramStream } from '@/features/architect-agent/server/stream'
 import { closeLive, emitOps, emitProgress, openLive } from '@/features/architect-agent/server/live-hub'
 import { applyOps, emptyDraft, type AppliedOp } from '@/features/architect-agent/stream-parser'
 import { LIVE_INITIAL, reduceLiveLine, splitLiveLines } from '@/features/architect-agent/hooks/useLiveDiagram'
@@ -81,6 +81,16 @@ describe('openDiagramStream', () => {
   it('versão inexistente: o erro de domínio (404) sobe para a rota', async () => {
     mocks.getDiagram.mockRejectedValue(Object.assign(new Error('Versão do diagrama não encontrada'), { status: 404 }))
     await expect(openDiagramStream('nada', new AbortController().signal)).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('OPE-188: retrato em JSON — o da geração viva (sem ficar assinado) ou o do rascunho gravado', async () => {
+    mocks.getDiagram.mockResolvedValue(dto())
+    openLive('d3', emptyDraft())
+    emitOps('d3', [node('objective')])
+    expect(await diagramStreamSnapshot('d3')).toMatchObject({ type: 'snapshot', seq: 1, live: true })
+    closeLive('d3', 'done')
+    mocks.getDiagram.mockResolvedValue(dto({ state: 'done', graph: sampleGraph() }))
+    expect(await diagramStreamSnapshot('d4')).toMatchObject({ type: 'snapshot', seq: 0, live: false, progress: { nodes: 6, edges: 5 } })
   })
 })
 

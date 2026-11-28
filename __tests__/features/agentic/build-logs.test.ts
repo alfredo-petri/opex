@@ -16,7 +16,7 @@ vi.mock('@/lib/db/models/Agentic', async () => {
   return { AgenticBuild: mocks.model }
 })
 
-import { appendBuildOutput, beginBuildSection, dropBuilds, listBuilds, openBuildLogStream, restartBuildSection, resumeBuild, setBuildRun, settleBuild, startBuild } from '@/features/agentic/server/build-logs'
+import { appendBuildOutput, beginBuildSection, buildLogSnapshot, dropBuilds, listBuilds, openBuildLogStream, restartBuildSection, resumeBuild, setBuildRun, settleBuild, startBuild } from '@/features/agentic/server/build-logs'
 import type { BuildLogLine } from '@/features/agentic/build-log'
 
 const UP = 'PORT=4015 docker compose -p app-mt-1 up -d --build'
@@ -92,6 +92,18 @@ describe('build-logs', () => {
     expect(lines).toHaveLength(1)
     expect(lines[0]).toMatchObject({ type: 'snapshot', status: 'unhealthy', message: 'sem resposta' })
     await expect(openBuildLogStream(wb, 'ffffffffffffffffffffffff', new AbortController().signal)).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('OPE-188: retrato em JSON igual à primeira linha do stream (em andamento e encerrado); inexistente é 404', async () => {
+    const id = await startBuild(wb, { port: 4019, local: false })
+    beginBuildSection(wb, UP)
+    appendBuildOutput(wb, 'ao vivo\n')
+    const running = await buildLogSnapshot(wb, id)
+    expect(running).toMatchObject({ type: 'snapshot', status: 'running', offset: 0 })
+    expect((running as Extract<BuildLogLine, { type: 'snapshot' }>).text).toContain('ao vivo\n')
+    await settleBuild(wb, 'failed', 'quebrou')
+    expect(await buildLogSnapshot(wb, id)).toMatchObject({ type: 'snapshot', status: 'failed', message: 'quebrou' })
+    await expect(buildLogSnapshot(wb, 'ffffffffffffffffffffffff')).rejects.toMatchObject({ status: 404 })
   })
 
   it('retomada depois de reiniciar o app: volta ao começo da execução atual e manda um snapshot novo', async () => {

@@ -29,7 +29,8 @@ export function openLive(diagramId: string, draft: ArchitectGraph): void {
     hub.set(diagramId, { seq: 0, draft, progress: { phase: "starting", tools: 0, ...countsOf(draft) }, listeners: new Set() })
 }
 
-function snapshotOf(diagramId: string): ArchitectStreamLine | null {
+/** Retrato da geração viva neste processo (`null` sem geração viva). */
+export function snapshotOf(diagramId: string): ArchitectStreamLine | null {
     const entry = hub.get(diagramId)
     return entry ? { type: "snapshot", seq: entry.seq, live: true, graph: entry.draft, progress: entry.progress } : null
 }

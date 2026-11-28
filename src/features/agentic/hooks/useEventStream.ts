@@ -1,10 +1,12 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { fetchStreamJson } from "@/lib/stream-json"
+import { historyUrl, liveUrl, type StreamHistory } from "../stream-query"
 import { splitNdjson, type TimelineState } from "../timeline"
 import { readTimelineCache, writeTimelineCache } from "../timeline-cache"
 import { applyStreamLines, streamViewFrom, type StreamView } from "../stream-view"
-import type { WorkbenchStreamLine } from "../types"
+import type { WorkbenchEvent, WorkbenchStreamLine } from "../types"
 
 const RETRY_MS = 3_000
 /** Sem nada (nem `ping`) por este tempo, a conexão é refeita. */
@@ -26,13 +28,15 @@ interface StreamState {
 }
 
 /**
- * Saída ao vivo de uma execução longa (`GET <url>`, NDJSON). A cada conexão o servidor manda
- * `reset` + tudo o que foi gravado + `ready` + o que chegar depois. Cai a conexão → reconecta sozinho.
- * Genérico: a mesa, os forks, o refinamento e a revisão de PR usam o mesmo formato de evento.
+ * Saída ao vivo de uma execução longa. Cada conexão tem duas etapas (OPE-188): o histórico inteiro em
+ * JSON (`<url>?history=1`, aplicado como `reset` + eventos + `ready`) e depois o stream NDJSON só com o que
+ * veio depois (`<url>?after=lastSeq`). Inspeções de rede que seguram streams (FortiGate, VPN) entregam o
+ * JSON assim que ele termina, então a saída não espera o ao vivo. Caiu (o stream ou o histórico) → refaz as
+ * duas etapas em 3 s; o `after` vem sempre do histórico gravado, nunca do último `seq` visto ao vivo.
+ * Genérico: a mesa, os forks, o refinamento, a revisão de PR e o bootstrap de projeto usam o mesmo formato.
  *
- * OPE-188: a saída já vista fica guardada em memória (`timeline-cache`) e aparece na hora ao voltar;
- * a releitura acontece por trás e a tela troca no `ready` (`stream-view`). As linhas são aplicadas uma
- * vez por quadro, para não redesenhar a cada pedaço da rede.
+ * A saída já vista fica guardada em memória (`timeline-cache`) e aparece na hora ao voltar; o histórico
+ * novo troca a tela de uma vez (`stream-view`). As linhas são aplicadas uma vez por quadro.
  */
 export function useEventStream(id: string | null, url: string | null): { timeline: TimelineState; connected: boolean } {
     const key = id && url ? url : null
@@ -59,6 +63,10 @@ export function useEventStream(id: string | null, url: string | null): { timelin
                 return { ...current, url: key, view }
             })
         }
+        const enqueue = (lines: WorkbenchStreamLine[]) => {
+            pending.push(...lines)
+            cancelFrame ??= nextFrame(flush)
+        }
 
         const armWatchdog = () => {
             if (watchdog) clearTimeout(watchdog)
@@ -67,9 +75,15 @@ export function useEventStream(id: string | null, url: string | null): { timelin
 
         const connect = async () => {
             controller = new AbortController()
-            armWatchdog()
+            const signal = controller.signal
             try {
-                const res = await fetch(key, { signal: controller.signal, cache: "no-store" })
+                // 1. Histórico em JSON: sem saída exibida aparece na hora; com a guardada, troca de uma vez.
+                const history = await fetchStreamJson<StreamHistory<WorkbenchEvent>>(historyUrl(key), { signal })
+                if (disposed) return
+                enqueue([{ type: "reset" }, ...history.events, { type: "ready" }])
+                // 2. Ao vivo depois do último `seq` gravado.
+                armWatchdog()
+                const res = await fetch(liveUrl(key, history.lastSeq), { signal, cache: "no-store" })
                 if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
                 setState((current) => (current.url === key ? { ...current, connected: true } : { url: key, view: streamViewFrom(readTimelineCache(key)), connected: true }))
                 const reader = res.body.getReader()
@@ -82,13 +96,12 @@ export function useEventStream(id: string | null, url: string | null): { timelin
                     buffer += decoder.decode(value, { stream: true })
                     const parsed = splitNdjson(buffer)
                     buffer = parsed.rest
-                    if (!parsed.lines.length) continue
-                    pending.push(...parsed.lines)
-                    cancelFrame ??= nextFrame(flush)
+                    if (parsed.lines.length) enqueue(parsed.lines)
                 }
             } catch {
-                // queda ou aborto: tenta de novo abaixo
+                // queda, aborto ou falha do histórico: tenta de novo abaixo (a saída exibida fica)
             }
+            if (watchdog) clearTimeout(watchdog)
             if (disposed) return
             setState((current) => ({ ...current, connected: false }))
             retry = setTimeout(() => void connect(), RETRY_MS)

@@ -16,19 +16,28 @@ const mocks = vi.hoisted(() => ({
   waitGate: false,
   exists: vi.fn(async () => undefined),
   getWorkbench: vi.fn(),
+  calls: [] as string[],
+  afters: [] as number[],
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/features/agentic/server/hub', () => ({
-  flushWorkbenchEvents: vi.fn(async () => undefined),
+  flushWorkbenchEvents: vi.fn(async () => {
+    mocks.calls.push('flush')
+  }),
+  listWorkbenchEvents: vi.fn(async () => {
+    mocks.calls.push('list')
+    return mocks.history
+  }),
   subscribeWorkbench: (_id: string, listener: Listener) => {
     mocks.listeners.push(listener as (event: unknown) => void)
     return () => {
       mocks.listeners = mocks.listeners.filter((item) => item !== listener)
     }
   },
-  streamWorkbenchEvents: async function* (_id: string, isOpen: () => boolean) {
-    for (const [index, event] of mocks.history.entries()) {
+  streamWorkbenchEvents: async function* (_id: string, isOpen: () => boolean, after = 0) {
+    mocks.afters.push(after)
+    for (const [index, event] of mocks.history.filter((item) => ((item as WorkbenchEvent).seq ?? 0) > after).entries()) {
       if (!isOpen()) {
         mocks.stopped.value = true
         return
@@ -41,7 +50,7 @@ vi.mock('@/features/agentic/server/hub', () => ({
 vi.mock('@/features/agentic/server/workflow', () => ({ assertWorkbenchExists: mocks.exists, getWorkbench: mocks.getWorkbench }))
 
 import { DomainError } from '@/lib/api/route'
-import { openWorkbenchStream } from '@/features/agentic/server/stream'
+import { openWorkbenchStream, workbenchEventsResponse } from '@/features/agentic/server/stream'
 
 const ts = '2026-11-26T12:00:00.000Z'
 const notice = (seq: number): WorkbenchEvent => ({ type: 'notice', level: 'info', message: `n${seq}`, seq, ts })
@@ -69,6 +78,8 @@ beforeEach(() => {
   mocks.history = []
   mocks.stopped.value = false
   mocks.waitGate = false
+  mocks.calls = []
+  mocks.afters = []
   mocks.gate.wait = new Promise<void>((resolve) => (mocks.gate.release = resolve))
   vi.clearAllMocks()
 })
@@ -122,5 +133,62 @@ describe('openWorkbenchStream', () => {
     expect(mocks.getWorkbench).not.toHaveBeenCalled()
     mocks.exists.mockRejectedValueOnce(new DomainError(404, 'Mesa de trabalho não encontrada', 'WORKBENCH_NOT_FOUND'))
     await expect(openWorkbenchStream('nada', new AbortController().signal)).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+const request = (query: string, signal = new AbortController().signal) => ({ url: `http://opex.test/api/agentic/workbenches/w1/events${query}`, signal })
+
+describe('workbenchEventsResponse (OPE-188: histórico em JSON e ao vivo depois do seq)', () => {
+  it('history=1: grava o pendente antes de ler e devolve { events, lastSeq } em JSON', async () => {
+    mocks.history = [notice(1), notice(4), notice(2)]
+    const response = await workbenchEventsResponse(request('?history=1'), 'w1')
+    expect(response.headers.get('content-type')).toContain('application/json')
+    expect(mocks.calls).toEqual(['flush', 'list'])
+    const body = (await response.json()) as { success: boolean; data: { events: WorkbenchEvent[]; lastSeq: number } }
+    expect(body.success).toBe(true)
+    expect(body.data.events.map((event) => event.seq)).toEqual([1, 4, 2])
+    expect(body.data.lastSeq).toBe(4)
+  })
+
+  it('history=1 sem eventos: lastSeq 0', async () => {
+    const response = await workbenchEventsResponse(request('?history=1'), 'w1')
+    expect(((await response.json()) as { data: { lastSeq: number } }).data.lastSeq).toBe(0)
+  })
+
+  it('after=N: sem reset, só seq > N do banco, depois a espera ao vivo, ready e ao vivo, sem repetir seq', async () => {
+    mocks.history = [notice(1), notice(2), notice(3), notice(4)]
+    const controller = new AbortController()
+    const response = await workbenchEventsResponse(request('?after=2', controller.signal), 'w1')
+    expect(response.headers.get('content-type')).toContain('application/x-ndjson')
+    await vi.waitFor(() => expect(mocks.listeners).toHaveLength(1))
+    const lines = await readLines(response, 3)
+    expect(mocks.afters).toEqual([2])
+    expect(lines.map((line) => (line.type === 'notice' ? line.seq : line.type))).toEqual([3, 4, 'ready'])
+    emit(notice(2))
+    emit(notice(4))
+    emit(notice(5))
+    expect(await readLines(response, 1)).toMatchObject([{ type: 'notice', seq: 5 }])
+    controller.abort()
+  })
+
+  it('sem parâmetro: o stream completo de sempre (reset + histórico + ready)', async () => {
+    mocks.history = [notice(1)]
+    const controller = new AbortController()
+    const response = await workbenchEventsResponse(request('', controller.signal), 'w1')
+    const lines = await readLines(response, 3)
+    expect(lines.map((line) => line.type)).toEqual(['reset', 'notice', 'ready'])
+    expect(mocks.afters).toEqual([0])
+    controller.abort()
+  })
+
+  it('parâmetros inválidos dão 400 e mesa inexistente dá 404 nos dois modos', async () => {
+    await expect(workbenchEventsResponse(request('?after=-1'), 'w1')).rejects.toMatchObject({ status: 400 })
+    await expect(workbenchEventsResponse(request('?history=1&after=2'), 'w1')).rejects.toMatchObject({ status: 400 })
+    await expect(workbenchEventsResponse(request('?snapshot=1'), 'w1')).rejects.toMatchObject({ status: 400 })
+    const missing = () => new DomainError(404, 'Mesa de trabalho não encontrada', 'WORKBENCH_NOT_FOUND')
+    mocks.exists.mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing())
+    await expect(workbenchEventsResponse(request('?history=1'), 'nada')).rejects.toMatchObject({ status: 404 })
+    await expect(workbenchEventsResponse(request('?after=3'), 'nada')).rejects.toMatchObject({ status: 404 })
+    expect(mocks.calls).toEqual([])
   })
 })

@@ -158,10 +158,14 @@ export async function listWorkbenchEvents(workbenchId: string): Promise<Workbenc
 /** Lote do cursor do histórico (o stream escreve conforme lê, sem esperar a mesa inteira). */
 const HISTORY_BATCH = 200
 
-/** Eventos gravados em ordem, lidos por cursor; `isOpen` falso encerra a leitura (e o cursor). */
-export async function* streamWorkbenchEvents(workbenchId: string, isOpen: () => boolean = () => true): AsyncGenerator<WorkbenchEvent> {
+/**
+ * Eventos gravados em ordem, lidos por cursor; `isOpen` falso encerra a leitura (e o cursor). `after`
+ * (OPE-188, stream ao vivo depois do histórico em JSON) lê só os de `seq` maior.
+ */
+export async function* streamWorkbenchEvents(workbenchId: string, isOpen: () => boolean = () => true, after = 0): AsyncGenerator<WorkbenchEvent> {
     await dbConnect()
-    const cursor = AgenticEvent.find({ workbenchId }).sort({ seq: 1 }).lean().cursor({ batchSize: HISTORY_BATCH })
+    const filter = after > 0 ? { workbenchId, seq: { $gt: after } } : { workbenchId }
+    const cursor = AgenticEvent.find(filter).sort({ seq: 1 }).lean().cursor({ batchSize: HISTORY_BATCH })
     try {
         for await (const doc of cursor) {
             if (!isOpen()) return

@@ -38,7 +38,7 @@ vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchDeployFinishe
 import { Environment, EnvironmentComposeVersion, EnvironmentDeploy } from '@/features/environments/server/models'
 import { INTERRUPTED_BEFORE_EXECUTION } from '@/features/environments/server/deploy'
 import { resumeInterruptedDeploys, settleResumes } from '@/features/environments/server/resume'
-import { openDeployStream } from '@/features/environments/server/stream'
+import { deploySnapshot, openDeployStream } from '@/features/environments/server/stream'
 import { createEnvironment } from '@/features/environments/server/service'
 
 const envs = Environment as unknown as { docs: Record<string, unknown>[] }
@@ -286,5 +286,16 @@ describe('retomada do deploy depois de o app reiniciar', () => {
     expect(events[0]).toMatchObject({ type: 'meta', estimateMs: null })
     expect(events[1]).toMatchObject({ type: 'log' })
     find.mockRestore()
+  })
+
+  it('OPE-188: retrato em JSON — em andamento manda meta e o log até agora; encerrado, o log e o status; só lê (não retoma)', async () => {
+    const environmentId = await adopted()
+    const running = orphan(environmentId, { heartbeatAt: new Date(), runnerId: 'outro-processo-vivo' })
+    const live = await deploySnapshot(running)
+    expect(live.map((event) => event.type)).toEqual(['meta', 'log'])
+    expect(deploys.docs.find((doc) => doc._id === running)!.runnerId).toBe('outro-processo-vivo')
+    Object.assign(deploys.docs.find((doc) => doc._id === running)!, { status: 'success', finishedAt: new Date(), checkpoint: null })
+    expect(await deploySnapshot(running)).toEqual([expect.objectContaining({ type: 'log' }), { type: 'status', status: 'success', error: null }])
+    await expect(deploySnapshot('nada')).rejects.toMatchObject({ status: 404 })
   })
 })

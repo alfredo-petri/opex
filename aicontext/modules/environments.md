@@ -192,6 +192,10 @@ evento nem auditoria). Deploy com falha devolve o erro e o fim do log ao Agente 
   servidor…" e tenta de novo a cada 3 s por até 3 min **contados desde a queda** (uma conexão que
   volta a entregar eventos zera a contagem), redesenhando o log inteiro ao reconectar. Desistindo, o status vira
   "Falhou: Sem conexão com o servidor … Recarregue a página para tentar de novo."
+  A cada conexão a página também pede o retrato em JSON (`POST …/events?snapshot=1`, `deploySnapshot`: `meta` em
+  andamento, o log até agora e o status final quando já encerrou; só lê, não retoma) e desenha o terminal com ele
+  enquanto o stream não entregou nada — inspeções de rede (FortiGate, VPN) seguram o NDJSON por segundos; a
+  primeira linha do stream redesenha tudo (OPE-188).
 - **Barra de progresso do deploy** (OPE-202), entre o status e o terminal da página do log, só enquanto o deploy está
   em andamento:
   - Vem do evento `meta` (`DeployMetaEvent`: `startedAt`, `serverNow`, `estimateMs`, `sampleSize`, `initial`), a primeira linha
