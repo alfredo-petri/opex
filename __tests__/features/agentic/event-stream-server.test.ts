@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   getWorkbench: vi.fn(),
   calls: [] as string[],
   afters: [] as number[],
+  currentSeq: 0,
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn(), error: vi.fn() } }))
@@ -25,9 +26,13 @@ vi.mock('@/features/agentic/server/hub', () => ({
   flushWorkbenchEvents: vi.fn(async () => {
     mocks.calls.push('flush')
   }),
-  listWorkbenchEvents: vi.fn(async () => {
-    mocks.calls.push('list')
-    return mocks.history
+  listWorkbenchEventsPage: vi.fn(async (_id: string, after: number, limit: number) => {
+    mocks.calls.push(`list:${after}:${limit}`)
+    return mocks.history.filter((item) => ((item as WorkbenchEvent).seq ?? 0) > after).slice(0, limit)
+  }),
+  currentWorkbenchSeq: vi.fn(async () => {
+    mocks.calls.push('seq')
+    return mocks.currentSeq
   }),
   subscribeWorkbench: (_id: string, listener: Listener) => {
     mocks.listeners.push(listener as (event: unknown) => void)
@@ -80,6 +85,7 @@ beforeEach(() => {
   mocks.waitGate = false
   mocks.calls = []
   mocks.afters = []
+  mocks.currentSeq = 0
   mocks.gate.wait = new Promise<void>((resolve) => (mocks.gate.release = resolve))
   vi.clearAllMocks()
 })
@@ -139,20 +145,47 @@ describe('openWorkbenchStream', () => {
 const request = (query: string, signal = new AbortController().signal) => ({ url: `http://opex.test/api/agentic/workbenches/w1/events${query}`, signal })
 
 describe('workbenchEventsResponse (OPE-188: histórico em JSON e ao vivo depois do seq)', () => {
-  it('history=1: grava o pendente antes de ler e devolve { events, lastSeq } em JSON', async () => {
-    mocks.history = [notice(1), notice(4), notice(2)]
-    const response = await workbenchEventsResponse(request('?history=1'), 'w1')
+  type Page = { success: boolean; data: { events: WorkbenchEvent[]; lastSeq: number; more: boolean } }
+
+  it('history=1: grava o pendente antes de ler e devolve uma página { events, lastSeq, more } em JSON', async () => {
+    mocks.history = [notice(1), notice(2), notice(3), notice(4), notice(5)]
+    const response = await workbenchEventsResponse(request('?history=1&after=1&limit=2'), 'w1')
     expect(response.headers.get('content-type')).toContain('application/json')
-    expect(mocks.calls).toEqual(['flush', 'list'])
-    const body = (await response.json()) as { success: boolean; data: { events: WorkbenchEvent[]; lastSeq: number } }
+    // Lê um a mais que o limite só para saber se há mais.
+    expect(mocks.calls).toEqual(['flush', 'list:1:3'])
+    const body = (await response.json()) as Page
     expect(body.success).toBe(true)
-    expect(body.data.events.map((event) => event.seq)).toEqual([1, 4, 2])
-    expect(body.data.lastSeq).toBe(4)
+    expect(body.data.events.map((event) => event.seq)).toEqual([2, 3])
+    expect(body.data).toMatchObject({ lastSeq: 3, more: true })
   })
 
-  it('history=1 sem eventos: lastSeq 0', async () => {
-    const response = await workbenchEventsResponse(request('?history=1'), 'w1')
-    expect(((await response.json()) as { data: { lastSeq: number } }).data.lastSeq).toBe(0)
+  it('history=1 na última página: more falso; sem eventos depois de after, lastSeq = after', async () => {
+    mocks.history = [notice(1), notice(2)]
+    const last = (await (await workbenchEventsResponse(request('?history=1&after=1'), 'w1')).json()) as Page
+    expect(last.data).toMatchObject({ lastSeq: 2, more: false })
+    const empty = (await (await workbenchEventsResponse(request('?history=1&after=9'), 'w1')).json()) as Page
+    expect(empty.data).toEqual({ events: [], lastSeq: 9, more: false })
+  })
+
+  it('live=1: assina antes de ler o seq, manda live-from e repassa o ao vivo, inclusive os transitórios', async () => {
+    mocks.history = [notice(1), notice(2)]
+    mocks.currentSeq = 2
+    const controller = new AbortController()
+    const response = await workbenchEventsResponse(request('?live=1', controller.signal), 'w1')
+    expect(response.headers.get('content-type')).toContain('application/x-ndjson')
+    const first = await readLines(response, 1)
+    expect(first).toEqual([{ type: 'live-from', seq: 2 }])
+    expect(mocks.listeners).toHaveLength(1)
+    // Não lê o banco nem grava o pendente.
+    expect(mocks.calls).toEqual(['seq'])
+    expect(mocks.afters).toEqual([])
+    emit({ type: 'reasoning', ts } as WorkbenchEvent)
+    emit({ type: 'tool-progress', id: 't1', output: 'x', ts } as WorkbenchEvent)
+    emit({ type: 'pr-watch-step', checkId: 'c1', prNumber: 1, level: 'info', text: 'passo', ts } as WorkbenchEvent)
+    emit(notice(3))
+    const live = await readLines(response, 4)
+    expect(live.map((line) => line.type)).toEqual(['reasoning', 'tool-progress', 'pr-watch-step', 'notice'])
+    controller.abort()
   })
 
   it('after=N: sem reset, só seq > N do banco, depois a espera ao vivo, ready e ao vivo, sem repetir seq', async () => {
@@ -183,7 +216,8 @@ describe('workbenchEventsResponse (OPE-188: histórico em JSON e ao vivo depois 
 
   it('parâmetros inválidos dão 400 e mesa inexistente dá 404 nos dois modos', async () => {
     await expect(workbenchEventsResponse(request('?after=-1'), 'w1')).rejects.toMatchObject({ status: 400 })
-    await expect(workbenchEventsResponse(request('?history=1&after=2'), 'w1')).rejects.toMatchObject({ status: 400 })
+    await expect(workbenchEventsResponse(request('?history=1&live=1'), 'w1')).rejects.toMatchObject({ status: 400 })
+    await expect(workbenchEventsResponse(request('?history=1&limit=0'), 'w1')).rejects.toMatchObject({ status: 400 })
     await expect(workbenchEventsResponse(request('?snapshot=1'), 'w1')).rejects.toMatchObject({ status: 400 })
     const missing = () => new DomainError(404, 'Mesa de trabalho não encontrada', 'WORKBENCH_NOT_FOUND')
     mocks.exists.mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing())

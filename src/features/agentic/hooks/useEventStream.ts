@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { fetchStreamJson } from "@/lib/stream-json"
-import { historyUrl, liveUrl, type StreamHistory } from "../stream-query"
+import { historyUrl, liveOnlyUrl, type StreamHistory } from "../stream-query"
 import { splitNdjson, type TimelineState } from "../timeline"
 import { readTimelineCache, writeTimelineCache } from "../timeline-cache"
 import { applyStreamLines, streamViewFrom, type StreamView } from "../stream-view"
@@ -28,15 +28,22 @@ interface StreamState {
 }
 
 /**
- * Saída ao vivo de uma execução longa. Cada conexão tem duas etapas (OPE-188): o histórico inteiro em
- * JSON (`<url>?history=1`, aplicado como `reset` + eventos + `ready`) e depois o stream NDJSON só com o que
- * veio depois (`<url>?after=lastSeq`). Inspeções de rede que seguram streams (FortiGate, VPN) entregam o
- * JSON assim que ele termina, então a saída não espera o ao vivo. Caiu (o stream ou o histórico) → refaz as
- * duas etapas em 3 s; o `after` vem sempre do histórico gravado, nunca do último `seq` visto ao vivo.
- * Genérico: a mesa, os forks, o refinamento, a revisão de PR e o bootstrap de projeto usam o mesmo formato.
+ * Saída ao vivo de uma execução longa (OPE-188). A cada conexão, em paralelo:
+ *
+ * - o stream só ao vivo (`<url>?live=1`) abre na hora: começa por `live-from` (o maior `seq` já publicado) e traz
+ *   tudo o que for publicado depois, inclusive os eventos transitórios (raciocínio, progresso de ferramenta,
+ *   passo da verificação do PR), que não vão para o banco. O que ele entrega fica na fila até o histórico acabar;
+ * - o histórico vem em páginas JSON (`<url>?history=1&after=N&limit=L`): a primeira aplica `reset` e pinta a tela
+ *   sem esperar a mesa inteira; cada página tem o próprio prazo; a última fecha com `ready`.
+ *
+ * Com o histórico e o `live-from` em mãos: se o histórico ficou antes do `live-from`, as páginas que faltam são
+ * lidas; depois a fila é aplicada, descartando os eventos gravados que o histórico já trouxe (`seq`), e o ao vivo
+ * segue direto. Inspeções de rede que seguram streams (FortiGate, VPN) entregam o JSON assim que ele termina,
+ * então a saída não espera o ao vivo. Caiu o stream ou falhou uma página → refaz tudo em 3 s, mantendo a saída
+ * exibida. Genérico: a mesa, os forks, o refinamento, a revisão de PR e o bootstrap de projeto usam o mesmo formato.
  *
  * A saída já vista fica guardada em memória (`timeline-cache`) e aparece na hora ao voltar; o histórico
- * novo troca a tela de uma vez (`stream-view`). As linhas são aplicadas uma vez por quadro.
+ * novo troca a tela de uma vez no `ready` (`stream-view`). As linhas são aplicadas uma vez por quadro.
  */
 export function useEventStream(id: string | null, url: string | null): { timeline: TimelineState; connected: boolean } {
     const key = id && url ? url : null
@@ -64,6 +71,7 @@ export function useEventStream(id: string | null, url: string | null): { timelin
             })
         }
         const enqueue = (lines: WorkbenchStreamLine[]) => {
+            if (!lines.length) return
             pending.push(...lines)
             cancelFrame ??= nextFrame(flush)
         }
@@ -74,16 +82,43 @@ export function useEventStream(id: string | null, url: string | null): { timelin
         }
 
         const connect = async () => {
-            controller = new AbortController()
-            const signal = controller.signal
-            try {
-                // 1. Histórico em JSON: sem saída exibida aparece na hora; com a guardada, troca de uma vez.
-                const history = await fetchStreamJson<StreamHistory<WorkbenchEvent>>(historyUrl(key), { signal })
+            const attempt = new AbortController()
+            controller = attempt
+            const signal = attempt.signal
+            // Maior `seq` já aplicado pelo histórico; eventos gravados até ele que chegarem ao vivo são repetidos.
+            let lastSeq = 0
+            let liveFrom: number | null = null
+            let historyDone = false
+            let settling = false
+            let liveReady = false
+            let queued: WorkbenchStreamLine[] = []
+            const fresh = (line: WorkbenchStreamLine) => !("seq" in line && typeof line.seq === "number" && line.type !== "live-from" && line.seq <= lastSeq)
+
+            const readPages = async (first: boolean) => {
+                for (;;) {
+                    const page = await fetchStreamJson<StreamHistory<WorkbenchEvent>>(historyUrl(key, lastSeq), { signal })
+                    if (disposed) return
+                    enqueue(first ? [{ type: "reset" }, ...page.events] : page.events)
+                    first = false
+                    lastSeq = Math.max(lastSeq, page.lastSeq)
+                    if (!page.more) return
+                }
+            }
+            // Histórico pronto e `live-from` conhecido: completa o buraco (se houver) e solta a fila.
+            const settle = async () => {
+                if (settling || !historyDone || liveFrom === null) return
+                settling = true
+                if (lastSeq < liveFrom) await readPages(false)
                 if (disposed) return
-                enqueue([{ type: "reset" }, ...history.events, { type: "ready" }])
-                // 2. Ao vivo depois do último `seq` gravado.
+                const lines = queued
+                queued = []
+                liveReady = true
+                enqueue(lines.filter(fresh))
+            }
+
+            const readLive = async () => {
                 armWatchdog()
-                const res = await fetch(liveUrl(key, history.lastSeq), { signal, cache: "no-store" })
+                const res = await fetch(liveOnlyUrl(key), { signal, cache: "no-store" })
                 if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
                 setState((current) => (current.url === key ? { ...current, connected: true } : { url: key, view: streamViewFrom(readTimelineCache(key)), connected: true }))
                 const reader = res.body.getReader()
@@ -91,16 +126,35 @@ export function useEventStream(id: string | null, url: string | null): { timelin
                 let buffer = ""
                 for (;;) {
                     const { value, done } = await reader.read()
-                    if (done) break
+                    if (done) return
                     armWatchdog()
                     buffer += decoder.decode(value, { stream: true })
                     const parsed = splitNdjson(buffer)
                     buffer = parsed.rest
-                    if (parsed.lines.length) enqueue(parsed.lines)
+                    for (const line of parsed.lines) {
+                        if (line.type === "live-from") {
+                            liveFrom = line.seq
+                            void settle().catch(() => attempt.abort())
+                        } else if (liveReady) {
+                            if (fresh(line)) enqueue([line])
+                        } else queued.push(line)
+                    }
                 }
-            } catch {
-                // queda, aborto ou falha do histórico: tenta de novo abaixo (a saída exibida fica)
             }
+
+            const live = readLive()
+            live.catch(() => attempt.abort())
+            try {
+                await readPages(true)
+                if (disposed) return
+                enqueue([{ type: "ready" }])
+                historyDone = true
+                await settle()
+                await live
+            } catch {
+                // queda, aborto ou falha de uma página: tenta de novo abaixo (a saída exibida fica)
+            }
+            attempt.abort()
             if (watchdog) clearTimeout(watchdog)
             if (disposed) return
             setState((current) => ({ ...current, connected: false }))

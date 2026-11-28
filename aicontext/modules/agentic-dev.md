@@ -1471,27 +1471,35 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
   assiste e é gravado em lote em `agentic_events` (textos seguidos viram um documento; saída de
   ferramenta cortada em 20 mil caracteres guardando o fim). Raciocínio e progresso de ferramenta são
   só ao vivo. O **refinamento de tarefas** reusa este barramento/coleção (chave = id do refinamento).
-- **Histórico em JSON, ao vivo depois do `seq` (OPE-188)**: inspeções de rede corporativa (FortiGate, VPN)
+- **Histórico em páginas JSON, ao vivo assinado antes (OPE-188)**: inspeções de rede corporativa (FortiGate, VPN)
   seguram uma resposta que não termina (o stream NDJSON) e só a entregam segundos depois, de uma vez — o
   dono media 2 a 4,5 s até o cabeçalho do stream, com o servidor e o Cloudflare respondendo em ~35 ms. Uma
   resposta comum passa assim que termina. Por isso a rota de eventos tem modos (`stream-query.ts`, puro;
-  `streamQueryOf`/`wantsSnapshot` em `server/stream-mode.ts`, leve; parâmetro inválido ou mais de um modo =
+  `streamQueryOf`/`wantsSnapshot` em `server/stream-mode.ts`, leve; parâmetro inválido ou modos misturados =
   400 `INVALID_STREAM_QUERY`):
-  - `?history=1`: JSON `{ events, lastSeq }` (`historyResponse`: grava o pendente, lê tudo e devolve o maior
-    `seq` gravado, 0 sem eventos; mesmo 404 de sempre);
-  - `?after=N`: o NDJSON **sem `reset`**, só com os eventos gravados de `seq > N` (cursor com
-    `seq: { $gt: N }`), o que chegou ao vivo nesse meio-tempo, `ready` e o ao vivo. Nada se perde entre as
-    duas requisições: o servidor relê o banco a partir de N;
+  - `?history=1&after=N&limit=L`: uma **página** em JSON `{ events, lastSeq, more }` (`historyResponse`: grava o
+    pendente e lê até `limit` eventos de `seq > N`; `after` padrão 0, `limit` padrão 300 e no máximo 1000;
+    `lastSeq` é o maior `seq` da página ou o próprio `after`; mesmo 404 de sempre);
+  - `?live=1`: o NDJSON **só ao vivo**, sem ler o banco: assina, manda `live-from` (o maior `seq` já publicado,
+    lido depois de assinar) e repassa tudo o que for publicado depois, inclusive os eventos transitórios
+    (`reasoning`, `tool-progress`, `pr-watch-step`), que nunca vão para o banco;
+  - `?after=N`: o NDJSON sem `reset`, só com os eventos gravados de `seq > N` (cursor com `seq: { $gt: N }`), o
+    que chegou ao vivo nesse meio-tempo, `ready` e o ao vivo (disponível; a tela usa `?live=1`);
   - sem parâmetro: o NDJSON completo de sempre (abaixo).
-  O cliente (`useEventStream`) faz as duas etapas a cada conexão — histórico (prazo de 20 s, aplicado como
-  `reset` + eventos + `ready`) e o stream `?after=lastSeq`. Caiu o stream ou falhou o histórico: refaz as duas
-  em 3 s mantendo a saída exibida; o `after` vem sempre do histórico gravado, nunca do último `seq` visto ao
-  vivo (um `seq` reaproveitado depois de reiniciar o processo não some). Vale para mesa, forks, refinamento,
-  revisão de PR e bootstrap de projeto (`eventStreamResponse`). Atrás desse intermediário o **ao vivo**
-  continua chegando em rajadas atrasadas; a saída gravada não espera mais por ele. Medição (Chromium atrás de
-  um proxy que segura o NDJSON por 3 s, como o FortiGate): "Carregando a saída…" ia de ~3,0 s a ~1,2–1,4 s na
+  O cliente (`useEventStream`) abre a cada conexão, **em paralelo**, o stream `?live=1` e a primeira página do
+  histórico. A primeira página aplica `reset` e já pinta a tela (sem esperar a mesa inteira); as seguintes
+  continuam de `lastSeq`, cada uma com o próprio prazo de 20 s; a última fecha com `ready`. Tudo o que o ao vivo
+  entrega enquanto isso fica numa fila. Com o histórico pronto e o `live-from` conhecido: se o histórico ficou
+  antes do `live-from`, as páginas que faltam são lidas; então a fila é aplicada, descartando os eventos
+  gravados de `seq` até o último do histórico, e o ao vivo segue direto. Assim nada se perde entre o histórico e
+  o ao vivo, nem os transitórios publicados durante a carga. Caiu o stream ou falhou uma página: refaz tudo em
+  3 s mantendo a saída exibida. Vale para mesa, forks, refinamento, revisão de PR e bootstrap de projeto
+  (`eventStreamResponse`). Atrás desse intermediário o **ao vivo** continua chegando em rajadas atrasadas; a
+  saída gravada não espera mais por ele. Medição (Chromium atrás de um proxy que segura o NDJSON por 3 s, como
+  o FortiGate, com o histórico ainda numa resposta só): "Carregando a saída…" ia de ~3,0 s a ~1,2–1,4 s na
   primeira visita, no `next dev` (sem segurar nada o mesmo `next dev` dá ~1,1–1,2 s; o resto é custo do modo
-  dev); o histórico da maior mesa (5,4 MB, ~1,36 MB com gzip) sai em ~0,2 s.
+  dev); o histórico inteiro da maior mesa (5,4 MB, ~1,36 MB com gzip) saía em ~0,2 s — em páginas de 300 eventos
+  a primeira pinta antes.
 - **Outros streams com retrato (OPE-188)**: chat do Agente Opex/Maddox (dono, portal e rotineiros), log do
   build, diagrama do Arquiteto e log do deploy (Ambientes) começam por um retrato. Cada um aceita
   `?snapshot=1` (JSON `{ lines }` com as mesmas primeiras linhas do stream: `sessionStreamResponse`,
@@ -1735,7 +1743,7 @@ subagentes: o turno **espera**.
 | `POST /workbenches/[id]/messages` `{text, fileIds?}` | chat durante a execução: a mensagem entra no turno em andamento (409 com a opção desligada ou sem o agente trabalhando) |
 | `POST /workbenches/[id]/permissions/[requestId]` `{decision, message?}` | resposta à permissão |
 | `POST /workbenches/[id]/forms/[formId]` `{answer}` ou `{cancel: true}` | resposta à pergunta |
-| `GET /workbenches/[id]/events` | saída: `?history=1` JSON `{ events, lastSeq }`, `?after=N` NDJSON só com o que veio depois do `seq` N, sem parâmetro o NDJSON completo (OPE-188) |
+| `GET /workbenches/[id]/events` | saída: `?history=1&after=N&limit=L` uma página JSON `{ events, lastSeq, more }`, `?live=1` NDJSON só ao vivo (começa por `live-from`), `?after=N` NDJSON com o gravado depois do `seq` N e o ao vivo, sem parâmetro o NDJSON completo (OPE-188) |
 | `GET /workbenches/[id]/builds`, `GET /workbenches/[id]/builds/[buildId]/log` | builds da prévia (aba "Build (N)", sem o log) e o log de um build em NDJSON (`snapshot`/`append`/`status`/`ping`; `?snapshot=1`: só o retrato em JSON) |
 | `PUT /workbenches/[id]/preview` `{enabled}` | chave "Gerar prévia" da mesa (desligada = PR automático só nesta mesa; religada em PR aberto gera a prévia na hora) |
 | `PUT /workbenches/[id]/model` `{role, model, variant}` | troca o modelo de um papel da mesa (`refinement` — Agente Refinador, OPE-137 —, `planning`, `implementation`, `build`, `pr`, `fork` — base dos forks da mesa); `model: null` volta ao padrão |
@@ -1780,9 +1788,11 @@ vista, folhas de filtros e quota, motivo e coluna em texto, rolagem ao voltar da
 
 Troca de mesa e Saída (OPE-188): `timeline-cache.test.ts` (LRU e esquecer), `stream-view.test.ts` (progressivo na
 primeira visita, troca no `ready`), `stream-query.test.ts` (modos e URLs), `use-event-stream.test.tsx` (regressão: o
-stream preso não segura a saída; histórico e depois `after=lastSeq`; saída guardada na hora; reconexão sem piscar e
-com o `lastSeq` do histórico; falha do histórico), `event-stream-server.test.ts` (`reset` → histórico → `ready` → ao
-vivo, abortar, só existência da mesa; `history`, `after`, 400 e 404), `hub.test.ts` (cursor e `after`),
+stream preso não segura a saída; a primeira página pinta antes do resto; o ao vivo e os transitórios publicados
+durante a carga chegam sem repetir o gravado; buraco até o `live-from` lido antes de soltar a fila; saída guardada na
+hora; reconexão sem piscar; falha de página), `__tests__/lib/stream-json.test.ts` (prazo e cancelamento), `event-stream-server.test.ts` (`reset` → histórico → `ready` → ao
+vivo, abortar, só existência da mesa; páginas do `history`, `live` com transitórios, `after`, 400 e 404), `hub.test.ts`
+(cursor, `after` e página),
 `realtime-invalidation.test.ts` e `dev-center-realtime.test.tsx` (invalidação sem cancelar e outra mesa só
 desatualizada), `timeline-virtual.test.tsx` (virtualização acima de 50), `dev-center-switch.test.tsx` (voltar a mesas
 já vistas sem skeleton nem "Carregando a saída…"), `Timeline.test.tsx` (rolagem que não veio do usuário não solta o

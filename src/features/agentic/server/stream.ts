@@ -3,7 +3,7 @@ import { ok } from "@/lib/api/responses"
 import { logger } from "@/lib/logger"
 import type { StreamHistory } from "../stream-query"
 import type { WorkbenchEvent, WorkbenchStreamLine } from "../types"
-import { flushWorkbenchEvents, listWorkbenchEvents, streamWorkbenchEvents, subscribeWorkbench } from "./hub"
+import { currentWorkbenchSeq, flushWorkbenchEvents, listWorkbenchEventsPage, streamWorkbenchEvents, subscribeWorkbench } from "./hub"
 import { streamQueryOf } from "./stream-mode"
 import { assertWorkbenchExists } from "./workflow"
 
@@ -12,23 +12,27 @@ const PING_MS = 15_000
 type Verify = (id: string) => Promise<unknown>
 
 /**
- * Histórico da saída em JSON (OPE-188, `?history=1`): grava o pendente, lê todos os eventos e devolve o
- * maior `seq` gravado, de onde o stream ao vivo continua (`?after=lastSeq`).
+ * Uma página do histórico da saída em JSON (OPE-188, `?history=1&after=N&limit=L`): grava o pendente e lê até
+ * `limit` eventos de `seq` maior que `after`. Páginas pequenas pintam a tela sem esperar a mesa inteira e cada
+ * uma passa sozinha pela inspeção de rede; `lastSeq` é de onde a próxima continua e `more` diz se há mais.
  */
-export async function historyResponse(id: string, verify?: Verify): Promise<Response> {
+export async function historyResponse(id: string, verify?: Verify, page: { after: number; limit: number } = { after: 0, limit: 300 }): Promise<Response> {
     if (verify) await verify(id)
     await flushWorkbenchEvents(id)
-    const events = await listWorkbenchEvents(id)
-    const lastSeq = events.reduce((max, event) => Math.max(max, event.seq ?? 0), 0)
-    return ok<StreamHistory<WorkbenchEvent>>({ events, lastSeq })
+    const found = await listWorkbenchEventsPage(id, page.after, page.limit + 1)
+    const more = found.length > page.limit
+    const events = more ? found.slice(0, page.limit) : found
+    const lastSeq = events.reduce((max, event) => Math.max(max, event.seq ?? 0), page.after)
+    return ok<StreamHistory<WorkbenchEvent>>({ events, lastSeq, more })
 }
 
 /** Resposta da rota de eventos de uma execução longa, conforme o modo pedido na URL. */
 export async function eventStreamResponse(req: Pick<Request, "url" | "signal">, id: string, verify?: Verify): Promise<Response> {
     const query = streamQueryOf(req)
-    if (query.mode === "snapshot") throw new DomainError(400, "Use history=1 ou after=N", "INVALID_STREAM_QUERY")
-    if (query.mode === "history") return historyResponse(id, verify)
-    return openEventStream(id, req.signal, verify, query.mode === "live" ? { after: query.after } : {})
+    if (query.mode === "snapshot") throw new DomainError(400, "Use history=1, live=1 ou after=N", "INVALID_STREAM_QUERY")
+    if (query.mode === "history") return historyResponse(id, verify, query)
+    if (query.mode === "live") return openEventStream(id, req.signal, verify, { liveOnly: true })
+    return openEventStream(id, req.signal, verify, query.mode === "after" ? { after: query.after } : {})
 }
 
 /**
@@ -36,9 +40,12 @@ export async function eventStreamResponse(req: Pick<Request, "url" | "signal">, 
  * chega), grava o pendente, manda `reset`, escreve o histórico do banco conforme o cursor lê, fecha o
  * histórico com `ready` e só então repassa os eventos ao vivo com `seq` maior que o último lido.
  * `verify` confere a existência da execução (404 antes de abrir o stream). Com `after` (OPE-188: o
- * histórico já veio em JSON), não manda `reset` e lê do banco só os eventos de `seq` maior.
+ * histórico já veio em JSON), não manda `reset` e lê do banco só os eventos de `seq` maior. Com `liveOnly`
+ * (`?live=1`), não lê o banco: assina, manda `live-from` (o maior `seq` já publicado) e repassa tudo o que for
+ * publicado depois — inclusive os eventos transitórios (raciocínio, progresso de ferramenta, passo da
+ * verificação do PR), que não vão para o banco. O cliente abre este stream antes de ler o histórico.
  */
-export async function openEventStream(id: string, signal: AbortSignal, verify?: Verify, options: { after?: number } = {}): Promise<Response> {
+export async function openEventStream(id: string, signal: AbortSignal, verify?: Verify, options: { after?: number; liveOnly?: boolean } = {}): Promise<Response> {
     if (verify) await verify(id)
     const after = options.after
     const encoder = new TextEncoder()
@@ -79,6 +86,24 @@ export async function openEventStream(id: string, signal: AbortSignal, verify?: 
                 }
             }
             signal.addEventListener("abort", cleanup, { once: true })
+
+            if (options.liveOnly) {
+                // Assinado antes de ler o `seq`: o que vier depois dele chega por aqui.
+                let from: number
+                try {
+                    from = await currentWorkbenchSeq(id)
+                } catch (error) {
+                    logger.warn({ err: error, id }, "[agentic] Falha ao abrir o ao vivo da saída")
+                    cleanup()
+                    return
+                }
+                if (!open) return
+                write({ type: "live-from", seq: from })
+                for (const event of queued) forward(event)
+                queued.length = 0
+                live = true
+                return
+            }
 
             await flushWorkbenchEvents(id)
             if (after === undefined) write({ type: "reset" })

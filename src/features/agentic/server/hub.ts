@@ -155,6 +155,19 @@ export async function listWorkbenchEvents(workbenchId: string): Promise<Workbenc
     return docs.map((doc) => ({ ...(doc.payload as WorkbenchEventPayload), seq: doc.seq, ts: new Date(doc.ts).toISOString() }) as WorkbenchEvent)
 }
 
+/** Uma página do histórico (OPE-188): até `limit` eventos gravados de `seq` maior que `after`, em ordem. */
+export async function listWorkbenchEventsPage(workbenchId: string, after: number, limit: number): Promise<WorkbenchEvent[]> {
+    await dbConnect()
+    const docs = await AgenticEvent.find({ workbenchId, seq: { $gt: after } }).sort({ seq: 1 }).limit(limit).lean()
+    return docs.map((doc) => ({ ...(doc.payload as WorkbenchEventPayload), seq: doc.seq, ts: new Date(doc.ts).toISOString() }) as WorkbenchEvent)
+}
+
+/** Maior `seq` já publicado da mesa neste processo (carrega do banco na primeira vez). */
+export async function currentWorkbenchSeq(workbenchId: string): Promise<number> {
+    await prepareHub(workbenchId)
+    return hub.seqs.get(workbenchId) ?? 0
+}
+
 /** Lote do cursor do histórico (o stream escreve conforme lê, sem esperar a mesa inteira). */
 const HISTORY_BATCH = 200
 

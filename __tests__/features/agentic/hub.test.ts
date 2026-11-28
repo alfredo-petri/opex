@@ -27,7 +27,7 @@ const find = vi.hoisted(() =>
 vi.mock('@/lib/db/models/Agentic', () => ({ AgenticEvent: { deleteMany, find, insertMany: vi.fn(async () => []) } }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 
-import { coalesceEvents, dropIdlePrWatchEvents, publishWorkbenchEvent, streamWorkbenchEvents, subscribeWorkbench } from '@/features/agentic/server/hub'
+import { coalesceEvents, dropIdlePrWatchEvents, listWorkbenchEventsPage, publishWorkbenchEvent, streamWorkbenchEvents, subscribeWorkbench } from '@/features/agentic/server/hub'
 
 const ts = '2026-10-09T12:00:00.000Z'
 
@@ -59,6 +59,14 @@ describe('hub da mesa', () => {
     }
     expect(events).toHaveLength(1)
     expect(cursor.close).toHaveBeenCalled()
+  })
+
+  it('OPE-188: página do histórico consulta seq maior que after, em ordem e com limite', async () => {
+    const limit = vi.fn(() => ({ lean: async () => [{ seq: 8, ts: new Date(ts), payload: { type: 'text', text: 'x' } }] }))
+    find.mockImplementationOnce((() => ({ sort: () => ({ limit }) })) as never)
+    expect(await listWorkbenchEventsPage('wb-page', 7, 301)).toEqual([{ type: 'text', text: 'x', seq: 8, ts }])
+    expect(find).toHaveBeenLastCalledWith({ workbenchId: 'wb-page', seq: { $gt: 7 } })
+    expect(limit).toHaveBeenCalledWith(301)
   })
 
   it('OPE-188: com after, o cursor consulta só os eventos de seq maior (ao vivo depois do histórico em JSON)', async () => {

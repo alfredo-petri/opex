@@ -49,6 +49,7 @@ export function applyTimelineLine(state: TimelineState, line: WorkbenchStreamLin
             return { ...INITIAL_TIMELINE, loaded: true }
         case "ping":
         case "ready":
+        case "live-from":
             // `ready` (fim do histórico) é tratado pelo hook do stream: não muda a saída.
             return state
         case "reasoning":

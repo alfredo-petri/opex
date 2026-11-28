@@ -335,7 +335,11 @@ export type WorkbenchEventPayload =
 export type WorkbenchEvent = WorkbenchEventPayload & { seq?: number; ts: string }
 
 /** `reset` abre a carga; `ready` fecha o histórico gravado (o que vem depois é ao vivo). */
-export type WorkbenchStreamLine = WorkbenchEvent | { type: "reset" } | { type: "ready" } | { type: "ping"; ts: string }
+/**
+ * `live-from` (OPE-188): primeira linha do stream só ao vivo (`?live=1`) — o maior `seq` já publicado quando a
+ * assinatura começou; tudo depois dele chega por esse stream.
+ */
+export type WorkbenchStreamLine = WorkbenchEvent | { type: "reset" } | { type: "ready" } | { type: "live-from"; seq: number } | { type: "ping"; ts: string }
 
 /** Tipo da mesa (OPE-172). */
 export type WorkbenchKind = "repo" | "plugin"
