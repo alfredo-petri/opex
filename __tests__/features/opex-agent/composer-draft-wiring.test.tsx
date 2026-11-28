@@ -1,9 +1,9 @@
 /** @vitest-environment happy-dom */
 
-import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { framerMotionMock } from '../../helpers/framer-motion'
 
 /**
@@ -29,6 +29,13 @@ vi.mock('@/features/opex-agent/hooks/useOpexStream', () => ({ useOpexStream: () 
 vi.mock('@/features/opex-agent/hooks/useOpexUploads', () => ({
   useOpexUploads: () => ({ items: [], ready: [], enqueue: vi.fn(), retry: vi.fn(), remove: vi.fn(), clearSent: vi.fn() }),
 }))
+// A faixa "Observando…" consulta a rota de observações: rede mockada (o rascunho não depende dela).
+vi.mock('@/features/opex-agent/hooks/useOpexWatches', () => ({
+  useOpexSessionWatches: () => ({ data: [], isLoading: false }),
+  useCancelOpexWatch: () => ({ mutate: vi.fn(), isPending: false }),
+  useOpexWatchesRealtime: () => {},
+  activeWatches: () => [],
+}))
 vi.mock('@/features/opex-agent/hooks/useOpexSettings', () => ({
   useOpexView: () => ({ data: { availability: { available: true, reason: null }, files: { maxPerMessage: 5, maxSizeMb: 10 } }, isLoading: false }),
 }))
@@ -41,8 +48,12 @@ import { OPEX_TABS_STORAGE_KEY } from '@/features/opex-agent/constants'
 
 const draftsKey = composerDraftsKey(OPEX_TABS_STORAGE_KEY)
 const field = () => screen.getByLabelText('Mensagem para o Agente Opex') as HTMLTextAreaElement
-// O chat real monta também a faixa "Observando…" (OPE-194), que consulta o TanStack Query.
-const withClient = (children: ReactNode) => <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{children}</QueryClientProvider>
+
+/** O `OpexChat` real tem hooks do TanStack Query (observações de evento, OPE-194). */
+function wrapper({ children }: { children: ReactNode }) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>
+}
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -52,11 +63,11 @@ afterEach(cleanup)
 
 describe('ligação do rascunho no chat real', () => {
   it('OpexChat: o texto digitado na sessão volta depois de desmontar e montar', () => {
-    const first = render(withClient(<OpexChat sessionId="s1" />))
+    const first = render(<OpexChat sessionId="s1" />, { wrapper })
     fireEvent.change(field(), { target: { value: 'continua depois' } })
     expect(JSON.parse(window.localStorage.getItem(draftsKey) ?? '{}')).toEqual({ s1: 'continua depois' })
     first.unmount()
-    render(withClient(<OpexChat sessionId="s1" />))
+    render(<OpexChat sessionId="s1" />, { wrapper })
     expect(field().value).toBe('continua depois')
   })
 

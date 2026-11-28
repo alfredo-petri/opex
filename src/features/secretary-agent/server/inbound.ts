@@ -11,9 +11,12 @@ import { loadSecretarySettings } from "./settings"
 import { runSecretaryTurn } from "./turn"
 import { handleOwnerReply } from "./owner-questions"
 
-/** `costUsd`: custo de IA do turno que tomou a decisão (vai para as execuções das métricas); ausente quando não houve turno. */
-export async function recordDecision(instance: string, chatId: string, message: ParsedMessage, decision: SecretaryDecision, reason: string, topic: string | null = null, resumed = false, costUsd?: number) {
-    await SecretaryDecisionRecord.updateOne({ _id: `${instance}:${message.id}${resumed ? ":resume" : ""}` }, { $set: { instance, chatId, jid: message.chatJid, decision, reason, topic, at: new Date(), ...(costUsd === undefined ? {} : { costUsd }) } }, { upsert: true })
+/**
+ * `costUsd`: custo de IA do turno que tomou a decisão (vai para as execuções das métricas); ausente quando não houve turno.
+ * `messageIds`: mensagens que o turno enviou (selo "Secretário" na aba Conversas, OPE-197).
+ */
+export async function recordDecision(instance: string, chatId: string, message: ParsedMessage, decision: SecretaryDecision, reason: string, topic: string | null = null, resumed = false, costUsd?: number, messageIds?: string[]) {
+    await SecretaryDecisionRecord.updateOne({ _id: `${instance}:${message.id}${resumed ? ":resume" : ""}` }, { $set: { instance, chatId, jid: message.chatJid, decision, reason, topic, at: new Date(), ...(costUsd === undefined ? {} : { costUsd }), ...(messageIds?.length ? { messageIds } : {}) } }, { upsert: true })
     await publishAppEvent(SECRETARY_DECISION_EVENT, { chatId })
 }
 
@@ -67,5 +70,7 @@ export async function handleIncomingMessage(instance: string, message: ParsedMes
     const token = randomUUID()
     await SecretaryConversation.updateOne({ _id: id }, { $set: { token }, $setOnInsert: { instance, jid: message.chatJid }, $push: { pending: message } }, { upsert: true, setDefaultsOnInsert: false })
     await sleep(settings.human.groupingSeconds * 1000)
+    // Migração dos nomes dos canais de memória (OPE-206): a resposta automática espera a retomada.
+    await (await import("@/features/engramind/server/instance")).waitForMemoryMaintenance()
     await runSecretaryTurn({ id, instance, chatId, ownerJid, ownerLid, token, message })
 }

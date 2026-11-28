@@ -18,10 +18,22 @@ const nextConfig: NextConfig = {
         ],
     },
     output: "standalone",
+    // Build da imagem (Dockerfile): o type check do `next build` roda em processo próprio, logo
+    // depois do build. Dentro do `next build` ele soma a memória ainda ocupada pelo compilador e
+    // estoura a RAM do runner ("cannot allocate memory"). O `tsc --noEmit` seguinte cobre o mesmo
+    // escopo, inclusive os tipos de rota que o build gera em `.next/types`.
+    typescript: {
+        ignoreBuildErrors: process.env.OPEX_SEPARATE_TYPE_CHECK === "1",
+    },
     // `ssh2` (aba Controles do OpenCode) carrega binários opcionais em try/catch: fica fora do bundle.
     // Plugins (OPE-172): o kernel Cordis, o Rolldown (binário nativo) e o compilador do Tailwind rodam
     // no servidor fora do bundle do Next.
     serverExternalPackages: ["ssh2", "cordis", "rolldown", "tailwindcss"],
+    experimental: {
+        // O middleware (`src/middleware.ts`) bufferiza o corpo; o padrão de 10 MB cortaria os anexos da aba Conversas do
+        // Secretário (OPE-197: documento até 100 MB, como o WhatsApp). Margem para o multipart.
+        proxyClientMaxBodySize: "101mb",
+    },
     env: {
         APP_VERSION: pkg.version,
         APP_BUILD_ID: BUILD_ID,

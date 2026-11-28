@@ -1,6 +1,8 @@
 import { z } from "zod"
+import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
-import { SECRETARY_DEFAULTS, SECRETARY_MODES } from "./constants"
+import { csvList, isoDate, pageQuery } from "@/lib/list/query"
+import { SECRETARY_DECISIONS, SECRETARY_DEFAULTS, SECRETARY_MODES } from "./constants"
 import { needsPrice, priceKey } from "./cost"
 
 /**
@@ -8,7 +10,7 @@ import { needsPrice, priceKey } from "./cost"
  * de inferência por API que aceitam ferramentas (`OPEX_PROVIDER_IDS`), nunca o OpenCode de sessão.
  */
 
-const providerSchema = z.enum(OPEX_PROVIDER_IDS).nullable()
+const providerSchema = aiProviderIdIn(OPEX_PROVIDER_IDS).nullable()
 const nullableText = z.string().trim().nullable()
 
 export const mainModelSchema = z.object({
@@ -251,6 +253,20 @@ export const conversationActionSchema = z.discriminatedUnion("action", [
     z.object({ action: z.literal("include") }),
 ])
 export type ConversationActionInput = z.infer<typeof conversationActionSchema>
+
+/**
+ * `GET /api/secretary/decisions` — aba Decisões (OPE-197): conversas e decisões em CSV, período ISO (dia inteiro no
+ * fuso do navegador, `dayRangeParams`) e página. `jid` único (contrato antigo) continua aceito.
+ */
+export const DECISION_PAGE_LIMIT = 50
+export const decisionListQuerySchema = z.object({
+    jid: csvList.pipe(z.array(jidSchema).max(200)),
+    decision: csvList.pipe(z.array(z.enum(SECRETARY_DECISIONS)).max(SECRETARY_DECISIONS.length)),
+    from: isoDate.optional(),
+    to: isoDate.optional(),
+    ...pageQuery(DECISION_PAGE_LIMIT, 100),
+})
+export type DecisionListQuery = z.infer<typeof decisionListQuerySchema>
 
 /** Resposta do dono a uma pergunta pela aba Avisos. */
 export const noticeAnswerSchema = z.object({ answer: z.string().trim().min(1, "Escreva a resposta").max(4000, "Máximo de 4000 caracteres") })

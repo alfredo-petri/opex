@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+vi.mock("@/features/engramind/server/instance", async () => (await import("../../helpers/engramind-instance")).instanceMock())
 import { DEFAULT_SECRETARY_SETTINGS } from "@/features/secretary-agent/schemas"
 import type { ParsedMessage } from "@/features/evolution-api/message"
 
@@ -47,6 +48,14 @@ describe("handleIncomingMessage", () => {
         expect(mocks.conversationUpdate).toHaveBeenCalledWith({ _id: "opex:5531999999999" }, expect.objectContaining({ $max: expect.objectContaining({ pausedUntil: expect.any(Date) }) }), { upsert: true })
         expect(decisions()).toEqual(["paused"])
         expect(mocks.turn).not.toHaveBeenCalled()
+    })
+
+    it("OPE-197 (D2): o envio pela aba Conversas (sem secretary_sent) volta como fromMe e pausa como o celular", async () => {
+        // O envio da teste-mensagem da integração fica em secretary_sent; o envio pela tela, não.
+        mocks.sentIds.add("opex:TESTE")
+        await handleIncomingMessage("opex", msg({ fromMe: true, id: "ENVIADA-PELA-TELA" }))
+        expect(decisions()).toEqual(["paused"])
+        expect(mocks.decision.mock.calls[0]?.[1]).toMatchObject({ $set: { reason: "O dono assumiu a conversa pelo WhatsApp." } })
     })
 
     it("mensagem enviada pelo próprio agente não pausa", async () => {

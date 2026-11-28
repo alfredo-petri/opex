@@ -30,7 +30,8 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
 - **Ponto pulsando** no item: alguma sessão de **qualquer** agente respondendo ou aguardando
   confirmação (na cor do agente ocupado; o ativo tem prioridade).
 - **Atalhos**: **Ctrl+Shift+M** (⌘+Shift+M) abre/fecha no Maddox; **Ctrl+Shift+O** continua do Agente
-  Opex. Com o popover aberto em outro agente, o atalho troca de agente.
+  Opex. Com o popover aberto em outro agente, o atalho troca de agente. **Ctrl+O** (OPE-198) abre o agente
+  selecionado — inclusive o Maddox — na "Nova sessão" (ver `modules/opex-agent.md`).
 - **Engrenagem** no cabeçalho (só no app do dono): leva à configuração do agente ativo
   (`/integracoes/ia?aba=agente-maddox` ou `?aba=agente-opex`) e fecha o popover.
 - Celular (< 768 px): tela cheia, como o Agente Opex.
@@ -70,6 +71,10 @@ Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão ger
   `exposeRawToolInput` ao `runAgentTurn`; mesas, forks e revisões continuam recebendo só o resumo
   cortado. O resumo cru do OpenCode nunca é usado nas ferramentas do Opex; no chat ao vivo
   (NDJSON) e em `opex_messages.parts` não ficam tokens, senhas nem headers/variáveis de MCP.
+- **Subagentes em segundo plano** (OPE-216): a resposta só termina com a sessão do OpenCode quieta; enquanto
+  o turno espera, a linha NDJSON `background` (`{ subagents, shells, other }`, `OpexLiveMessage.background`)
+  troca o "Pensando…" da resposta ao vivo por "Aguardando 2 subagentes em segundo plano…" (ver
+  `modules/agentic-dev.md`, "Subagentes e trabalho em segundo plano").
 - **Confirmação**: segue as permissões do OpenCode. Quando o OpenCode pede permissão
   (`permission.asked`), o card da chamada (`source.id`; sem ele, um card "Permissão · …") mostra
   **Confirmar/Cancelar** (linha NDJSON `tool-confirmation`); a resposta vai ao OpenCode

@@ -1,8 +1,8 @@
 
 import { z } from "zod"
 import { DomainError } from "@/lib/api/route"
-import { getIntegrationConfig } from "@/lib/integrations/config"
-import { debugFetch, integrationDebug } from "@/lib/integrations/debug"
+import { getIntegrationConfig } from "@/lib/integrations/runtime"
+import { debugFetch, integrationDebug } from "@/lib/integrations/server"
 import { EVOLUTION_INTEGRATION_ID } from "../constants"
 import {
     evolutionBase64Schema,
@@ -125,6 +125,7 @@ export function toDomainError(error: unknown): never {
 }
 
 const inst = (name: string) => encodeURIComponent(name)
+const quoted = (id?: string) => (id ? { quoted: { key: { id } } } : {})
 /** Resposta que o Opex não usa (só o status HTTP importa). */
 const anyPayload = z.unknown()
 
@@ -163,6 +164,32 @@ export const evolution = {
             body: { number: input.number, text: input.text, ...(input.delay ? { delay: input.delay } : {}), ...(input.quotedId ? { quoted: { key: { id: input.quotedId } } } : {}) },
             ...options,
         }),
+    /** Foto, vídeo ou documento em base64 (aba Conversas do Secretário, OPE-197). */
+    sendMedia: (name: string, input: { number: string; mediatype: "image" | "video" | "document"; mimetype: string; base64: string; fileName: string; caption?: string; quotedId?: string }, options?: CallOptions) =>
+        evolutionCall("POST", `/message/sendMedia/${inst(name)}`, evolutionSentSchema, {
+            label: "Enviar mídia",
+            timeoutMs: 120_000,
+            body: { number: input.number, mediatype: input.mediatype, mimetype: input.mimetype, media: input.base64, fileName: input.fileName, ...(input.caption ? { caption: input.caption } : {}), ...quoted(input.quotedId) },
+            ...options,
+        }),
+    /** Áudio como mensagem de voz (a Evolution converte para OGG/Opus). */
+    sendWhatsAppAudio: (name: string, input: { number: string; base64: string; quotedId?: string }, options?: CallOptions) =>
+        evolutionCall("POST", `/message/sendWhatsAppAudio/${inst(name)}`, evolutionSentSchema, { label: "Enviar áudio", timeoutMs: 120_000, body: { number: input.number, audio: input.base64, ...quoted(input.quotedId) }, ...options }),
+    /** Reação (`reaction: ""` remove a do dono). */
+    sendReaction: (name: string, input: { remoteJid: string; id: string; fromMe: boolean; reaction: string }, options?: CallOptions) =>
+        evolutionCall("POST", `/message/sendReaction/${inst(name)}`, evolutionSentSchema, { label: "Reagir", body: { key: { remoteJid: input.remoteJid, fromMe: input.fromMe, id: input.id }, reaction: input.reaction }, ...options }),
+    sendLocation: (name: string, input: { number: string; latitude: number; longitude: number; name?: string; address?: string; quotedId?: string }, options?: CallOptions) =>
+        evolutionCall("POST", `/message/sendLocation/${inst(name)}`, evolutionSentSchema, {
+            label: "Enviar localização",
+            body: { number: input.number, latitude: input.latitude, longitude: input.longitude, name: input.name ?? "", address: input.address ?? "", ...quoted(input.quotedId) },
+            ...options,
+        }),
+    sendContact: (name: string, input: { number: string; contacts: { name: string; number: string }[]; quotedId?: string }, options?: CallOptions) =>
+        evolutionCall("POST", `/message/sendContact/${inst(name)}`, evolutionSentSchema, {
+            label: "Enviar contato",
+            body: { number: input.number, contact: input.contacts.map((item) => ({ fullName: item.name, wuid: item.number, phoneNumber: item.number })), ...quoted(input.quotedId) },
+            ...options,
+        }),
     sendPresence: (name: string, input: { number: string; presence: "composing" | "paused" | "available"; delay: number }, options?: CallOptions) =>
         evolutionCall("POST", `/chat/sendPresence/${inst(name)}`, anyPayload, { label: "Presença", body: input, ...options }),
     markAsRead: (name: string, keys: Pick<EvolutionMessageKey, "id" | "remoteJid" | "fromMe">[], options?: CallOptions) =>
@@ -190,13 +217,17 @@ export const evolution = {
             ...options,
         }),
     /** Uma página de mensagens de uma conversa (mais novas primeiro na 2.3.8). */
-    findMessages: async (name: string, input: { remoteJid: string; page?: number; pageSize?: number; from?: Date; to?: Date }, options?: CallOptions) => {
+    /**
+     * Com `remoteJidAlt`, a Evolution (Baileys) devolve as mensagens que batem com `remoteJid` OU `remoteJidAlt`: pelo número
+     * nos dois, vem também a metade gravada no `@lid` (OPE-207).
+     */
+    findMessages: async (name: string, input: { remoteJid: string; remoteJidAlt?: string; page?: number; pageSize?: number; from?: Date; to?: Date }, options?: CallOptions) => {
         const result = await evolutionCall("POST", `/chat/findMessages/${inst(name)}`, evolutionMessagesPageSchema, {
             label: "Mensagens",
             timeoutMs: 60_000,
             body: {
                 where: {
-                    key: { remoteJid: input.remoteJid },
+                    key: { remoteJid: input.remoteJid, ...(input.remoteJidAlt ? { remoteJidAlt: input.remoteJidAlt } : {}) },
                     ...(input.from ? { messageTimestamp: { gte: input.from.toISOString(), lte: (input.to ?? new Date()).toISOString() } } : {}),
                 },
                 page: input.page ?? 1,

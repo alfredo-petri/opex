@@ -72,6 +72,15 @@ Código: `src/features/evolution-api/` (puros: `constants.ts`, `evolution-dto.ts
   instância desconhecida é ignorada e logada. O `apikey` que a Evolution manda no corpo nunca é logado nem
   gravado.
 - Mensagens novas vão para o Agente Secretário (`handleIncomingMessage`, importado sob demanda).
+- **Prévia e não lidas** (OPE-197, aba Conversas do Secretário): cada `MESSAGES_UPSERT` grava em `evolution_contacts`
+  a prévia da última mensagem (`lastMessage`: texto com o marcador da mídia, até 200 caracteres, o tipo e se é do
+  dono) e as não lidas (`unreadCount`): recebida soma 1 (fora da conversa consigo mesmo), `fromMe` zera (como o
+  WhatsApp ao responder) e `CHATS_UPSERT`/`CHATS_UPDATE` e o `findChats` da sincronização gravam o
+  `unreadMessages`/`unreadCount` que a Evolution mandar. Reação e protocolo não mexem na prévia. A prévia nunca vai
+  para log, auditoria nem evento. O Opex nunca marca como lida por causa da tela (decisão do dono D6, 26/11/2026).
+- Depois de gravar o cache (e antes do turno do Secretário, que espera o agrupamento), `MESSAGES_UPSERT`,
+  `MESSAGES_UPDATE` (status de entrega/leitura, edição) e o `CHATS_UPDATE` com não lidas publicam
+  `secretary-chat-updated` (`{ chatId }`) quando a instância é a do Secretário (`publishSecretaryChatUpdated`).
 - Mensagem do próprio dono (`fromMe`) num grupo com endereçamento por LID ensina o `ownerLid` da instância
   (`ownerLidOf`): menções e citações por `<lid>@lid` passam a contar como menção ao dono.
 
@@ -84,9 +93,61 @@ Código: `src/features/evolution-api/` (puros: `constants.ts`, `evolution-dto.ts
   vazia do Secretário e ao lado dos seletores de conversa vazios (`ConversationPickerField`); sem instância
   escolhida, mostra um link para a aba Instância. Serve aos seletores com foto (`ConversationPicker`, sobre o
   `AvatarLabel` compartilhado com o GitHub), à aba Conversas do Secretário e aos rótulos dos canais de memória.
-- Enviar mensagem de teste (número + texto; o texto não vai para a auditoria; o id fica em `secretary_sent` para que
-  a volta como `fromMe` não pause a conversa no Agente Secretário), listar conversas, contatos e
+- Enviar mensagem de teste (número + texto; o texto não vai para a auditoria; o id fica em `secretary_sent`, com
+  `origin: "test"`, para que a volta como `fromMe` não pause a conversa no Agente Secretário e a aba Conversas não
+  ponha nela o selo "Secretário"), listar conversas, contatos e
   grupos com foto, e consultar se um número tem WhatsApp (`chat/whatsappNumbers`).
+
+## Conversa (aba Conversas do Secretário, OPE-197)
+
+Parte genérica de WhatsApp da conversa do Secretário (ver `secretary-agent.md`, "Conversas"):
+
+- `chat-message.ts` (puro): mensagens da Evolution no formato da conversa (`ChatMessageDto`): texto, mídia (tipo,
+  mimetype, nome, duração, voz), citação (id, trecho e autor), localização, contatos (número do vCard), reações
+  agregadas na mensagem alvo (a última de cada autor vale; vazia remove), edição aplicada, revogada vira "Mensagem
+  apagada", status (`SERVER_ACK` enviada, `DELIVERY_ACK` entregue, `READ`/`PLAYED` lida, `ERROR` falha) e registros
+  técnicos fora. Campo ausente vira neutro. O `parseEvolutionMessage` do turno continua separado. Reação, edição ou
+  apagar cujo alvo está em outra página sai em `effects` da página (`buildChatPage`) e o cliente reaplica ao juntar
+  as páginas (`applyChatEffects`).
+- Rota de mídia (`mediaResponseHeaders`): o tipo vem do remetente, então só imagem JPG/PNG/WEBP/GIF, vídeo e áudio saem
+  inline; qualquer outro (HTML, SVG, PDF…) vai como `application/octet-stream` em `attachment`, sempre com
+  `X-Content-Type-Options: nosniff` e `Content-Security-Policy: sandbox; default-src 'none'`.
+- `chat-media-rules.ts` (puro, cópia das regras do Atendimento do Zaturno CRM, sem figurinha): foto JPG/PNG até 5 MB,
+  vídeo MP4/3GP até 16 MB, áudio (inclui o `audio/webm` gravado no navegador) até 16 MB e documento (PDF, Office, TXT,
+  CSV) até 100 MB, até 10 por envio, com as mensagens de recusa em pt-BR.
+- `server/chat.ts`: página da linha do tempo pelo `findMessages` (50 por página, sem cópia das mensagens no Opex),
+  por cursor de data (`fetchConversationMessages`: lê cada `remoteJid` da conversa até o cursor, junta em ordem
+  decrescente, descarta ids repetidos — a Evolution grava linhas duplicadas — e corta em 50; o cursor seguinte é o
+  segundo da mais antiga, recuando 1 s se não andou), o histórico recente do turno e da Simulação do Secretário
+  (`recentConversationMessages`), envios (`sendText` com citação, `sendReaction`, `sendLocation`, `sendContact`, `sendMedia` em base64 e
+  `sendWhatsAppAudio`, que converte para voz) e o binário da mídia (`getBase64FromMediaMessage`).
+- O corpo dos anexos passa pelo middleware: `experimental.proxyClientMaxBodySize` vale `101mb` no `next.config.ts`
+  (o padrão de 10 MB cortaria os documentos).
+
+## Endereçamento por LID (OPE-207)
+
+Quando o WhatsApp passa a endereçar um contato pelo `<lid>@lid`, a Evolution 2.3.8 grava as mensagens novas nesse
+`remoteJid` (com o número em `remoteJidAlt`, quando vem) e as antigas continuam no número. As tabelas `Contact`, `Chat` e
+`IsOnWhatsapp` da Evolution não guardam a correspondência. O `findMessages` (Baileys) aceita `remoteJid` e `remoteJidAlt`
+juntos e devolve as que batem com qualquer um: a consulta de um número leva `remoteJidAlt` igual a ele e já traz a metade
+`@lid`, intercalada e paginada pela própria Evolution, mesmo sem correspondência conhecida (a implementação Business
+ignora o campo).
+
+- `lidAliasOf` (puro, `message.ts`): `@lid` com `remoteJidAlt` de número gera `{ lid, pn }`.
+- O contato do número guarda `lidJid` (`evolution_contacts`, índice `instance_lid`), aprendido no webhook
+  (`MESSAGES_UPSERT`) e preenchido pelo **Sincronizar** a partir da `lastMessage` de cada conversa do `findChats`
+  (`server/lid.ts`, `rememberLidAliases`, que também marca o contato do número como conversa, `hasChat`). Conversas cuja última mensagem não traz o `remoteJidAlt` só ganham a
+  correspondência na próxima mensagem que trouxer.
+- O webhook troca o `chatJid` de uma mensagem `@lid` **sem** `remoteJidAlt` pelo número quando a correspondência já é
+  conhecida (ex.: resposta do dono pelo celular): prévia, não lidas, evento da conversa e turno do Secretário ficam na
+  conversa do número. O mesmo vale para os JIDs de `MESSAGES_UPDATE`.
+- `conversationJids` devolve as duas metades (número primeiro); a linha do tempo e o histórico do Secretário leem as
+  duas (a do `@lid` cobre as mensagens sem `remoteJidAlt`). Ao abrir a conversa, as mensagens do `@lid` com o número em
+  `remoteJidAlt` também ensinam a correspondência (`rememberLidAliases` em segundo plano; falha só no log). Quando um
+  mesmo segundo sozinho passa de uma página, a página traz o segundo inteiro (todas as páginas de 1000 da Evolution) antes de o cursor recuar.
+- Estado do Secretário salvo em qualquer das identidades vale para a conversa: "Nunca responder", "escolhidos" e pausa
+  no turno (`aliases` em `evaluateAudience`), estado da linha na lista, e "Voltar a responder"/"Retomar" limpam as duas. `lidAliases` devolve LID → número, para a lista de conversas juntar a metade LID na do número. A análise de
+  personalidade ainda lê cada conversa pelo próprio JID (pendência).
 
 ## Debug, auditoria e tempo real
 

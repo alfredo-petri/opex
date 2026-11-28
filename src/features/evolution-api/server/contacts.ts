@@ -1,9 +1,11 @@
 
 import { isGroupJid, jidNumber, normalizeJid } from "../constants"
+import { lidAliasOf } from "../message"
 import type { ContactKind, SendTestInput } from "../schemas"
 import type { EvolutionContactDto, EvolutionNumberCheckDto } from "../types"
 import { evolution, toDomainError } from "./client"
 import { defaultInstanceName } from "./instances"
+import { rememberLidAliases } from "./lid"
 import { EvolutionContact, evolutionDb, type IEvolutionContact } from "./models"
 import { AcaoAuditoria, auditEvolution, evolutionLog, publishEvolution } from "./shared"
 import { upsertContacts } from "./webhook"
@@ -22,6 +24,8 @@ export function toContactDto(contact: IEvolutionContact): EvolutionContactDto {
         pictureUrl: contact.pictureUrl ?? null,
         isGroup: contact.isGroup,
         lastMessageAt: contact.lastMessageAt?.toISOString() ?? null,
+        lastMessage: contact.lastMessage ? { text: contact.lastMessage.text, kind: contact.lastMessage.kind, fromMe: contact.lastMessage.fromMe } : null,
+        unreadCount: contact.unreadCount ?? 0,
     }
 }
 
@@ -69,9 +73,14 @@ export async function syncContacts(actorId: string): Promise<{ contacts: number;
             instance,
             chats
                 .filter((chat) => chat.remoteJid.includes("@") && chat.remoteJid !== "status@broadcast")
-                .map((chat) => ({ jid: normalizeJid(chat.remoteJid), name: chat.name ?? null, pushName: chat.pushName ?? null, pictureUrl: chat.profilePicUrl ?? null, isGroup: isGroupJid(chat.remoteJid) })),
+                .map((chat) => ({ jid: normalizeJid(chat.remoteJid), name: chat.name ?? null, pushName: chat.pushName ?? null, pictureUrl: chat.profilePicUrl ?? null, isGroup: isGroupJid(chat.remoteJid), unreadCount: typeof chat.unreadMessages === "number" ? chat.unreadMessages : null })),
             { hasChat: true },
         )
+        // Conversa `@lid` cuja última mensagem traz o número: preenche a correspondência das conversas já partidas (OPE-207).
+        await rememberLidAliases(instance, chats.flatMap((chat) => {
+            const alias = chat.lastMessage?.key ? lidAliasOf(chat.lastMessage.key) : null
+            return alias ? [alias] : []
+        }))
         counts = { contacts: contacts.length, groups: groups.length, chats: chats.length }
     } catch (error) {
         toDomainError(error)
@@ -91,7 +100,7 @@ export async function sendTestMessage(input: SendTestInput, actorId: string): Pr
         // Volta pelo webhook como `fromMe`: registrada como envio do Opex, não conta como o dono assumindo a conversa.
         const { SecretarySent, secretaryDb } = await import("@/features/secretary-agent/server/models")
         await secretaryDb()
-        await SecretarySent.updateOne({ _id: `${instance}:${id}` }, { $setOnInsert: { sentAt: new Date() } }, { upsert: true })
+        await SecretarySent.updateOne({ _id: `${instance}:${id}` }, { $setOnInsert: { sentAt: new Date(), origin: "test" } }, { upsert: true })
     } catch (error) {
         toDomainError(error)
     }

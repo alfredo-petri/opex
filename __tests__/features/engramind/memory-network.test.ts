@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/features/engramind/server/instance', async () => (await import('../../helpers/engramind-instance')).instanceMock())
+// A migração A (OPE-206) tem teste próprio (foreign-tokens.test.ts): aqui, nenhum token de outro app.
+vi.mock('@/features/engramind/server/foreign-tokens', () => ({ migrateForeignTokens: async () => ({ revoked: [], afterProvision: async () => undefined }) }))
 import { createFakeEngramind, type FakeEngramind } from '../../helpers/fake-engramind'
 import { toEngramindError } from '@/features/engramind/server/errors'
 
@@ -9,8 +12,8 @@ import { toEngramindError } from '@/features/engramind/server/errors'
  */
 
 const holder = vi.hoisted(() => ({ fake: null as unknown as FakeEngramind, tokens: {} as Record<string, unknown>, appToken: undefined as string | undefined, updateFails: false }))
-vi.mock('@/lib/integrations/config', () => ({ getIntegrationConfig: async () => ({ appToken: holder.appToken }) }))
-vi.mock('@/features/integrations/services/integration-service', () => ({
+vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ appToken: holder.appToken }) }))
+vi.mock('@/lib/integrations/server', () => ({
   updateIntegration: async (_id: string, input: { secrets: { appToken?: { value: string } } }) => {
     if (holder.updateFails) throw new Error('mongo fora')
     holder.appToken = input.secrets.appToken?.value
@@ -27,7 +30,18 @@ vi.mock('@/features/engramind/server/models', () => ({
   EngramindState: {
     findById: () => ({ select: () => ({ lean: async () => ({ agentTokens: holder.tokens }) }) }),
     updateOne: async (_filter: unknown, update: { $set: Record<string, unknown> }) => {
-      for (const [key, value] of Object.entries(update.$set)) holder.tokens[key.replace('agentTokens.', '')] = value
+      for (const [key, value] of Object.entries(update.$set)) {
+        if (key === 'agentTokens') {
+          holder.tokens = value as Record<string, unknown>
+          continue
+        }
+        if (key.startsWith('agentTokens.')) {
+          // O documento criado por outro upsert fica com `agentTokens: null` (default do schema) e o
+          // MongoDB recusa criar o subcampo nesse estado.
+          if (holder.tokens === null) throw new Error("Cannot create field in element {agentTokens: null}")
+          holder.tokens[key.slice('agentTokens.'.length)] = value
+        }
+      }
     },
   },
 }))
@@ -87,6 +101,24 @@ describe('rede das memórias dos agentes', () => {
     expect(await agentTokenFor('mentor')).toMatch(/^eng\.tk_/)
   })
 
+  it('OPE-206: outra instância cria os agentes, canais e assinaturas no próprio app, com o app na frente dos canais', async () => {
+    const { instanceState } = await import('../../helpers/engramind-instance')
+    instanceState.ns = { app: 'alfredopex', prefixed: true }
+    try {
+      const { step } = await ensureAgentMemoryNetwork('local')
+      expect(step.status).toBe('ok')
+      expect([...holder.fake.state.agents.keys()].sort()).toEqual(MEMORY_IDENTITIES.map((id) => `alfredopex/${id}`).sort())
+      const channels = [...holder.fake.state.channels.keys()]
+      expect(channels).toContain('alfredopex')
+      expect(channels).toContain('alfredopex/agentes/maddox/dono')
+      expect(channels.some((slug) => slug === 'opex' || slug.startsWith('agentes/'))).toBe(false)
+      const maddox = holder.fake.state.subscriptions.filter((item) => item.agent === 'alfredopex/maddox').map((item) => item.target)
+      expect(maddox.sort()).toEqual(['alfredopex', 'alfredopex/agentes/maddox/*'])
+    } finally {
+      instanceState.ns = { app: 'opex', prefixed: false }
+    }
+  })
+
   it('repetir não cria nada de novo (idempotente)', async () => {
     await ensureAgentMemoryNetwork('local')
     const tokens = holder.fake.state.tokens.size
@@ -109,8 +141,8 @@ describe('rede das memórias dos agentes', () => {
   })
 
   it('a aba Identidades marca o agente opex/mentor como das Memórias do Opex', () => {
-    expect(isOpexMemoryAgent('opex', 'mentor')).toBe(true)
-    expect(isOpexMemoryAgent('opex', 'curador')).toBe(false)
+    expect(isOpexMemoryAgent('opex', 'mentor', 'opex')).toBe(true)
+    expect(isOpexMemoryAgent('opex', 'curador', 'opex')).toBe(false)
   })
 
   it('sem token: o turno espera o provisionamento sob demanda só até o limite; ele termina em segundo plano', async () => {
@@ -158,6 +190,15 @@ describe('rede das memórias dos agentes', () => {
     expect(subscriptionsOf('mentor').sort()).toEqual(['agentes/adversario', 'agentes/desenvolvedor/*'])
     expect(tokenOf('mentor')[0]!.scopes).toEqual(['read', 'write'])
     for (const [consumer, tokenId] of before) expect((holder.tokens[consumer] as { tokenId: string }).tokenId).toBe(tokenId)
+  })
+
+  it('regressão: agentTokens null no estado (default do schema) não impede o provisionamento', async () => {
+    holder.tokens = null as unknown as Record<string, unknown>
+    const { step, summary } = await ensureAgentMemoryNetwork('local')
+    expect(step.status).toBe('ok')
+    expect(summary.tokensIssued.sort()).toEqual([...MEMORY_IDENTITIES].sort())
+    expect(holder.tokens).toMatchObject({ opex: expect.objectContaining({ tokenId: expect.any(String) }) })
+    expect(await agentTokenFor('opex')).toMatch(/^eng\.tk_/)
   })
 
   it('token gravado que sumiu da lista é reemitido; revogado ou expirado também', async () => {

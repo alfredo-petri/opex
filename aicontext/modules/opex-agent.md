@@ -34,6 +34,18 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
 - No celular (< 768 px) abre em painel de tela cheia (Dialog do Radix).
 - Atalho global **Ctrl+Shift+O** (⌘+Shift+O no Mac) abre e fecha no Agente Opex (`isOpexShortcut`);
   **Ctrl+Shift+M** é do Agente Maddox.
+- Atalho global **Ctrl+O** (⌘+O no Mac, OPE-198), em qualquer tela do dono e do portal: abre o agente
+  **selecionado** (Opex ou Maddox) já na **"Nova sessão"**. Com o chat aberto numa sessão, troca para a
+  "Nova sessão" (a sessão anterior continua na aba e no histórico); nunca fecha o painel. É o mesmo fluxo
+  do botão "Nova sessão" (sem chamada ao servidor: a sessão nasce na primeira mensagem), e o rascunho
+  digitado na "Nova sessão" continua lá; o campo recebe o foco. Mora no mesmo listener dos outros atalhos
+  (`AgentChatNavItem`), que pede a aba ao painel por `focusTab = OPEX_DRAFT_TAB` (o `useAgentChat` chama o
+  `newSession`). O `preventDefault` (que também impede o "Abrir arquivo" do navegador) só acontece quando o
+  Opex trata o atalho: `isNewSessionShortcut` exige Ctrl/⌘ sem Shift e sem Alt, e `ignoresGlobalShortcut`
+  deixa o evento intacto quando já foi tratado (`defaultPrevented`), durante composição (IME) ou com o foco
+  num editor que dá sentido próprio ao Ctrl+O (`.cm-editor` do modo Vim ou `[data-shortcut-scope="editor"]`).
+  Campos de texto comuns, inclusive o do chat, disparam o atalho. Tecla segurada não repete a ação. A dica do
+  botão "Nova sessão" mostra "(Ctrl+O)".
 - Um ponto pulsando no ícone avisa que alguma sessão (de qualquer agente) está respondendo ou aguarda
   confirmação; o botão do outro agente tem o próprio ponto.
 
@@ -294,6 +306,7 @@ risco (os catálogos são distintos).
 | Contexto (sempre ligado) | `get_app_overview` |
 | Documentação do app | `list_app_docs`, `read_app_doc`, `search_app_docs` — os `.md` de `aicontext/` para explicar como usar o app, regras e funcionalidades. Só no agente do **dono** (detalhes abaixo) |
 | Arquivos do chat | `list_chat_files`, `read_chat_file`, `attach_files_to_task` (cópia server-side do S3 para `task_attachments`, opcionalmente no fim da descrição), `attach_files_to_preview` (anexos do rascunho de prévia); `create_task` e `create_preview` aceitam `chatFileIds` |
+| Documentos (OPE-210, `server/tools/documents.ts`) | `gerar_pdf`, `upload_s3` e `preparar_curriculo` (escrita, sem confirmação por padrão); `obter_pdf`, `get_s3` e `obter_curriculo` (leitura). HTML → PDF pelo Gotenberg com ajuste a N páginas, arquivos só no espaço `agent-files/` do bucket (por id do catálogo) e URLs temporárias pelo Endpoint público; `upload_s3` não busca URL. Também nos rotineiros (motor Opex) e no MCP do dono (`mcp:owner:group:documents`); fora do portal. Origem gravada no catálogo pelo contexto: `context.routine` (`{ agentId, runId }`) nos rotineiros, token de sistema ou sessão (Opex/Maddox). Ver `modules/agent-documents.md` |
 | Tarefas (a tarefa também pode ser referida pela issue vinculada, `repo#N`/`dono/repo#N`) | `get_task_options`, `list_tasks`, `get_task`, `create_task` (com issue; ver "Criar tarefa"), `update_task`, `move_task`, `add_comment`, `set_task_archived`*, `delete_task`*, `sync_task_issue`, `generate_task_summary`, `generate_task_tags`, `estimate_task`, `set_task_estimate`, `set_task_client` (lote; ver "Cliente da tarefa") |
 | Prévias | `create_preview`, `get_preview`, `generate_preview` (com clareza e estimativa), `set_preview_correction`, `estimate_preview`, `approve_preview` (cria a tarefa local com issue) |
 | Horas (somente leitura) | `list_active_periods`, `list_time_logs` |
@@ -313,7 +326,9 @@ risco (os catálogos são distintos).
 | Financeiro (leitura) | `get_finance` (totais e grupos por cliente/período, itens opcionais) |
 | Terminal do host | `get_host_terminal`, `run_host_command`* — detalhes abaixo |
 | Ambientes | `list_environments`, `get_environment`, `get_environment_logs`, `list_environment_deploys`, `get_environment_deploy`, criar/editar/adotar/apagar, `deploy_environment`*, `move_environment`*, levantar/derrubar*/reiniciar, configuração e limpeza do registry — os mesmos serviços de `/ambientes`; o fim de um deploy pedido pelo agente chega à sessão como aviso (`kind: "notice"`). Detalhes em `modules/environments.md` |
+| Agente de Bootstrap (`project-bootstrap`, OPE-215) | `list_bootstrap_tech_catalog`, `create_bootstrap_tech_group`, `update_bootstrap_tech_group`, `delete_bootstrap_tech_group` (**destrutiva**), `create_bootstrap_technology`, `update_bootstrap_technology`, `delete_bootstrap_technology` (**destrutiva**), `get_bootstrap_agent_skills`, `set_bootstrap_agent_skills` (quais skills do OpenCode do host o agente usa; o conteúdo fica com `opencode-resources`), `list_project_bootstraps` e `get_project_bootstrap` (só leitura). **Iniciar, retomar ou cancelar um bootstrap não é ferramenta** (só pela tela). Detalhes em `modules/project-bootstrap.md` |
 | Aparência | `list_favorite_colors`, `add_favorite_color`, `update_favorite_color`, `remove_favorite_color` — as cores favoritas do seletor de cores (Configurações › Aparência), com os mesmos serviços da tela. **Nenhuma pede confirmação** (decisão do dono, OPE-136, inclusive remover). Só no dono (fora do portal). Detalhes em `modules/settings.md` |
+| Agente Secretário (OPE-200) | `get_secretary_settings` (retrato legível, sem ids, com as perguntas pendentes e o que falta para ligar), `list_secretary_model_options`, `find_secretary_conversations`, `get_secretary_personality`, `update_secretary_settings`, `update_secretary_subjects`, `update_secretary_personality_block`, `set_secretary_variant` e, com confirmação por padrão (†), `set_secretary_enabled`, `set_secretary_mode`, `set_secretary_instance`, `set_secretary_agent_model`, `update_secretary_audience`, `remove_secretary_subject`, `remove_secretary_personality_block`, `remove_secretary_variant`, `discard_secretary_question`, e `answer_secretary_question`* (pode enviar mensagem ao contato) — mesma validação da tela; no Maddox e por token, fora dos agentes rotineiros. Detalhes em `modules/secretary-agent.md`, "Pelo Agente Opex" |
 | Engramind | Uma por operação do catálogo `features/engramind/operations.ts` (configurações e por canal, `set_engramind_secret`, testers, modelos, `reembed_engramind`, apps, agentes, tokens, canais, assinaturas, memórias — inclusive `create/update_engramind_memory` e a busca, que publica o consumo na rede (OPE-109) —, jobs, chamadas ao LLM, consumo, auditoria) mais `get_engramind_connection`, `run_engramind_bootstrap`, `import_engramind_memories`, `get_engramind_env`, `update_engramind_env`, `apply_engramind_env`, `get_engramind_ai_source`, `apply_engramind_ai_source`† (IA do Opex: a chave é lida no servidor) e `resend_engramind_ai_key`. Destrutivas: `delete_engramind_{channel,memory,app,agent}`*, `archive_engramind_{channel,memory}`*, `revoke_engramind_token`*. `issue_engramind_token` devolve só o prefixo e o card ganha **"Ver token"** (ver "Ação no resultado") — `modules/engramind.md` |
 | Serviço do OpenCode | `get_opencode_service_status` (com o impacto: mesas e refinamentos rodando), `get_opencode_service_logs`, `start_opencode_service`, `stop_opencode_service`*, `restart_opencode_service`*, `upgrade_opencode`* (última 2.x; major nova só com `allowMajor`; em segundo plano, o fim chega como `notice`), `get_opencode_service_operation`, `list_opencode_backups`, `restore_opencode_backup`* — ver `modules/opencode-resources.md` |
 | Recursos do OpenCode | `list_opencode_scopes`, `list_opencode_resources` (`kind` skill/agent/command/plugin/mcp, escopo, nome, situação; sem caminho no host), `get_opencode_resource` (MCP só com os nomes dos segredos), `create_opencode_resource`, `update_opencode_resource` (o que não vier fica; segredos do MCP mantidos), `set_opencode_mcp_secrets`* (`redact` nos valores), `set_opencode_resource_enabled`†, `delete_opencode_resource`*, `install_opencode_resource`† (código de terceiros no host), `check_opencode_updates`, `update_opencode_resources`† (ids ou `all`), `test_opencode_mcp` |
@@ -1029,7 +1044,7 @@ enabledMcpServers }`), auditada; nomes fora do catálogo dão 400 `OPEX_TOOL_UNK
   (`src/components/ui/secret-value-input.tsx`), compartilhado com `SecretField` das Integrações.
 - Pontos de montagem: `AppSidebar` (`footerItems`), `AppShell` (`sidebarFooterItems`),
   `AppLayoutShell`, `AiEditorForm`/`AI_TABS`, `prepareModel`/`PreparedModel` exportados de
-  `src/lib/ai/stream.ts`, `loadFeature`/`availability`/`assertCatalog`/`persistFeature`/
+  `@nandobfer/integracoes/modules/integrations/ia/ai/stream`, `loadFeature`/`availability`/`assertCatalog`/`persistFeature`/
   `ProviderSettings` exportados de `src/features/ai/server/settings.ts`,
   `importAttachmentFromStorage` (anexos de tarefa) e `listDrafts` (Orçamentos).
 

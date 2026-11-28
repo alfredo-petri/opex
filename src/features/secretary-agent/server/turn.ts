@@ -4,6 +4,8 @@ import { getLocalUser } from "@/lib/local-user"
 import { agentMemoryContext } from "@/features/ai/server/agent-memory-context"
 import { selfMemoryEnabled } from "@/features/ai/server/self-memory/settings"
 import { selfMemoryTools } from "@/features/ai/server/self-memory/tools"
+import { recentConversationMessages } from "@/features/evolution-api/server/chat"
+import { conversationJids } from "@/features/evolution-api/server/lid"
 import { evolution } from "@/features/evolution-api/server/client"
 import { mentionsOwner, messageDisplayText, parseEvolutionMessage, type ParsedMessage } from "@/features/evolution-api/message"
 import { evaluateAudience } from "../criteria"
@@ -13,7 +15,7 @@ import { randomDelayMs, typingMs } from "../split"
 import { spentTodayUsd } from "./budget"
 import { recordDecision } from "./inbound"
 import { SecretaryConversation, SecretaryDecisionRecord, SecretaryNotice } from "./models"
-import { askOwner, publishNotices, sendSecretaryText } from "./owner-questions"
+import { askOwner, publishNotices, sendOwnerText, sendSecretaryText } from "./owner-questions"
 import { loadPersonality } from "./personality"
 import { planSecretaryReply } from "./plan-reply"
 import { costBySubject } from "./run-cost"
@@ -48,8 +50,10 @@ interface Turn { id: string; instance: string; chatId: string; ownerJid: string;
 export async function runSecretaryTurn({ id, instance, chatId, ownerJid, ownerLid = null, token, message, ownerAnswer }: Turn) {
     // As chamadas de IA do turno (mídia, decisão do assunto e resposta) são gravadas com o token como assunto: a decisão
     // leva a soma, que vira o custo da execução nas métricas.
+    // Ids das partes enviadas: o registro guarda para o selo "Secretário" da aba Conversas (OPE-197).
+    const sentIds: string[] = []
     const decide = async (decision: SecretaryDecision, reason: string, topic?: string | null) =>
-        recordDecision(instance, chatId, message, decision, reason, topic, ownerAnswer !== undefined, await costBySubject(token).catch(() => undefined))
+        recordDecision(instance, chatId, message, decision, reason, topic, ownerAnswer !== undefined, await costBySubject(token).catch(() => undefined), sentIds)
     const state = await SecretaryConversation.findOneAndUpdate({ _id: id, token }, { $set: { pending: [] } }).lean()
     if (!state) {
         await decide("grouped", "Outra mensagem chegou na janela de agrupamento.")
@@ -64,9 +68,12 @@ export async function runSecretaryTurn({ id, instance, chatId, ownerJid, ownerLi
         if (!settings.enabled || !settings.main.provider || !settings.main.model || settings.instance !== instance) return await decide("disabled", "Agente desligado ou instância alterada.")
         // Etapa 1 dos critérios antes de qualquer custo: quem não pode ser respondido não tem a mídia baixada nem lida.
         const mentioned = messages.some((item) => mentionsOwner(item, ownerJid, ownerLid))
-        const audience = evaluateAudience(settings.criteria, { jid: message.chatJid, isGroup: message.isGroup, mentioned })
+        // A conversa pode ter estado salvo na outra identidade (número ↔ `@lid`, OPE-207): "Nunca responder", "escolhidos" e pausa valem para as duas.
+        const aliases = message.isGroup ? [] : (await conversationJids(instance, message.chatJid)).filter((item) => item !== message.chatJid)
+        const audience = evaluateAudience(settings.criteria, { jid: message.chatJid, aliases, isGroup: message.isGroup, mentioned })
         if (audience.failure) return await decide("ignored", audience.failure.reason)
         if (state.pausedUntil && state.pausedUntil > new Date()) return await decide("paused", PAUSED_MESSAGE_REASON)
+        if (aliases.length && await SecretaryConversation.exists({ instance, jid: { $in: aliases }, pausedUntil: { $gt: new Date() } })) return await decide("paused", PAUSED_MESSAGE_REASON)
         const now = new Date()
         const [repliesLastHour, spent] = await Promise.all([
             SecretaryDecisionRecord.countDocuments({ instance, chatId, at: { $gte: lastHourSince(now) }, decision: { $in: ["replied", "asked-owner"] } }),
@@ -77,7 +84,7 @@ export async function runSecretaryTurn({ id, instance, chatId, ownerJid, ownerLi
         if (limit.blocked && (limit.kind === "budget" || settings.mode === "reply")) {
             if (settings.mode === "reply" && await current()) {
                 const notice = await SecretaryNotice.updateOne({ _id: limit.windowKey! }, { $setOnInsert: { instance, chatId, jid: message.chatJid, kind: limit.kind, status: "info", text: limit.reason, at: now } }, { upsert: true })
-                if (notice.upsertedCount) { await publishNotices(); await sendSecretaryText(instance, ownerJid, limit.reason!) }
+                if (notice.upsertedCount) { await publishNotices(); await sendOwnerText(instance, ownerJid, limit.reason!) }
             }
             return await decide("limit-reached", limit.reason!)
         }
@@ -90,11 +97,11 @@ export async function runSecretaryTurn({ id, instance, chatId, ownerJid, ownerLi
         let historyCache: Promise<{ owner: boolean; text: string }[]> | null = null
         const writeMemory = selfMemoryEnabled("secretario")
         const plan = await planSecretaryReply({
-            settings, chatJid: message.chatJid, isGroup: message.isGroup, mentioned,
+            settings, chatJid: message.chatJid, aliases, isGroup: message.isGroup, mentioned,
             text, ownerAnswer, id: token, subject: token, origins: { reply: SECRETARY_CONSUMPTION_ORIGIN, decision: SECRETARY_DECISION_CONSUMPTION_ORIGIN }, observing,
         }, {
-            history: () => (historyCache ??= evolution.findMessages(instance, { remoteJid: message.chatJid, pageSize: SECRETARY_HISTORY_LIMIT })
-                .then((page) => page.records.filter((item) => !pendingIds.has(item.key.id)).reverse().map((item) => ({ owner: item.key.fromMe, text: messageDisplayText(parseEvolutionMessage(item)) })))),
+            history: () => (historyCache ??= recentConversationMessages(instance, message.chatJid, SECRETARY_HISTORY_LIMIT)
+                .then((records) => records.filter((item) => !pendingIds.has(item.key.id)).reverse().map((item) => ({ owner: item.key.fromMe, text: messageDisplayText(parseEvolutionMessage(item)) })))),
             contact: () => resolveSecretaryContact({ jid: message.chatJid, participant: message.participant, pushName: message.pushName, instance }),
             memory: (focus) => agentMemoryContext("secretario", turn, { focus }),
             personality: async () => (await loadPersonality()).snapshot,
@@ -121,7 +128,7 @@ export async function runSecretaryTurn({ id, instance, chatId, ownerJid, ownerLi
             if (!await current()) break
             if (settings.human.typing) await evolution.sendPresence(instance, { number: message.chatJid, presence: "composing", delay: typingMs(part) })
             if (!await current()) break
-            await sendSecretaryText(instance, message.chatJid, part)
+            sentIds.push(await sendSecretaryText(instance, message.chatJid, part))
             if (++sent === 1 && settings.human.markRead) {
                 await evolution.markAsRead(instance, messages.map((item) => ({ id: item.id, remoteJid: item.chatJid, fromMe: false })))
             }

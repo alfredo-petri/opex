@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+vi.mock("@/features/engramind/server/instance", async () => (await import("../../helpers/engramind-instance")).instanceMock())
 import { DEFAULT_SECRETARY_SETTINGS } from "@/features/secretary-agent/schemas"
 import type { ParsedMessage } from "@/features/evolution-api/message"
 
@@ -20,19 +21,22 @@ const mocks = vi.hoisted(() => ({
     decisionsById: new Map<string, string>(),
     costsById: new Map<string, number | undefined>(),
     send: vi.fn(async () => "S1"),
+    sendOwner: vi.fn(async () => "S2"),
     askOwner: vi.fn(),
     markAsRead: vi.fn(),
     presence: vi.fn(),
     noticeUpsert: vi.fn(async () => ({ upsertedCount: 1 })),
     memoryTools: [] as unknown[],
     enqueue: vi.fn(async () => "pendente:x"),
+    aliases: [] as string[],
+    aliasPaused: false,
     contacts: vi.fn(async (): Promise<Map<string, { name: string }>> => new Map([["5531999999999@s.whatsapp.net", { name: "Alfredo Petri" }], ["123@g.us", { name: "Família" }], ["5531911112222@s.whatsapp.net", { name: "João Silva" }]])),
 }))
 vi.mock("@/features/evolution-api/server/contacts", () => ({ contactsByJid: mocks.contacts }))
 
 vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => undefined) }))
 vi.mock("ai", () => ({ dynamicTool: (tool: unknown) => tool }))
-vi.mock("@/lib/db/models/AiConsumption", () => ({ AiConsumption: { aggregate: async () => [{ total: mocks.spent }] } }))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/models/AiConsumption", () => ({ AiConsumption: { aggregate: async () => [{ total: mocks.spent }] } }))
 vi.mock("@/features/ai/server/agent-memory-context", () => ({ agentMemoryContext: async () => ({ block: "" }) }))
 vi.mock("@/features/ai/server/self-memory/settings", () => ({ selfMemoryEnabled: async () => true }))
 vi.mock("@/features/ai/server/self-memory/tools", () => ({ selfMemoryTools: () => mocks.memoryTools }))
@@ -40,6 +44,7 @@ vi.mock("@/features/engramind/server/pending-writes", () => ({ enqueuePendingWri
 vi.mock("@/features/evolution-api/server/client", () => ({
     evolution: { findMessages: async () => ({ records: [] }), markAsRead: mocks.markAsRead, sendPresence: mocks.presence },
 }))
+vi.mock("@/features/evolution-api/server/lid", () => ({ conversationJids: async (_instance: string, jid: string) => [jid, ...mocks.aliases] }))
 vi.mock("@/lib/pusher/channels", () => ({ publishAppEvent: vi.fn() }))
 vi.mock("@/features/secretary-agent/server/inbound", async (original) => {
     const actual = (await original()) as typeof import("@/features/secretary-agent/server/inbound")
@@ -47,16 +52,16 @@ vi.mock("@/features/secretary-agent/server/inbound", async (original) => {
     return { ...actual, recordDecision: mocks.decide }
 })
 vi.mock("@/features/secretary-agent/server/settings", () => ({ loadSecretarySettings: async () => ({ settings: mocks.settings }) }))
-vi.mock("@/lib/db/models/Ai", () => ({ AiUsageLog: { aggregate: async () => [] } }))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/models/AiUsageLog", () => ({ AiUsageLog: { aggregate: async () => [] } }))
 vi.mock("@/features/secretary-agent/server/decide-subject", () => ({ decideSubject: mocks.decideSubject }))
 vi.mock("@/features/secretary-agent/server/ai", () => ({ secretaryInference: mocks.inference }))
 vi.mock("@/features/secretary-agent/server/media", () => ({ readTurnMedia: mocks.readMedia }))
 vi.mock("@/features/secretary-agent/server/personality", () => ({ loadPersonality: async () => ({ snapshot: { base: { blocks: [] }, variants: [] } }) }))
-vi.mock("@/features/secretary-agent/server/owner-questions", () => ({ askOwner: mocks.askOwner, publishNotices: vi.fn(), sendSecretaryText: mocks.send }))
+vi.mock("@/features/secretary-agent/server/owner-questions", () => ({ askOwner: mocks.askOwner, publishNotices: vi.fn(), sendSecretaryText: mocks.send, sendOwnerText: mocks.sendOwner }))
 vi.mock("@/features/secretary-agent/server/models", () => ({
     SecretaryConversation: {
         findOneAndUpdate: () => ({ lean: async () => mocks.state }),
-        exists: async () => (++mocks.currentCalls > mocks.currentAfter ? null : mocks.current ? { _id: "x" } : null),
+        exists: async (filter: { jid?: unknown }) => filter.jid ? (mocks.aliasPaused ? { _id: "lid" } : null) : (++mocks.currentCalls > mocks.currentAfter ? null : mocks.current ? { _id: "x" } : null),
         updateOne: vi.fn(),
     },
     SecretaryDecisionRecord: {
@@ -85,7 +90,7 @@ beforeEach(() => {
     vi.clearAllMocks()
     mocks.decisionsById.clear()
     mocks.costsById.clear()
-    Object.assign(mocks, { state: { pending: [msg()], lastOwnerMessageAt: null, pausedUntil: null }, current: true, currentAfter: Infinity, currentCalls: 0, replies: 0, spent: 0, subject: null })
+    Object.assign(mocks, { state: { pending: [msg()], lastOwnerMessageAt: null, pausedUntil: null }, current: true, currentAfter: Infinity, currentCalls: 0, replies: 0, spent: 0, subject: null, aliases: [], aliasPaused: false })
     mocks.settings = {
         ...DEFAULT_SECRETARY_SETTINGS,
         enabled: true,
@@ -173,6 +178,13 @@ describe("runSecretaryTurn", () => {
         expect(decisions()).toEqual(["replied"])
     })
 
+    it("OPE-197 (D3): o registro \"respondeu\" guarda os ids das partes enviadas, para o selo Secretário", async () => {
+        mocks.send.mockResolvedValueOnce("P1").mockResolvedValueOnce("P2")
+        await turn()
+        expect(mocks.decide.mock.calls.at(-1)?.[3]).toBe("replied")
+        expect(mocks.decide.mock.calls.at(-1)?.[8]).toEqual(["P1", "P2"])
+    })
+
     it("descarta a resposta quando o dono assume no meio do turno", async () => {
         mocks.currentAfter = 1
         await turn()
@@ -196,6 +208,24 @@ describe("runSecretaryTurn", () => {
         expect(mocks.send.mock.calls.filter((call) => (call as unknown[])[1] === CONTACT)).toHaveLength(0)
     })
 
+    it.each([
+        ["bloqueada (Nunca responder) enquanto era só @lid", () => withCriteria({ audience: { blocked: ["158879933534209@lid"] } }), "ignored"],
+        ["pausada enquanto era só @lid", () => (mocks.aliasPaused = true), "paused"],
+    ])("OPE-207: conversa %s continua sem resposta depois de aprender o número", async (_label, setup, decision) => {
+        mocks.aliases = ["158879933534209@lid"]
+        setup()
+        await turn()
+        expect(decisions()).toEqual([decision])
+        expect(mocks.send.mock.calls.filter((call) => (call as unknown[])[1] === CONTACT)).toHaveLength(0)
+    })
+
+    it("OPE-207: escolhido pelo @lid continua escolhido depois de aprender o número", async () => {
+        mocks.aliases = ["158879933534209@lid"]
+        withCriteria({ audience: { mode: "selected", selected: ["158879933534209@lid"] } })
+        await turn()
+        expect(decisions()).toEqual(["replied"])
+    })
+
     it("assunto bloqueado não avisa o dono", async () => {
         withCriteria({ subjects: { blocked: [MONEY] } })
         mocks.subject = { blocked: ["dinheiro"], allowed: [], topic: null, reason: null }
@@ -209,8 +239,23 @@ describe("runSecretaryTurn", () => {
         await turn()
         mocks.noticeUpsert.mockResolvedValueOnce({ upsertedCount: 0 })
         await turn()
-        expect(mocks.send).toHaveBeenCalledTimes(1)
+        // O aviso vai ao dono pelo envio no formato do WhatsApp (OPE-199), com o texto de sempre (R3).
+        expect(mocks.sendOwner).toHaveBeenCalledTimes(1)
+        expect(mocks.sendOwner).toHaveBeenCalledWith("opex", "5531988887777@s.whatsapp.net", "Limite de 20 respostas por hora nesta conversa atingido")
+        expect(mocks.send).not.toHaveBeenCalled()
         expect((mocks.noticeUpsert.mock.calls[0] as unknown[])[0]).toMatchObject({ _id: expect.stringMatching(/^limit:5531999999999:/) })
+    })
+
+    it("a resposta ao contato sai literal, sem a conversão do formato do dono (OPE-199)", async () => {
+        mocks.inference.mockResolvedValueOnce({ text: "**ok**, [site](https://x.com)", question: null })
+        await turn()
+        expect(mocks.send).toHaveBeenCalledWith("opex", CONTACT, "**ok**, [site](https://x.com)")
+        expect(mocks.sendOwner).not.toHaveBeenCalled()
+    })
+
+    it("instrui o modelo a escrever a pergunta ao dono no formato do WhatsApp (OPE-199, R2)", async () => {
+        await turn()
+        expect(mocks.inference.mock.calls[0]?.[0].instructions).toContain("A pergunta ao dono (campo question) usa a formatação do WhatsApp")
     })
 
     it("mensagem só de mídia com a leitura desligada não responde pelo marcador", async () => {
