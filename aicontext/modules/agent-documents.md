@@ -173,7 +173,10 @@ pré-assinada (que vence em ~15 min).
   - `withoutDownloadUrls` remove `url` e `expiraEm` em qualquer nível (inclusive `html.url` e `previa.url`, mantendo os
     ids) e troca por `[link omitido]` qualquer texto com `X-Amz-Signature`/`X-Amz-Credential`;
   - o modelo recebe esse JSON mais `CHAT_FILE_INSTRUCTION` (literal do ZC-30) ou, com 2+ arquivos,
-    `CHAT_FILES_INSTRUCTION` (plural).
+    `CHAT_FILES_INSTRUCTION` (plural). Como no ZC-30, o JSON é cortado **antes** de a instrução entrar (com
+    "[resultado cortado: peça menos itens ou um item por id]"), e o texto inteiro cabe em `MAX_TOOL_OUTPUT_CHARS`
+    (30 mil): a instrução nunca é descartada por um resultado grande. Esse texto não passa pelo `compactToolOutput`,
+    e os cartões são lidos do resultado inteiro.
 - **Rotas do dono** (`/api/*` fora do portal, `middleware.ts`):
   - `GET /api/agent-files/[id]/download` → `{ url, expiraEm }` com uma URL assinada **nova** pelo Endpoint público
     (`urlTtl()` da integração Gotenberg), finalizando o envio pendente antes; inexistente → 404

@@ -62,6 +62,16 @@ describe('cartão de arquivo no chat (OPE-222)', () => {
     expect(chatFileModelOutput({ curriculos: [] }, cards).endsWith(CHAT_FILES_INSTRUCTION)).toBe(true)
   })
 
+  it('resultado grande: corta o JSON antes e a instrução continua no fim, dentro do teto', () => {
+    const big = { total: 1, curriculos: [{ ...prepared, conteudo: { perfil: 'x'.repeat(40_000) } }] }
+    const result = chatFileResult(big, 30_000)!
+    expect(result.cards).toHaveLength(1)
+    expect(result.modelOutput.length).toBeLessThanOrEqual(30_000)
+    expect(result.modelOutput.endsWith(`\n\n${CHAT_FILE_INSTRUCTION}`)).toBe(true)
+    expect(result.modelOutput).toContain('[resultado cortado: peça menos itens ou um item por id]')
+    expect(result.modelOutput).not.toMatch(/https?:|X-Amz/)
+  })
+
   it('linha de detalhes do cartão em pt-BR', () => {
     expect(fileCardDetails({ tamanho: 120 * 1024, paginas: 1, tipo: 'application/pdf' })).toBe('120 KB · 1 página · PDF')
     expect(fileCardDetails({ tamanho: 2.5 * 1024 * 1024, paginas: 3, tipo: 'application/pdf' })).toBe('2,5 MB · 3 páginas · PDF')

@@ -3,7 +3,7 @@ import { loggerFor } from "@/lib/logger"
 import type { OpexConfirmationDto } from "../types"
 import { toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/define"
 import { needsConfirmation } from "./tools/registry"
-import { compactToolOutput } from "./tool-display"
+import { compactToolOutput, MAX_TOOL_OUTPUT_CHARS } from "./tool-display"
 import { chatFileResult, type AgentFileCardRef } from "@/features/agent-documents/chat-files"
 
 export { MAX_TOOL_DISPLAY_CHARS, MAX_TOOL_OUTPUT_CHARS, compactToolOutput, redactToolInput, stringifyForDisplay } from "./tool-display"
@@ -42,8 +42,10 @@ export interface ToolRuntime {
  * compactada de sempre. Compartilhado pelo turno e pela ação confirmada.
  */
 export function chatToolOutput(tool: Pick<OpexTool, "chatFiles">, output: unknown): { output: unknown; files: AgentFileCardRef[] } {
-    const chat = tool.chatFiles ? chatFileResult(output) : null
-    return chat ? { output: compactToolOutput(chat.modelOutput), files: chat.cards } : { output: compactToolOutput(output), files: [] }
+    // O texto com arquivo já vem cortado no teto (JSON primeiro, instrução depois): não passa pelo `compactToolOutput`,
+    // que trocaria o texto inteiro por um objeto cortado e descartaria a instrução do fim.
+    const chat = tool.chatFiles ? chatFileResult(output, MAX_TOOL_OUTPUT_CHARS) : null
+    return chat ? { output: chat.modelOutput, files: chat.cards } : { output: compactToolOutput(output), files: [] }
 }
 
 /**

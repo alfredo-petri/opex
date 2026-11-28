@@ -221,6 +221,16 @@ describe('execução das ferramentas (buildToolRuntime)', () => {
       expect(runtime.files.get('f1')).toEqual([{ id: fileId, nome: 'cv.pdf', tamanho: 1024, paginas: 1, tipo: 'application/pdf', previaId: null }])
     })
 
+    it('saída acima de MAX_TOOL_OUTPUT_CHARS: o modelo recebe texto cortado que ainda termina com a instrução', async () => {
+      const big = defineTool({ ...pdfTool, name: 'grande', execute: async () => ({ ...pdfOutput(), conteudo: 'x'.repeat(MAX_TOOL_OUTPUT_CHARS + 5_000) }) })
+      const runtime = buildToolRuntime([big], context, {}, { requestConfirmation: vi.fn() })
+      const result = await (runtime.tools.grande as unknown as Executable).execute({}, { toolCallId: 'f3' })
+      expect(typeof result).toBe('string')
+      expect((result as string).length).toBeLessThanOrEqual(MAX_TOOL_OUTPUT_CHARS)
+      expect((result as string).endsWith('Não escreva link, URL nem caminho do arquivo; só comente o conteúdo.')).toBe(true)
+      expect(runtime.files.get('f3')).toHaveLength(1)
+    })
+
     it('ferramenta sem chatFiles (ex.: MCP externo) com campo arquivo fica intacta e sem cartão', async () => {
       const runtime = buildToolRuntime([external], context, {}, { requestConfirmation: vi.fn() })
       await expect((runtime.tools.mcp_x as unknown as Executable).execute({}, { toolCallId: 'f2' })).resolves.toEqual(pdfOutput())

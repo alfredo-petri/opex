@@ -72,15 +72,27 @@ export function withoutDownloadUrls(value: unknown): unknown {
     return Object.fromEntries(Object.entries(value).flatMap(([key, item]) => (URL_KEYS.has(key) ? [] : [[key, withoutDownloadUrls(item)]])))
 }
 
-/** Texto enviado ao modelo quando há arquivo: o cartão já aparece na conversa, então sem URL nem caminho. */
-export function chatFileModelOutput(output: unknown, cards: readonly AgentFileCardRef[]): string {
-    return `${JSON.stringify(withoutDownloadUrls(output), null, 2)}\n\n${cards.length > 1 ? CHAT_FILES_INSTRUCTION : CHAT_FILE_INSTRUCTION}`
+/** Teto padrão do texto enviado ao modelo (o mesmo `MAX_TOOL_OUTPUT_CHARS` do runtime do chat). */
+export const CHAT_FILE_OUTPUT_MAX = 30_000
+export const CHAT_FILE_CLIPPED_NOTE = "[resultado cortado: peça menos itens ou um item por id]"
+
+/**
+ * Texto enviado ao modelo quando há arquivo: o cartão já aparece na conversa, então sem URL nem caminho. Como no
+ * ZC-30, o JSON é cortado ANTES de a instrução entrar: ela fica sempre no fim, fora do trecho sujeito ao corte, e o
+ * texto inteiro cabe em `max`.
+ */
+export function chatFileModelOutput(output: unknown, cards: readonly AgentFileCardRef[], max = CHAT_FILE_OUTPUT_MAX): string {
+    const instruction = cards.length > 1 ? CHAT_FILES_INSTRUCTION : CHAT_FILE_INSTRUCTION
+    const json = JSON.stringify(withoutDownloadUrls(output), null, 2) ?? "null"
+    const budget = Math.max(0, max - instruction.length - 2)
+    const body = json.length > budget ? `${json.slice(0, Math.max(0, budget - CHAT_FILE_CLIPPED_NOTE.length - 1))}\n${CHAT_FILE_CLIPPED_NOTE}` : json
+    return `${body}\n\n${instruction}`
 }
 
 /** Saída da ferramenta para o chat: com cartões, o texto sem URL; sem cartões, `null` (o runtime segue igual). */
-export function chatFileResult(output: unknown): { cards: AgentFileCardRef[]; modelOutput: string } | null {
+export function chatFileResult(output: unknown, max = CHAT_FILE_OUTPUT_MAX): { cards: AgentFileCardRef[]; modelOutput: string } | null {
     const cards = fileCardsOf(output)
-    return cards.length ? { cards, modelOutput: chatFileModelOutput(output, cards) } : null
+    return cards.length ? { cards, modelOutput: chatFileModelOutput(output, cards, max) } : null
 }
 
 /** Tamanho do arquivo em pt-BR (KB/MB). */
