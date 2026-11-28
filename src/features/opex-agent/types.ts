@@ -8,6 +8,7 @@ import type { ChatFileDto, ChatFileReservationDto } from "@/lib/chat-files/kind"
 import type { OpexToolMetaDto } from "./tool-tree"
 import type { OpencodeFormDto } from "@/lib/ai/opencode-events"
 import type { MADDOX_NATIVE_TOOL_GROUP } from "@/features/maddox-agent/constants"
+import type { AgentFileCardRef } from "@/features/agent-documents/chat-files"
 
 /** Grupo do card de uma ferramenta (do dono, do portal, de MCP do Opex ou nativa do OpenCode no Maddox). */
 export type OpexToolPartGroup = OpexToolGroup | OpexClientToolGroup | typeof OPEX_MCP_TOOL_GROUP | typeof OPEX_SKILL_TOOL_GROUP | typeof MADDOX_NATIVE_TOOL_GROUP
@@ -88,6 +89,8 @@ export interface OpexToolPart {
     error: string | null
     confirmation: OpexConfirmationDto | null
     durationMs: number | null
+    /** Arquivos entregues pela ferramenta (OPE-222): cartões com Baixar, sem URL nem chave do storage. */
+    files?: AgentFileCardRef[]
 }
 
 export type OpexFormStatus = "pending" | "answered" | "cancelled"
@@ -168,7 +171,7 @@ export type OpexStreamLine =
     | { type: "reasoning-delta"; text: string }
     | { type: "tool-start"; id: string; name: string; group: OpexToolPartGroup | null; label: string }
     | { type: "tool-input"; id: string; input: string | null }
-    | { type: "tool-end"; id: string; state: "done" | "error"; output: string | null; error: string | null; confirmation: OpexConfirmationDto | null; durationMs: number | null }
+    | { type: "tool-end"; id: string; state: "done" | "error"; output: string | null; error: string | null; confirmation: OpexConfirmationDto | null; durationMs: number | null; files?: AgentFileCardRef[] | null }
     /** Confirmação que chega no meio do turno (Agente Maddox: permissão do OpenCode) ou muda de situação. */
     | { type: "tool-confirmation"; id: string; confirmation: OpexConfirmationDto }
     /** Pergunta do OpenCode (Agente Maddox) e a mudança de situação dela. */

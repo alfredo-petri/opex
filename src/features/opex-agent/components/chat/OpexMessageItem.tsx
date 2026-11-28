@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useState } from "react"
+import { Fragment, memo, useState } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { AlarmClock, AlertTriangle, Bell, Brain, ChevronRight, CircleSlash, RotateCw, ShieldCheck, Zap, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils"
 import type { OpexMessageDto, OpexPart } from "../../types"
 import { OpexMessageFiles } from "./OpexMessageFiles"
 import { OpexToolCard } from "./OpexToolCard"
+import { OpexFileCard } from "./OpexFileCard"
 import { OpexFormPart } from "./OpexFormPart"
 import { useOpexScope } from "../OpexScopeProvider"
 
@@ -72,7 +73,16 @@ function AssistantMessageView({ parts, streaming, thinking, waiting, message, on
                     if (part.type === "text") return <StreamingText key={index} text={part.text} cursor={Boolean(streaming && last && !thinking)} />
                     if (part.type === "reasoning") return <Reasoning key={index} text={part.text} active={Boolean(streaming && last && thinking)} />
                     if (part.type === "form") return <OpexFormPart key={part.id} part={part} live={Boolean(streaming)} />
-                    return <OpexToolCard key={part.id} part={part} onDecide={onDecide} deciding={deciding} />
+                    // Arquivos entregues (OPE-222): o card da ferramenta continua e os cartões vêm logo depois.
+                    if (!part.files?.length) return <OpexToolCard key={part.id} part={part} onDecide={onDecide} deciding={deciding} />
+                    return (
+                        <Fragment key={part.id}>
+                            <OpexToolCard part={part} onDecide={onDecide} deciding={deciding} />
+                            {part.files.map((file) => (
+                                <OpexFileCard key={`file-${part.id}-${file.id}`} file={file} />
+                            ))}
+                        </Fragment>
+                    )
                 })}
                 <AnimatePresence mode="wait">
                     {streaming && waiting ? (

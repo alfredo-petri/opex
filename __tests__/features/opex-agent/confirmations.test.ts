@@ -33,12 +33,17 @@ vi.mock('ai', () => ({ dynamicTool: (def: unknown) => def }))
 const tool = { name: 'delete_thing', group: 'tasks', label: 'Excluir', risk: 'destructive', description: 'd', input: z.object({ id: z.string() }), summarize: (input: { id: string }) => `Excluir ${input.id}`, execute: mocks.execute }
 vi.mock('@/features/opex-agent/server/mcp/tools', () => ({ resolveMcpTool: mocks.resolveMcpTool }))
 vi.mock('@/features/routine-agents/server/chat/turn', () => ({ assertRoutineChatToolAllowed: mocks.routineAllowed, routineChatSecrets: mocks.routineSecrets }))
+// Ferramenta que entrega PDF (OPE-222): resultado com URL assinada e o envelope do cartão.
+const FILE_ID = '6af650affbe1defce0845967'
+const SIGNED = `https://s3.nandoburgos.dev/opex/agent-files/${FILE_ID}/cv.pdf?X-Amz-Credential=a&X-Amz-Signature=b`
+const pdfTool = { ...tool, name: 'gerar_pdf', group: 'documents', risk: 'write', chatFiles: true, execute: vi.fn(async () => ({ id: FILE_ID, nome: 'cv.pdf', url: SIGNED, expiraEm: '2026-11-28T18:15:00.000Z', arquivo: { id: FILE_ID, nome: 'cv.pdf', tamanho: 1024, paginas: 1, tipo: 'application/pdf', previaId: null } })) }
 // Ferramenta de plugin (OPE-172): a versão em prévia só existe com a prévia do plugin ligada.
 const pluginStable = vi.hoisted(() => vi.fn(async () => 'stable'))
 const pluginPreview = vi.hoisted(() => vi.fn(async () => 'preview'))
 vi.mock('@/features/opex-agent/server/tools/registry', () => ({
   findOpexTool: (name: string, previewPlugins?: ReadonlySet<string>) => {
     if (name === tool.name) return tool
+    if (name === pdfTool.name) return pdfTool
     if (name === 'plugin_relogio_apagar') return { ...tool, name, group: 'plugin-tools', execute: previewPlugins?.has('relogio') ? pluginPreview : pluginStable }
     if (name === 'plugin_relogio_novo' && previewPlugins?.has('relogio')) return { ...tool, name, group: 'plugin-tools', execute: pluginPreview }
     return undefined
@@ -129,6 +134,27 @@ describe('confirmações do Agente Opex', () => {
     const result = await decideAction(confirmation.actionId, 'confirm', 'local')
     expect(result.status).toBe('failed')
     expect(result.error).toContain('O MCP desta ferramenta foi desabilitado')
+  })
+})
+
+describe('cartão de arquivo na ação confirmada (OPE-222)', () => {
+  it('confirmar uma ferramenta que entrega PDF grava o cartão na parte e tira a URL do card, do resultado e do texto ao agente', async () => {
+    const confirmation = await requestConfirmation(SESSION, MESSAGE, pdfTool as unknown as OpexTool, { id: 'x1' }, 'call-1')
+    await messages().create({ _id: MESSAGE, parts: [{ type: 'tool', id: 'call-1', name: pdfTool.name, state: 'done', output: null, confirmation }] })
+    expect((await decideAction(confirmation.actionId, 'confirm', 'local')).status).toBe('confirmed')
+    const part = (messages().docs[0]!.parts as Doc[])[0]!
+    expect(part.files).toEqual([{ id: FILE_ID, nome: 'cv.pdf', tamanho: 1024, paginas: 1, tipo: 'application/pdf', previaId: null }])
+    expect(String(part.output)).not.toMatch(/X-Amz|https?:/)
+    expect(String(actions().docs[0]!.result)).not.toMatch(/X-Amz|https?:/)
+    const followUp = (mocks.queueFollowUp.mock.calls[0] as unknown as [string, { text: string }])[1].text
+    expect(followUp).not.toMatch(/X-Amz|https?:/)
+    expect(followUp).toContain('Não escreva link, URL nem caminho do arquivo')
+  })
+
+  it('ferramenta sem chatFiles: a parte não ganha cartão', async () => {
+    const actionId = await pending()
+    await decideAction(actionId, 'confirm', 'local')
+    expect((messages().docs[0]!.parts as Doc[])[0]).not.toHaveProperty('files')
   })
 })
 

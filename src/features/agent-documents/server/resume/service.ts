@@ -7,6 +7,7 @@ import { resumeContentSchema } from "../../schemas"
 import { assertPdfSize, renderHtmlPdf, renderPreviewPng } from "../pdf"
 import { agentFileDownloadUrl, auditAgentFileRead, containsInsensitive, exactInsensitive, findAgentFilesByIds, lookupAgentFiles, saveAgentFile, setResumeLinks, toAgentFileDto, urlTtl, type AgentFileDto } from "../store"
 import { RESUME_PAGE_MARGINS_MM, renderResumeHtml, type ResumeDensity } from "./template"
+import { fileEnvelopeOf, type AgentFileCardRef } from "../../chat-files"
 
 /**
  * Currículo do Candidatador (OPE-210) sobre o motor de documentos: monta o HTML com o modelo aprovado
@@ -65,6 +66,7 @@ export interface PrepareResumeResult {
     id: string
     nome: string
     paginas: number
+    tamanho: number
     coube: boolean
     densidade: ResumeDensity
     escala: number
@@ -73,6 +75,8 @@ export interface PrepareResumeResult {
     html: { id: string; url: string }
     previa: { id: string; url: string }
     expiraEm: string
+    /** Envelope do cartão no chat (OPE-222). */
+    arquivo: AgentFileCardRef
 }
 
 export async function prepareResume(input: PrepareResumeInput, context: { origin: IAgentFileOrigin; actorId: string; signal?: AbortSignal }): Promise<PrepareResumeResult> {
@@ -108,6 +112,7 @@ export async function prepareResume(input: PrepareResumeInput, context: { origin
         id: String(pdf._id),
         nome: pdf.name,
         paginas: rendered.result.pages,
+        tamanho: rendered.result.output.length,
         coube: rendered.result.fits,
         densidade: rendered.density,
         escala: rendered.result.scale,
@@ -116,6 +121,7 @@ export async function prepareResume(input: PrepareResumeInput, context: { origin
         html: { id: String(html._id), url: await agentFileDownloadUrl(html, ttl.seconds) },
         previa: { id: String(preview._id), url: await agentFileDownloadUrl(preview, ttl.seconds) },
         expiraEm: ttl.expiresAt.toISOString(),
+        arquivo: fileEnvelopeOf({ id: String(pdf._id), nome: pdf.name, tamanho: rendered.result.output.length, paginas: rendered.result.pages, tipo: pdf.mimeType, previaId: String(preview._id) }),
     }
 }
 
@@ -126,6 +132,8 @@ export interface ResumeDto extends AgentFileDto {
     densidade: string | null
     conteudo: unknown
     expiraEm: string
+    /** Envelope do cartão no chat (OPE-222). */
+    arquivo: AgentFileCardRef
 }
 
 /** Currículos já gerados (id, empresa, vaga, jobId, período), com URLs novas e o conteúdo usado. */
@@ -152,6 +160,7 @@ export async function findResumes(input: FindResumesInput, context: { actorId: s
             densidade: doc.resume?.density ?? null,
             conteudo: doc.resume?.content ?? null,
             expiraEm: ttl.expiresAt.toISOString(),
+            arquivo: fileEnvelopeOf({ id: String(doc._id), nome: doc.name, tamanho: doc.size ?? null, paginas: doc.pages ?? null, tipo: doc.mimeType, previaId: doc.resume?.pngFileId ? String(doc.resume.pngFileId) : null }),
         })),
     )
 }

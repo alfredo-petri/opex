@@ -11,7 +11,8 @@ import { loadSession, opexDb, publishSessionUpdated } from "./sessions"
 import { assertClientOpexEnabled, assertClientToolAllowed } from "./client-config"
 import { findOpexClientServerTool } from "./client-tools/registry"
 import { OWNER_SCOPE, type OpexServerScope } from "./scope"
-import { compactToolOutput, stringifyForDisplay } from "./tool-runtime"
+import { chatToolOutput, stringifyForDisplay } from "./tool-runtime"
+import type { AgentFileCardRef } from "@/features/agent-documents/chat-files"
 import { OpexToolError, toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/define"
 import { findOpexTool } from "./tools/registry"
 
@@ -68,14 +69,14 @@ export async function refreshConfirmations(parts: OpexPart[]): Promise<OpexPart[
     return parts.map((part) => (part.type === "tool" && part.confirmation && byId.has(part.confirmation.actionId) ? { ...part, confirmation: byId.get(part.confirmation.actionId)! } : part))
 }
 
-async function syncMessagePart(action: ActionDoc, output: unknown): Promise<void> {
+async function syncMessagePart(action: ActionDoc, output: unknown, files: AgentFileCardRef[] = []): Promise<void> {
     if (!action.messageId) return
     const message = await OpexMessage.findById(action.messageId).select({ parts: 1 }).lean<{ parts: OpexPart[] }>()
     if (!message) return
     const confirmation = toConfirmationDto(action)
     const parts = message.parts.map((part) =>
         part.type === "tool" && part.confirmation?.actionId === confirmation.actionId
-            ? { ...part, confirmation, state: confirmation.status === "failed" ? ("error" as const) : part.state, output: output === undefined ? part.output : stringifyForDisplay(output) }
+            ? { ...part, confirmation, state: confirmation.status === "failed" ? ("error" as const) : part.state, output: output === undefined ? part.output : stringifyForDisplay(output), ...(files.length ? { files } : {}) }
             : part,
     )
     await OpexMessage.updateOne({ _id: action.messageId }, { $set: { parts } })
@@ -107,6 +108,7 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
     const tool = scope.kind === "owner" ? findOpexTool(claimed.toolName, new Set(previewPlugins)) : findOpexClientServerTool(claimed.toolName)
     let followUp: string
     let output: unknown
+    let files: AgentFileCardRef[] = []
     let final: ActionDoc = claimed
     if (decision === "cancel") {
         followUp = `O usuário CANCELOU a ação "${claimed.summary}" (actionId ${actionId}). Ela não foi executada.`
@@ -138,9 +140,10 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
                 await assertRoutineChatToolAllowed(scope.routineAgentId, claimed.toolName, target.mcpServerId)
                 secrets = await routineChatSecrets(scope)
             }
-            output = compactToolOutput(await target.execute(target.input.parse(openInput(claimed.input)), { sessionId, actorId, scope: executionScope, ...(secrets ? { secrets } : {}) }))
+            // Arquivo entregue (OPE-222): cartão na parte e resultado sem as URLs assinadas para o modelo e o banco.
+            ;({ output, files } = chatToolOutput(target, await target.execute(target.input.parse(openInput(claimed.input)), { sessionId, actorId, scope: executionScope, ...(secrets ? { secrets } : {}) })))
             final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { result: JSON.stringify(output ?? null), input: null } }, { new: true }).lean<ActionDoc>())!
-            followUp = `O usuário CONFIRMOU a ação "${claimed.summary}" (actionId ${actionId}) e ela foi executada. Resultado: ${JSON.stringify(output)}`
+            followUp = `O usuário CONFIRMOU a ação "${claimed.summary}" (actionId ${actionId}) e ela foi executada. Resultado: ${files.length && typeof output === "string" ? output : JSON.stringify(output)}`
         } catch (error) {
             const message = toolErrorMessage(error)
             final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { status: "failed", error: message, input: null } }, { new: true }).lean<ActionDoc>())!
@@ -152,7 +155,7 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
     }
     if (decision === "cancel") await OpexPendingAction.updateOne({ _id: claimed._id }, { $set: { input: null } })
 
-    await syncMessagePart(final, output)
+    await syncMessagePart(final, output, files)
     await recordAudit({
         userId: actorId,
         entidade: OPEX_AUDIT_ENTITY,

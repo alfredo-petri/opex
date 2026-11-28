@@ -3,7 +3,8 @@
 Motor compartilhado de **PDF** e de **arquivos dos agentes**, mais o grupo de ferramentas **Documentos**
 (`gerar_pdf`, `obter_pdf`, `upload_s3`, `get_s3`, `preparar_curriculo`, `obter_curriculo`) usado pelo Agente
 Opex, pelo motor Opex dos agentes rotineiros e pelo MCP do dono (Maddox). Não há tela nem evento de tempo
-real: o catálogo só é acessado pelas ferramentas e pelas funções do motor.
+real: o catálogo só é acessado pelas ferramentas, pelas funções do motor e pelas rotas do cartão de arquivo do chat
+(OPE-222, abaixo).
 
 ## Onde fica
 
@@ -20,6 +21,9 @@ real: o catálogo só é acessado pelas ferramentas e pelas funções do motor.
 | | `server/resume/template.ts` (puro) | Modelo do currículo aprovado (`renderResumeHtml`, densidades) |
 | | `server/resume/service.ts` | `prepareResume` (degraus) e `findResumes` |
 | | `server/origin.ts` | Origem a partir do contexto da ferramenta |
+| | `chat-files.ts` (puro) | Cartão de arquivo do chat (OPE-222): envelope, detecção, remoção das URLs e texto para o modelo |
+| | `server/download.ts` | URL nova do Baixar e da miniatura do cartão |
+| Rotas | `src/app/api/agent-files/[id]/{download,thumbnail}` | Só o dono (OPE-222) |
 | | `server/candidatador-patch.ts` | Migração do Candidatador (ver abaixo) |
 | Modelo | `src/lib/db/models/AgentFile.ts` | Coleção `agent_files` |
 | Ferramentas | `src/features/opex-agent/server/tools/documents.ts` | As 6 ferramentas (só chamam o motor, nunca HTTP) |
@@ -148,6 +152,38 @@ deploy do Gotenberg compartilhado: o código do Opex não as impõe (o compose d
 - Escrita sem `confirmByDefault`: segue a regra padrão do risco `write`. O grupo entra na árvore do Agente Opex e dos
   rotineiros (liberação por agente), no MCP do dono (`mcp:owner:group:documents`, sem precisar do escopo destrutivo)
   e fica fora do portal do cliente.
+
+## Cartão de arquivo no chat (OPE-222)
+
+Porte do ZC-30 do Zaturno CRM: no chat, o PDF entregue aparece como cartão com Baixar, e não como a URL
+pré-assinada (que vence em ~15 min).
+
+- **Envelope** `arquivo: { id, nome, tamanho, paginas, tipo, previaId }` (`fileEnvelopeOf`), só com dados do catálogo
+  (nunca a chave nem a URL):
+  - `gerar_pdf` e `preparar_curriculo`: no topo do resultado (`previaId` = PNG da prévia, quando existe;
+    `preparar_curriculo` passou a devolver também `tamanho`);
+  - `obter_pdf` e `obter_curriculo`: em cada item da lista (um cartão por arquivo); arquivo "aguardando envio" não
+    ganha envelope. No `obter_curriculo` a prévia é o `resume.pngFileId`.
+  - `get_s3` e `upload_s3` não têm envelope.
+- O resultado bruto das ferramentas **continua com as URLs**: é o que o motor Opex das execuções dos rotineiros e o
+  MCP do dono (Maddox) recebem. A troca acontece só no chat, pelas ferramentas marcadas `chatFiles: true`
+  (`chatToolOutput` em `opex-agent/server/tool-runtime.ts`):
+  - `fileCardsOf` aceita o envelope do topo e o dos itens das listas do topo, com id ObjectId e nome em texto, sem
+    repetir id;
+  - `withoutDownloadUrls` remove `url` e `expiraEm` em qualquer nível (inclusive `html.url` e `previa.url`, mantendo os
+    ids) e troca por `[link omitido]` qualquer texto com `X-Amz-Signature`/`X-Amz-Credential`;
+  - o modelo recebe esse JSON mais `CHAT_FILE_INSTRUCTION` (literal do ZC-30) ou, com 2+ arquivos,
+    `CHAT_FILES_INSTRUCTION` (plural).
+- **Rotas do dono** (`/api/*` fora do portal, `middleware.ts`):
+  - `GET /api/agent-files/[id]/download` → `{ url, expiraEm }` com uma URL assinada **nova** pelo Endpoint público
+    (`urlTtl()` da integração Gotenberg), finalizando o envio pendente antes; inexistente → 404
+    `AGENT_FILE_NOT_FOUND`; ainda aguardando envio → 409 `AGENT_FILE_PENDING`. Auditoria `DocumentoAgente` de leitura
+    (`EXECUTAR`, ferramenta `chat-download`).
+  - `GET /api/agent-files/[id]/thumbnail` → 302 para a URL assinada, só de `image/png` pronto (senão 404), com
+    `Cache-Control: private, max-age` de até 5 min; sem auditoria (miniatura carregada a cada abertura da conversa).
+- Interface (`OpexFileCard`, `useAgentFileDownload`): ver `opex-agent.md`, "Chat". O portal não tem o grupo
+  `documents`, então não mostra cartões.
+- Mensagens gravadas antes da OPE-222 continuam com a URL no histórico (sem migração).
 
 ## Currículo (modelo aprovado e fixo)
 
