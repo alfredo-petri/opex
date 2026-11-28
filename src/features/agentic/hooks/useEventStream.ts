@@ -91,6 +91,7 @@ export function useEventStream(id: string | null, url: string | null): { timelin
             let historyDone = false
             let settling = false
             let liveReady = false
+            let readySent = false
             let queued: WorkbenchStreamLine[] = []
             const fresh = (line: WorkbenchStreamLine) => !("seq" in line && typeof line.seq === "number" && line.type !== "live-from" && line.seq <= lastSeq)
 
@@ -104,16 +105,28 @@ export function useEventStream(id: string | null, url: string | null): { timelin
                     if (!page.more) return
                 }
             }
-            // Histórico pronto e `live-from` conhecido: completa o buraco (se houver) e solta a fila.
+            /**
+             * Histórico pronto. Com o `live-from` conhecido: completa o buraco (se houver) antes do `ready` e solta o
+             * `ready` e a fila na mesma atualização — a saída guardada só é trocada pelo histórico completo. Sem ele
+             * (o stream preso na inspeção de rede), o `ready` sai logo: esperar o stream traria de volta a demora.
+             */
             const settle = async () => {
-                if (settling || !historyDone || liveFrom === null) return
+                if (settling || !historyDone) return
+                if (liveFrom === null) {
+                    if (!readySent) {
+                        readySent = true
+                        enqueue([{ type: "ready" }])
+                    }
+                    return
+                }
                 settling = true
                 if (lastSeq < liveFrom) await readPages(false)
                 if (disposed) return
-                const lines = queued
+                const lines = queued.filter(fresh)
                 queued = []
                 liveReady = true
-                enqueue(lines.filter(fresh))
+                enqueue(readySent ? lines : [{ type: "ready" }, ...lines])
+                readySent = true
             }
 
             const readLive = async () => {
@@ -147,7 +160,6 @@ export function useEventStream(id: string | null, url: string | null): { timelin
             try {
                 await readPages(true)
                 if (disposed) return
-                enqueue([{ type: "ready" }])
                 historyDone = true
                 await settle()
                 await live

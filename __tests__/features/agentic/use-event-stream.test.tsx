@@ -145,6 +145,29 @@ describe('useEventStream', () => {
     await waitFor(() => expect(messages(result.current.timeline)).toEqual(['a', 'b', 'c', 'd']))
   })
 
+  it('F3 regressão: com saída guardada e o histórico antes do live-from, a guardada fica até o buraco ser lido (não retrocede)', async () => {
+    const first = renderHook(() => useEventStream('w1', URL_A))
+    await waitFor(() => expect(histories).toHaveLength(1))
+    act(() => histories[0]!.resolve([notice('a', 1), notice('b', 2), notice('c', 3)], 3))
+    await waitFor(() => expect(messages(first.result.current.timeline)).toEqual(['a', 'b', 'c']))
+    first.unmount()
+
+    const second = renderHook(() => useEventStream('w1', URL_A))
+    await waitFor(() => expect(streams).toHaveLength(2))
+    await waitFor(() => expect(histories).toHaveLength(2))
+    // O ao vivo já disse de onde começa (seq 3); a primeira leitura parou no 1.
+    act(() => streams[1]!.push({ type: 'live-from', seq: 3 }, notice('d', 4)))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    act(() => histories[1]!.resolve([notice('a', 1)], 1))
+    await waitFor(() => expect(histories).toHaveLength(3))
+    expect(histories[2]!.url).toBe(page(1))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    // A página do buraco está pendente: a saída guardada continua inteira na tela.
+    expect(messages(second.result.current.timeline)).toEqual(['a', 'b', 'c'])
+    act(() => histories[2]!.resolve([notice('b', 2), notice('c', 3)], 3))
+    await waitFor(() => expect(messages(second.result.current.timeline)).toEqual(['a', 'b', 'c', 'd']))
+  })
+
   it('regressão: voltar à mesa mostra a saída guardada na hora e troca quando o histórico novo chega', async () => {
     const first = renderHook(() => useEventStream('w1', URL_A))
     await waitFor(() => expect(histories).toHaveLength(1))

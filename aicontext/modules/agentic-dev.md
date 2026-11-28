@@ -1488,10 +1488,12 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
   - sem parâmetro: o NDJSON completo de sempre (abaixo).
   O cliente (`useEventStream`) abre a cada conexão, **em paralelo**, o stream `?live=1` e a primeira página do
   histórico. A primeira página aplica `reset` e já pinta a tela (sem esperar a mesa inteira); as seguintes
-  continuam de `lastSeq`, cada uma com o próprio prazo de 20 s; a última fecha com `ready`. Tudo o que o ao vivo
-  entrega enquanto isso fica numa fila. Com o histórico pronto e o `live-from` conhecido: se o histórico ficou
-  antes do `live-from`, as páginas que faltam são lidas; então a fila é aplicada, descartando os eventos
-  gravados de `seq` até o último do histórico, e o ao vivo segue direto. Assim nada se perde entre o histórico e
+  continuam de `lastSeq`, cada uma com o próprio prazo de 20 s. Tudo o que o ao vivo entrega enquanto isso fica
+  numa fila. Com o histórico pronto e o `live-from` já conhecido: se o histórico ficou antes do `live-from`, as
+  páginas que faltam são lidas **antes** do `ready`, e o `ready` sai junto com a fila (descartando os eventos
+  gravados de `seq` até o último do histórico) — a saída guardada só é trocada pelo histórico completo, sem
+  retroceder. Sem o `live-from` ainda (o stream preso na inspeção de rede), o `ready` sai assim que o histórico
+  acaba; quando o `live-from` chegar, o buraco (se houver) e a fila entram por cima. Depois o ao vivo segue direto. Assim nada se perde entre o histórico e
   o ao vivo, nem os transitórios publicados durante a carga. Caiu o stream ou falhou uma página: refaz tudo em
   3 s mantendo a saída exibida. Vale para mesa, forks, refinamento, revisão de PR e bootstrap de projeto
   (`eventStreamResponse`). Atrás desse intermediário o **ao vivo** continua chegando em rajadas atrasadas; a
