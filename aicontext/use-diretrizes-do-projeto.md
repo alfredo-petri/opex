@@ -60,7 +60,8 @@ Catálogo puro + resolvedor banco → `.env` → default, segredos AES-256-GCM
 explorador OpenAPI. Detalhes em `modules/integrations.md`.
 
 **Credenciais de serviços pessoais** (ex.: token do GitHub, chaves de IA) ficam como campo privado
-da integração, nunca em `.env` versionado nem no navegador.
+da integração, nunca em `.env` versionado. No navegador, o valor só aparece pelo "Visualizar" explícito do
+dono no campo privado da central (buscado na hora, fora de cache e auditado como `REVELAR_SEGREDO`; OPE-223).
 
 ### 4. Tarefas locais são a fonte de verdade
 

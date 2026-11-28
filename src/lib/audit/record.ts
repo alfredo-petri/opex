@@ -52,4 +52,5 @@ export const AcaoAuditoria = {
     IMPORTAR: "IMPORTAR",
     OPT_OUT: "OPT_OUT",
     EXECUTAR: "EXECUTAR",
+    REVELAR_SEGREDO: "REVELAR_SEGREDO",
 } as const satisfies Record<string, AcaoAuditoriaTipo>

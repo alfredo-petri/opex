@@ -68,6 +68,7 @@ describe('rotinas internas nos Crons salvos', () => {
       { id: MADDOX_AGENT_SESSIONS_CLEANUP_JOB_ID, label: 'Sessões Maddox', kind: 'internal', schedule: { type: 'daily', time: '06:00' }, enabled: false, retentionDays: 60 },
       { id: ENGRAMIND_PENDING_WRITES_JOB_ID, label: 'Pendências do Engramind', kind: 'internal', schedule: { type: 'interval', minutes: 5 }, enabled: true },
     ]
-    expect(withBuiltInJobs(saved)).toBe(saved)
+    // A lib (0.7.x) devolve a lista como cópia: vale o conteúdo (nada muda), não a mesma referência.
+    expect(withBuiltInJobs(saved)).toStrictEqual(saved)
   })
 })

@@ -97,6 +97,7 @@ vi.mock('@/features/adversarial-agent/components/settings/AdversarialAgentTab', 
 }))
 
 import { opexEditor } from '../../helpers/opex-editors'
+import { FULL_CAPABILITIES } from '@nandobfer/integracoes/modules/core/dto'
 const AiEditorForm = await opexEditor('ai')
 import { MentorAgentTab } from '@/features/adversarial-agent/components/mentor/MentorAgentTab'
 import { DEFAULT_MENTOR_SETTINGS, type MentorSettings } from '@/features/adversarial-agent/mentor/schemas'
@@ -195,7 +196,7 @@ describe('aba Agente Mentor com a configuração salva', () => {
 
 describe('página Inteligência Artificial (AiEditorForm)', () => {
   const page = () => (
-    <AiEditorForm def={{} as never} data={{} as never} draft={{} as never} setDraft={vi.fn()} dirty={false} pending={false} onSave={vi.fn(async () => true)} onUndo={vi.fn()} />
+    <AiEditorForm def={{} as never} data={{} as never} draft={{} as never} setDraft={vi.fn()} dirty={false} pending={false} onSave={vi.fn(async () => true)} onUndo={vi.fn()} readOnly={false} capabilities={FULL_CAPABILITIES} />
   )
 
   it('?aba=agente-mentor monta a aba com a configuração salva, logo depois do Revisor (OPE-122) e antes dos Rotineiros (OPE-130)', () => {

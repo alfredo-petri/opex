@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { framerMotionMock } from "../../helpers/framer-motion"
 import { draftFrom } from "@nandobfer/integracoes/modules/react/central/detail/draft"
 import { getIntegrationDef } from "@/features/integrations/registry/definitions"
-import type { IntegrationDetailDto } from "@nandobfer/integracoes/modules/core/dto"
+import { FULL_CAPABILITIES, type IntegrationDetailDto } from "@nandobfer/integracoes/modules/core/dto"
 
 vi.mock('@/hooks/useInstanceInfo', () => ({ useInstanceInfo: () => ({ data: undefined }) }))
 vi.mock("framer-motion", () => framerMotionMock())
@@ -52,6 +52,8 @@ function renderForm() {
             onSave={async () => true}
             onUndo={vi.fn()}
             onExplore={vi.fn()}
+            readOnly={false}
+            capabilities={FULL_CAPABILITIES}
         />,
     )
 }

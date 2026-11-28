@@ -8,7 +8,7 @@ import { framerMotionMock } from "../../helpers/framer-motion"
 import { aiApiKeysMock, apiKeyDto } from "../../helpers/ai-api-keys"
 import { draftFrom } from "@nandobfer/integracoes/modules/react/central/detail/draft"
 import { getIntegrationDef, type IntegrationId } from "@/features/integrations/registry/definitions"
-import type { IntegrationDetailDto } from "@nandobfer/integracoes/modules/core/dto"
+import { FULL_CAPABILITIES, type IntegrationDetailDto } from "@nandobfer/integracoes/modules/core/dto"
 
 vi.mock("framer-motion", () => framerMotionMock())
 vi.mock("next/link", () => ({ default: ({ children, ...props }: { children: React.ReactNode }) => <a {...props}>{children}</a> }))
@@ -59,6 +59,8 @@ function renderForm(id: IntegrationId) {
             pending={false}
             onSave={async () => true}
             onUndo={vi.fn()}
+            readOnly={false}
+            capabilities={FULL_CAPABILITIES}
         />,
     )
 }
