@@ -8,6 +8,7 @@ import { countPdfPages, pageSizePx } from "@/lib/pdf/pages"
 import { previewHtml } from "@/lib/pdf/preview"
 import { AGENT_DOCUMENT_LIMITS as L, formatBytes } from "../constants"
 import type { GeneratePdfInput } from "../schemas"
+import { fileEnvelopeOf, type AgentFileCardRef } from "../chat-files"
 import { agentFileDownloadUrl, saveAgentFile, urlTtl } from "./store"
 
 /**
@@ -75,6 +76,8 @@ export interface GeneratePdfResult {
     url: string
     expiraEm: string
     previa?: { id: string; url: string }
+    /** Envelope do cartão no chat (OPE-222). */
+    arquivo: AgentFileCardRef
 }
 
 export async function generateAgentPdf(input: GeneratePdfInput, context: { origin: IAgentFileOrigin; actorId: string; signal?: AbortSignal }): Promise<GeneratePdfResult> {
@@ -121,5 +124,6 @@ export async function generateAgentPdf(input: GeneratePdfInput, context: { origi
         url: await agentFileDownloadUrl(saved, ttl.seconds),
         expiraEm: ttl.expiresAt.toISOString(),
         ...(preview ? { previa: preview } : {}),
+        arquivo: fileEnvelopeOf({ id: String(saved._id), nome: saved.name, tamanho: result.output.length, paginas: result.pages, tipo: saved.mimeType, previaId: preview?.id ?? null }),
     }
 }

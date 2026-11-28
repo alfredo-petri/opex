@@ -102,6 +102,20 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
   mantido: `toMessageDto` troca o grupo desconhecido (nem do dono nem do portal) por `null`
   (`normalizeOpexParts`) e `toolIcon`/`fileIcon` usam ícones de reserva.
 - Rodapé de cada resposta com modelo, tokens e duração.
+- **Cartão de arquivo (OPE-222, porte do ZC-30 do Zaturno CRM):** ferramenta com `chatFiles: true` (as 4 de
+  documentos que entregam PDF: `gerar_pdf`, `obter_pdf`, `preparar_curriculo`, `obter_curriculo`) cujo resultado traz o
+  envelope `arquivo` vira, no chat, um cartão logo depois do card da ferramenta (`OpexFileCard`: ícone ou miniatura da
+  prévia PNG, nome, "tamanho · páginas · PDF" e **Baixar**). O `buildToolRuntime` (turno do dono, do portal e da conversa
+  com um rotineiro) e a ação confirmada (`decideAction`) usam o mesmo `chatToolOutput`: guardam os cartões
+  (`runtime.files` → linha `tool-end` com `files` → `applyLiveLine` → `OpexToolPart.files`, gravado com as partes) e
+  entregam ao modelo o resultado **sem as URLs assinadas** (`withoutDownloadUrls`), com a instrução "O arquivo já
+  aparece para a pessoa como cartão na conversa, com o botão de baixar. Não escreva link, URL nem caminho do arquivo;
+  só comente o conteúdo." (no plural com mais de um arquivo). Esse mesmo texto vai para o card da ferramenta, o NDJSON,
+  o `modelMessages`, o `result` da ação confirmada e a mensagem de retorno: a URL assinada e a chave do storage não
+  ficam no histórico. Ferramenta sem o flag (ex.: MCP externo com um campo `arquivo`) segue intacta. O Baixar pede a
+  URL na hora do clique (`useAgentFileDownload` → `GET /api/agent-files/[id]/download`), então funciona depois dos
+  15 min da URL do turno; falha → toast "Não consegui preparar o download agora. Tente novamente em instantes.". Regras
+  e rotas em `aicontext/modules/agent-documents.md`, "Cartão de arquivo no chat".
 - Cada linha das respostas tem, no hover, **Citar no campo de resposta**: insere `> linha` no cursor
   do campo do chat sem apagar o texto (`ReplyTargetProvider` no `OpexChat`, `ReplyTextarea` no
   `OpexComposer`); selecionando texto, o botão no fim da seleção cita só o trecho.

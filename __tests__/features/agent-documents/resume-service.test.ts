@@ -63,6 +63,10 @@ describe('preparar_curriculo: degraus do modelo aprovado (OPE-210)', () => {
     expect(mocks.links).toHaveBeenCalledWith(pdf!._id, { htmlFileId: html!._id, pngFileId: png!._id })
     expect(result.url).toContain('.pdf')
     expect(result.previa.url).toContain('.png')
+    // Envelope do cartão no chat (OPE-222): o PDF com a prévia PNG, sem URL nem chave.
+    expect(result.arquivo).toEqual({ id: String(pdf!._id), nome: result.nome, tamanho: result.tamanho, paginas: 1, tipo: 'application/pdf', previaId: String(png!._id) })
+    expect(result.tamanho).toBeGreaterThan(0)
+    expect(JSON.stringify(result.arquivo)).not.toMatch(/https?:|agent-files\//)
   })
 
   it('padrão com 0,97 (fonte do Gotenberg): continua no CSS exato do modelo', async () => {
@@ -103,5 +107,6 @@ describe('obter_curriculo (OPE-210)', () => {
     expect(scope.metadataPatterns.vaga.test('Product Engineer')).toBe(true)
     expect(resume).toMatchObject({ id: String(pdfId), url: 'https://s3.publico/cv.pdf', html: { id: String(htmlId), url: 'https://s3.publico/cv.html' }, previa: null, conteudo: { nome: 'F' }, densidade: 'padrao' })
     expect(mocks.auditRead).toHaveBeenCalledWith('local', [doc], 'obter_curriculo')
+    expect(resume!.arquivo).toEqual({ id: String(pdfId), nome: 'cv.pdf', tamanho: 10, paginas: 1, tipo: 'application/pdf', previaId: null })
   })
 })

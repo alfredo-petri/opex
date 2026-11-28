@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   routineModel: vi.fn(),
   prepareRoutine: vi.fn(),
   routineClose: vi.fn(async () => {}),
+  /** Ferramentas a mais no catálogo do dono (OPE-222: a que entrega PDF). */
+  extraTools: [] as { name: string }[],
 }))
 
 vi.mock('ai', () => ({
@@ -35,7 +37,8 @@ vi.mock('ai', () => ({
     return {
       fullStream: (async function* () {
         if (mocks.gate) await mocks.gate
-        for (const part of mocks.parts) yield part
+        // Parte como função: executa a ferramenta de verdade pelo runtime do turno (OPE-222) e devolve a parte do stream.
+        for (const part of mocks.parts) yield typeof part === 'function' ? await (part as (options: unknown) => Promise<unknown>)(options) : part
       })(),
       responseMessages: Promise.resolve(mocks.responseMessages),
     }
@@ -140,9 +143,9 @@ const toolPreviews = vi.hoisted(() => [] as string[][])
 vi.mock('@/features/opex-agent/server/tools/registry', () => ({
   enabledOpexTools: (_disabled: unknown, previewPlugins?: ReadonlySet<string>) => {
     toolPreviews.push([...(previewPlugins ?? [])])
-    return [fakeTool]
+    return [fakeTool, ...mocks.extraTools]
   },
-  findOpexTool: (name: string) => (name === fakeTool.name ? fakeTool : undefined),
+  findOpexTool: (name: string) => (name === fakeTool.name ? fakeTool : mocks.extraTools.find((tool) => tool.name === name)),
   needsConfirmation: () => false,
 }))
 
@@ -151,6 +154,40 @@ import { isTurnActive, subscribeSession } from '@/features/opex-agent/server/hub
 import type { OpexStreamLine } from '@/features/opex-agent/types'
 
 type Model = ReturnType<typeof opexModel>
+
+// OPE-222: ferramenta que entrega PDF (envelope `arquivo` + URL assinada), executada pelo runtime real do chat.
+const PDF_ID = '6af650affbe1defce0845967'
+const SIGNED_URL = `https://s3.nandoburgos.dev/opex/agent-files/${PDF_ID}/cv.pdf?X-Amz-Credential=a&X-Amz-Signature=b`
+const PDF_CARD = { id: PDF_ID, nome: 'cv.pdf', tamanho: 2048, paginas: 1, tipo: 'application/pdf', previaId: null }
+const pdfTool = { ...fakeTool, name: 'preparar_curriculo', group: 'documents', label: 'Preparar currículo', risk: 'write', chatFiles: true, execute: async () => ({ id: PDF_ID, nome: 'cv.pdf', url: SIGNED_URL, expiraEm: '2026-11-28T18:15:00.000Z', arquivo: PDF_CARD }) }
+
+/** Stream de um turno que chama a ferramenta de PDF: o resultado (e o histórico da SDK) é o que o runtime devolveu. */
+function pdfTurnParts(): unknown[] {
+  const history = mocks.responseMessages
+  return [
+    { type: 'tool-call', toolCallId: 'p1', toolName: pdfTool.name, input: {} },
+    async (options: { tools: Record<string, { execute: (input: unknown, call: { toolCallId: string }) => Promise<unknown> }> }) => {
+      const output = await options.tools[pdfTool.name]!.execute({}, { toolCallId: 'p1' })
+      history.push({ role: 'tool', content: [{ type: 'tool-result', toolCallId: 'p1', toolName: pdfTool.name, output: { type: 'text', value: output } }] }, { role: 'assistant', content: 'Segue o currículo.' })
+      return { type: 'tool-result', toolCallId: 'p1', toolName: pdfTool.name, output }
+    },
+    { type: 'text-delta', id: 'x', text: 'Segue o currículo.' },
+    { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
+  ]
+}
+
+/** O cartão vai no tool-end, fica na parte gravada e a URL assinada não fica no card nem no histórico do modelo. */
+function expectPdfCard(lines: OpexStreamLine[], assistant: Doc) {
+  const end = lines.find((line) => line.type === 'tool-end' && line.id === 'p1') as Extract<OpexStreamLine, { type: 'tool-end' }>
+  expect(end.files).toEqual([PDF_CARD])
+  expect(end.output).not.toMatch(/X-Amz|https?:/)
+  const part = (assistant.parts as Doc[]).find((item) => item.id === 'p1')!
+  expect(part).toMatchObject({ type: 'tool', name: 'preparar_curriculo', state: 'done', files: [PDF_CARD] })
+  expect(String(part.output)).not.toMatch(/X-Amz|https?:/)
+  expect(assistant.modelMessages as string).not.toMatch(/X-Amz|https?:/)
+  expect(assistant.modelMessages as string).toContain('Não escreva link, URL nem caminho do arquivo')
+}
+
 const sessions = () => store.sessions as Model
 const messages = () => store.messages as Model
 
@@ -200,6 +237,7 @@ beforeEach(() => {
   mocks.available = true
   mocks.gate = null
   mocks.stepCosts = []
+  mocks.extraTools = []
   mocks.loadMcpTools.mockResolvedValue({ tools: [], overrides: {}, notices: [], close: mocks.mcpClose })
   mocks.ownerSkillsForTurn.mockResolvedValue({ catalog: [{ name: 'revisar-pr', description: 'Use ao revisar PR' }], tools: [skillTool] })
   for (const model of [sessions(), messages(), store.files as Model]) model.docs.splice(0)
@@ -248,6 +286,14 @@ describe('runner do Agente Opex', () => {
     expect(mocks.recordAiConsumption).toHaveBeenCalledWith(expect.objectContaining({ tokenDetails: { noCache: null, cacheRead: null, cacheWrite: null, output: 10, reasoning: null } }))
     expect(mocks.refreshSessionTitle).toHaveBeenCalledWith(sessionId, settings, { userText: 'Quais tarefas do CRM?', assistantText: 'Achei 2 tarefas.', tools: ['Listar tarefas'] }, { kind: 'owner' })
     expect(isTurnActive(sessionId)).toBe(false)
+  })
+
+  it('OPE-222: ferramenta que entrega PDF vira cartão no tool-end e na resposta gravada, sem a URL assinada', async () => {
+    mocks.extraTools = [pdfTool]
+    const sessionId = await newSession()
+    mocks.parts = pdfTurnParts()
+    const lines = await runTurn(sessionId, 'Me envie o currículo da vaga X')
+    expectPdfCard(lines, messages().docs.find((doc) => doc.role === 'assistant')!)
   })
 
   it('grava os tokens de cache e de raciocínio do turno quando o provedor informa (OPE-205)', async () => {
@@ -585,6 +631,14 @@ describe('conversa com um agente rotineiro (OPE-160)', () => {
     expect(mocks.refreshTitleWith).toHaveBeenCalledWith(sessionId, expect.objectContaining({ provider: 'openai', model: 'gpt-x', origin: 'routine-agent-chat-title' }), expect.objectContaining({ userText: 'Olá, agente' }))
     expect(mocks.refreshSessionTitle).not.toHaveBeenCalled()
     expect(mocks.routineClose).toHaveBeenCalled()
+  })
+
+  it('OPE-222: na conversa com o rotineiro, o PDF também vira cartão gravado e o modelo não recebe a URL', async () => {
+    prepared({ tools: [fakeTool, pdfTool] })
+    const sessionId = await newRoutineSession()
+    mocks.parts = pdfTurnParts()
+    const lines = await runRoutineTurn(sessionId, 'Me envie o currículo da vaga X')
+    expectPdfCard(lines, messages().docs.find((doc) => doc.role === 'assistant')!)
   })
 
   it('agente indisponível (pausado, sem provisionamento, OpenCode) recusa sem reservar a conversa', async () => {

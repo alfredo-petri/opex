@@ -54,7 +54,8 @@ export function applyLiveLine(live: OpexLiveMessage | null, line: OpexStreamLine
             return {
                 ...live,
                 // Sem confirmação na linha, mantém a que chegou no meio do turno (permissão do OpenCode).
-                parts: updateTool(live.parts, line.id, (part) => ({ ...part, state: line.state, output: line.output, error: line.error, confirmation: line.confirmation ?? part.confirmation, durationMs: line.durationMs })),
+                // Arquivos entregues (OPE-222) viram cartões na parte; sem arquivo, a parte fica como antes.
+                parts: updateTool(live.parts, line.id, (part) => ({ ...part, state: line.state, output: line.output, error: line.error, confirmation: line.confirmation ?? part.confirmation, durationMs: line.durationMs, ...(line.files?.length ? { files: line.files } : {}) })),
             }
         case "tool-confirmation":
             return { ...live, parts: updateTool(live.parts, line.id, (part) => ({ ...part, confirmation: line.confirmation })) }

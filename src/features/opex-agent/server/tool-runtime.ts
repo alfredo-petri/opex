@@ -3,7 +3,8 @@ import { loggerFor } from "@/lib/logger"
 import type { OpexConfirmationDto } from "../types"
 import { toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/define"
 import { needsConfirmation } from "./tools/registry"
-import { compactToolOutput } from "./tool-display"
+import { compactToolOutput, MAX_TOOL_OUTPUT_CHARS } from "./tool-display"
+import { chatFileResult, type AgentFileCardRef } from "@/features/agent-documents/chat-files"
 
 export { MAX_TOOL_DISPLAY_CHARS, MAX_TOOL_OUTPUT_CHARS, compactToolOutput, redactToolInput, stringifyForDisplay } from "./tool-display"
 
@@ -31,6 +32,20 @@ export interface ToolRuntime {
     /** Confirmações pedidas neste turno, por chamada. */
     confirmations: Map<string, OpexConfirmationDto>
     durations: Map<string, number>
+    /** Arquivos entregues por chamada (OPE-222): viram cartões na parte da ferramenta. */
+    files: Map<string, AgentFileCardRef[]>
+}
+
+/**
+ * Saída de uma ferramenta no chat: com o envelope `arquivo` (ferramenta `chatFiles`), devolve os cartões e o texto
+ * para o modelo sem as URLs assinadas (o mesmo texto vai para o card, o NDJSON e o histórico); senão, a saída
+ * compactada de sempre. Compartilhado pelo turno e pela ação confirmada.
+ */
+export function chatToolOutput(tool: Pick<OpexTool, "chatFiles">, output: unknown): { output: unknown; files: AgentFileCardRef[] } {
+    // O texto com arquivo já vem cortado no teto (JSON primeiro, instrução depois): não passa pelo `compactToolOutput`,
+    // que trocaria o texto inteiro por um objeto cortado e descartaria a instrução do fim.
+    const chat = tool.chatFiles ? chatFileResult(output, MAX_TOOL_OUTPUT_CHARS) : null
+    return chat ? { output: chat.modelOutput, files: chat.cards } : { output: compactToolOutput(output), files: [] }
 }
 
 /**
@@ -40,6 +55,7 @@ export interface ToolRuntime {
 export function buildToolRuntime(list: readonly OpexTool[], context: OpexToolContext, confirmationOverrides: Readonly<Record<string, boolean>>, hooks: ToolRuntimeHooks): ToolRuntime {
     const confirmations = new Map<string, OpexConfirmationDto>()
     const durations = new Map<string, number>()
+    const files = new Map<string, AgentFileCardRef[]>()
     const tools: ToolSet = {}
     for (const def of list) {
         tools[def.name] = dynamicTool({
@@ -60,7 +76,9 @@ export function buildToolRuntime(list: readonly OpexTool[], context: OpexToolCon
                         }
                     }
                     const output = await def.execute(def.input.parse(input), { ...context, signal: options.abortSignal ?? context.signal })
-                    return compactToolOutput(output)
+                    const result = chatToolOutput(def, output)
+                    if (result.files.length) files.set(options.toolCallId, result.files)
+                    return result.output
                 } catch (error) {
                     const message = toolErrorMessage(error)
                     log.info({ tool: def.name, sessionId: context.sessionId, err: message }, "[opex] ferramenta falhou")
@@ -71,5 +89,5 @@ export function buildToolRuntime(list: readonly OpexTool[], context: OpexToolCon
             },
         })
     }
-    return { tools, confirmations, durations }
+    return { tools, confirmations, durations, files }
 }
