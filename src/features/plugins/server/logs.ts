@@ -2,6 +2,7 @@ import { hostname } from "os"
 import { chunkForPusher } from "@/lib/integrations/server"
 import { maskSensitive, type IntegrationLogLevel, type IntegrationLogLine } from "@nandobfer/integracoes"
 import { pluginDebugChannel } from "@/lib/pusher/channel-names"
+import { serverChannel } from "@/lib/pusher/server-namespace"
 import { loggerFor } from "@/lib/logger"
 import { PLUGIN_DEBUG_EVENT, type PluginChannel } from "../constants"
 
@@ -35,7 +36,8 @@ async function flush(pluginId: string): Promise<void> {
     try {
         const { getRawPusherServer } = await import("@/lib/pusher/server")
         const client = await getRawPusherServer()
-        for (const chunk of chunkForPusher(lines)) await client.trigger(pluginDebugChannel(pluginId), PLUGIN_DEBUG_EVENT, { entries: chunk })
+        const channel = serverChannel(pluginDebugChannel(pluginId))
+        for (const chunk of chunkForPusher(lines)) await client.trigger(channel, PLUGIN_DEBUG_EVENT, { entries: chunk })
     } catch {
         // Pusher indisponível: o log continua no console e no Mongo.
     }

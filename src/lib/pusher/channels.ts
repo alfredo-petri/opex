@@ -6,6 +6,7 @@
 
 import { logger } from "@/lib/logger"
 import { appChannel, clientChannel } from "./channel-names"
+import { serverChannel } from "./server-namespace"
 
 export { appChannel, integrationChannel, clientChannel } from "./channel-names"
 
@@ -27,9 +28,10 @@ export async function publishToChannels(channels: string[], event: string, paylo
     try {
         const { isPusherServerConfigured, pusher } = await import("./server")
         if (!(await isPusherServerConfigured())) return
-        // O Pusher aceita até 100 canais por trigger.
-        for (let i = 0; i < channels.length; i += 100) {
-            await pusher.trigger(channels.slice(i, i + 100), event, payload)
+        // Nome físico no espaço de nomes da instância (OPE-226). O Pusher aceita até 100 canais por trigger.
+        const physical = channels.map(serverChannel)
+        for (let i = 0; i < physical.length; i += 100) {
+            await pusher.trigger(physical.slice(i, i + 100), event, payload)
         }
     } catch (error) {
         logger.warn({ err: error, event, channels }, "[pusher] Falha ao publicar evento")

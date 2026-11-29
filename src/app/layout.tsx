@@ -10,6 +10,7 @@ import { CtrlEnterSubmit } from "@/components/ctrl-enter-submit"
 import { EditorModeShortcut } from "@/components/editor-mode-shortcut"
 import { PusherConfigBridge } from "@/lib/pusher/PusherConfigBridge"
 import { getPusherPublicConfig } from "@/lib/pusher/public-config"
+import { serverChannelNamespace } from "@/lib/pusher/server-namespace"
 import { ServiceWorkerRegistrar } from "@/features/pwa/components/ServiceWorkerRegistrar"
 import { PWA_BACKGROUND, PWA_NAME } from "@/features/pwa/constants"
 
@@ -43,7 +44,8 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
     // Key e cluster/URL do Pusher vêm da integração (banco → .env), não do build.
-    const pusherConfig = await getPusherPublicConfig()
+    // O espaço de nomes dos canais separa esta instância das outras no mesmo Soketi (OPE-226).
+    const pusherConfig = { ...(await getPusherPublicConfig()), namespace: serverChannelNamespace() }
     return (
         <html lang="pt-BR" className="dark" style={{ colorScheme: "dark" }}>
             <body className={cn("min-h-screen bg-background font-sans antialiased", inter.variable)}>

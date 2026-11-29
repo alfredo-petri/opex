@@ -186,6 +186,11 @@ sem pedido explícito.
   `private-repo-recents-{ator}` (histórico do próprio ator) e `private-opex-{clientId}-{userId}`
   (Agente Opex de um usuário no portal). Canal novo exige regra em
   `src/lib/pusher/channel-auth.ts`.
+- **Espaço de nomes por instância (OPE-226):** as instâncias dividem o mesmo Soketi, então o nome
+  físico de todo canal é `private-<ns>.<resto>` (`ns` do nome do banco). Os nomes acima são os lógicos:
+  publique só por `publishToChannels`/`publishAppEvent`/`publishClientEvent` ou pelo `realtime` da
+  central, e assine só por `acquireChannel`/`releaseChannel`; nunca chame `trigger`/`subscribe` direto
+  (ver `aicontext/modules/integrations.md`, "Pusher").
 - Agente Opex: `opex-session-updated` / `opex-session-deleted` em `private-app` (dono) ou no canal
   `private-opex-{clientId}-{userId}` (payload `{ id }`); a resposta ao vivo do chat vai por NDJSON
   (`GET /api/opex/sessions/[id]/stream`), não pelo Pusher. MCPs do agente: `opex-mcp-updated`

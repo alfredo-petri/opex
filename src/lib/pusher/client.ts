@@ -1,6 +1,7 @@
 import Pusher from "pusher-js"
 import type { Channel, Options } from "pusher-js"
 import { withBasePath } from "@/lib/base-path"
+import { namespacedChannel } from "./namespace"
 import { parsePusherClientUrls, pickPusherClientEndpoint } from "./url"
 
 let _client: Pusher | null = null
@@ -11,6 +12,8 @@ export interface PusherClientConfig {
     mode?: string
     cluster?: string
     url?: string
+    /** Espaço de nomes dos canais desta instância (OPE-226), calculado no servidor; vazio: sem prefixo. */
+    namespace?: string
 }
 
 const AUTH_ENDPOINT = withBasePath("/api/pusher/auth")
@@ -64,6 +67,7 @@ export function configurePusherClient(config: PusherClientConfig): void {
         mode: config.mode?.trim() || _config.mode,
         cluster: config.cluster?.trim() || _config.cluster,
         url: config.url?.trim() || _config.url,
+        namespace: config.namespace !== undefined ? config.namespace.trim() : _config.namespace,
     }
     if (JSON.stringify(next) === JSON.stringify(_config)) return
     _config = next
@@ -102,16 +106,19 @@ export function getPusherClient(): Pusher {
  * um faria o outro parar de receber eventos. O ref-count abaixo garante que o
  * `unsubscribe` só aconteça quando o ÚLTIMO consumidor soltar o canal.
  */
-const _channelRefCounts = new Map<string, number>()
+const _channelRefCounts = new Map<string, { physical: string; count: number }>()
 
 /**
  * Assina o canal (idempotente) e incrementa a contagem de referências.
  * Use no mount; cada `acquireChannel` deve ter exatamente um `releaseChannel` no cleanup.
  * O consumidor continua responsável por `channel.bind`/`channel.unbind` do seu handler.
+ * Recebe o nome lógico (`appChannel()`...) e assina o nome físico no espaço de nomes da instância (OPE-226).
  */
 export function acquireChannel(channelName: string): Channel {
-    const channel = getPusherClient().subscribe(channelName)
-    _channelRefCounts.set(channelName, (_channelRefCounts.get(channelName) ?? 0) + 1)
+    const current = _channelRefCounts.get(channelName)
+    const physical = current?.physical ?? namespacedChannel(channelName, _config.namespace)
+    const channel = getPusherClient().subscribe(physical)
+    _channelRefCounts.set(channelName, { physical, count: (current?.count ?? 0) + 1 })
     return channel
 }
 
@@ -120,11 +127,13 @@ export function acquireChannel(channelName: string): Channel {
  * (último consumidor). Faça `channel.unbind(...)` do seu handler ANTES de chamar.
  */
 export function releaseChannel(channelName: string): void {
-    const next = (_channelRefCounts.get(channelName) ?? 1) - 1
+    const current = _channelRefCounts.get(channelName)
+    const physical = current?.physical ?? namespacedChannel(channelName, _config.namespace)
+    const next = (current?.count ?? 1) - 1
     if (next <= 0) {
         _channelRefCounts.delete(channelName)
-        getPusherClient().unsubscribe(channelName)
+        getPusherClient().unsubscribe(physical)
     } else {
-        _channelRefCounts.set(channelName, next)
+        _channelRefCounts.set(channelName, { physical, count: next })
     }
 }
