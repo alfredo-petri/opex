@@ -28,7 +28,6 @@ vi.mock("@/lib/pusher/client", () => ({
 import { ServerQuotaSidebarItem } from "@/features/host-metrics/components/ServerQuotaSidebarItem"
 import { HostMetricsPanel } from "@/features/host-metrics/components/HostMetricsPanel"
 import { OPENCODE_QUOTA_PANEL_KEY } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/constants"
-import { SIDEBAR_PANEL_MAX_HEIGHT_CLASS } from "@/features/layout/components/sidebar/SidebarHoverPanel"
 
 const ok = (data: unknown) => ({ data: { success: true, data } })
 const usage = (percent: number, total = 32e9) => ({ percent, used: (percent / 100) * total, total })
@@ -185,7 +184,8 @@ describe('Painel "Servidor e quota" com rolagem (OPE-228)', () => {
       renderWith(<ServerQuotaSidebarItem collapsed variant={variant} />)
       fireEvent.click(screen.getByRole('button', { name: 'Servidor e quota' }))
       const panel = await screen.findByTestId(`${variant}-server-quota-panel`)
-      expect(panel.classList.contains(SIDEBAR_PANEL_MAX_HEIGHT_CLASS)).toBe(true)
+      // Valor literal: o limite tem de ser a altura visível que o Radix calcula, não qualquer classe exportada.
+      expect(panel.classList.contains('max-h-[var(--radix-popover-content-available-height)]')).toBe(true)
       expect(panel.classList.contains('flex-col')).toBe(true)
       const scroll = screen.getByTestId(`${variant}-server-quota-panel-scroll`)
       expect(scroll.classList.contains('overflow-y-auto')).toBe(true)

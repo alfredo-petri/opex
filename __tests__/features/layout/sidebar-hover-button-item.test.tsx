@@ -11,7 +11,6 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/tarefas" }))
 
 import { SidebarHoverButtonItem } from "@/features/layout/components/sidebar/SidebarHoverButtonItem"
 import { HOVER_POPOVER_CLOSE_DELAY } from "@/hooks/useHoverPopover"
-import { SIDEBAR_PANEL_MAX_HEIGHT_CLASS, SIDEBAR_PANEL_SCROLL_CLASS } from "@/features/layout/components/sidebar/SidebarHoverPanel"
 
 const mouse = { pointerType: "mouse" }
 
@@ -77,9 +76,9 @@ describe("SidebarHoverButtonItem (OPE-145)", () => {
         renderItem()
         fireEvent.pointerEnter(trigger(), mouse)
         const root = panel()!
-        for (const name of [SIDEBAR_PANEL_MAX_HEIGHT_CLASS, "flex", "flex-col"]) expect(root.classList.contains(name)).toBe(true)
+        for (const name of ["max-h-[var(--radix-popover-content-available-height)]", "flex", "flex-col"]) expect(root.classList.contains(name)).toBe(true)
         const scroll = screen.getByTestId("item-panel-scroll")
-        for (const name of SIDEBAR_PANEL_SCROLL_CLASS.split(" ")) expect(scroll.classList.contains(name)).toBe(true)
+        for (const name of ["min-h-0", "flex-1", "overflow-y-auto", "overscroll-contain"]) expect(scroll.classList.contains(name)).toBe(true)
         expect(scroll.getAttribute("tabindex")).toBe("0")
         expect(scroll.contains(screen.getByText("Primeiro"))).toBe(true)
         expect(scroll.contains(screen.getByText("Servidor e quota"))).toBe(false)
