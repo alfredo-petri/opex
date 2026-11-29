@@ -683,7 +683,10 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     (`ActiveItemRow as="div"`). Ao soltar, a nova ordem vale **na hora** (estado local até o otimista chegar ao
     cache) e vai para `PUT /api/ai/providers/opencode/accounts/[integrationId]/order { order }` → `setOrder`;
     otimista (`withAccountOrder`), reversão com toast. O clique de soltar não põe nem tira a conta de uso; um clique
-    curto continua alternando. Esc ou soltar fora da lista cancela sem gravar. Leitor de tela com anúncios em
+    curto continua alternando. Esc ou soltar com o **ponteiro** fora da lista (abaixo, acima ou ao lado das contas;
+    `rotationCollisionDetection`, mesmo com a cópia presa aos limites) cancela sem gravar. Reordenações seguidas
+    gravam **em fila** (escopo `opencode-accounts-order` da mutação): a segunda só sai depois da primeira, e a
+    última vence; a ordem local de cada soltura só é limpa pela gravação que a criou. Leitor de tela com anúncios em
     pt-BR (posição na lista). Cliques no diálogo de remover (portal) não iniciam arraste. Ordem com conta de outro
     provider → 404;
   - **posição na rotação**: ao lado do puxador, "1º", "2º"… contando só as contas em uso, na ordem da lista;

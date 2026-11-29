@@ -1,4 +1,4 @@
-import type { Announcements, Modifier } from "@dnd-kit/core"
+import { closestCenter, type Announcements, type ClientRect, type CollisionDetection, type Modifier } from "@dnd-kit/core"
 import { arrayMove } from "@dnd-kit/sortable"
 import type { OpencodeAccountDto } from "./types"
 
@@ -35,6 +35,32 @@ export function clampOffsetY(y: number, rect: Rect | null, bounds: Rect | null):
     if (rect.top + y < bounds.top) return bounds.top - rect.top
     if (rect.bottom + y > bounds.bottom) return bounds.bottom - rect.bottom
     return y
+}
+
+/** O ponteiro está fora da área das contas (a união dos retângulos dos itens, que é a lista)? */
+export function pointerOutsideList(pointer: { x: number; y: number }, rects: Iterable<ClientRect>): boolean {
+    let top = Infinity
+    let bottom = -Infinity
+    let left = Infinity
+    let right = -Infinity
+    for (const rect of rects) {
+        top = Math.min(top, rect.top)
+        bottom = Math.max(bottom, rect.bottom)
+        left = Math.min(left, rect.left)
+        right = Math.max(right, rect.right)
+    }
+    if (top === Infinity) return true
+    return pointer.y < top || pointer.y > bottom || pointer.x < left || pointer.x > right
+}
+
+/**
+ * Colisão da lista: com mouse ou toque, soltar com o ponteiro fora da lista não cai sobre conta nenhuma (o
+ * arraste é cancelado), mesmo com a cópia presa aos limites; dentro dela (e no teclado, sem ponteiro), a conta
+ * de centro mais próximo.
+ */
+export const rotationCollisionDetection: CollisionDetection = (args) => {
+    if (args.pointerCoordinates && pointerOutsideList(args.pointerCoordinates, args.droppableRects.values())) return []
+    return closestCenter(args)
 }
 
 /** Arraste só no eixo vertical. */

@@ -2,11 +2,11 @@
 
 import { useState, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from "react"
 import { createPortal } from "react-dom"
-import { DndContext, DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core"
+import { DndContext, DragOverlay, KeyboardSensor, MouseSensor, TouchSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core"
 import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { AnimatePresence, useReducedMotion } from "framer-motion"
 import { useReorderOpencodeAccounts } from "../hooks/useOpencodeAccounts"
-import { ROTATION_DRAG_INSTRUCTIONS, createClickGuard, orderAccounts, reorderedIds, restrictToList, restrictToVerticalAxis, rotationAnnouncements, rotationPositions, shouldStartCardDrag } from "../rotation-drag"
+import { ROTATION_DRAG_INSTRUCTIONS, createClickGuard, orderAccounts, reorderedIds, restrictToList, restrictToVerticalAxis, rotationAnnouncements, rotationCollisionDetection, rotationPositions, shouldStartCardDrag } from "../rotation-drag"
 import type { OpencodeAuthProviderDto } from "../types"
 import { AccountDragPreview } from "./AccountDragPreview"
 import { AccountItem } from "./AccountItem"
@@ -42,7 +42,12 @@ export function AccountRotationList({ row, now }: { row: OpencodeAuthProviderDto
     const [guard] = useState(() => createClickGuard())
     const [activeId, setActiveId] = useState<string | null>(null)
     // Ordem de quem acabou de soltar, válida enquanto o cache ainda é o de antes (o otimista é assíncrono).
-    const [dropped, setDropped] = useState<{ order: string[]; base: string } | null>(null)
+    // `token` liga a limpeza à gravação que criou o estado (outra reordenação terminando não o apaga).
+    const [dropped, setDropped] = useState<{ order: string[]; base: string; token: number } | null>(null)
+    const [nextToken] = useState(() => {
+        let token = 0
+        return () => ++token
+    })
     const baseKey = row.accounts.map((account) => account.id).join("\n")
     const accounts = dropped && dropped.base === baseKey ? orderAccounts(row.accounts, dropped.order) : row.accounts
     const ids = accounts.map((account) => account.id)
@@ -65,8 +70,9 @@ export function AccountRotationList({ row, now }: { row: OpencodeAuthProviderDto
         finish()
         const order = reorderedIds(ids, String(active.id), over ? String(over.id) : null)
         if (!order) return
-        setDropped({ order, base: baseKey })
-        reorder.mutate({ integrationId: row.id, order }, { onSettled: () => setDropped(null) })
+        const token = nextToken()
+        setDropped({ order, base: baseKey, token })
+        reorder.mutate({ integrationId: row.id, order }, { onSettled: () => setDropped((current) => (current?.token === token ? null : current)) })
     }
 
     const overlay = (
@@ -78,7 +84,7 @@ export function AccountRotationList({ row, now }: { row: OpencodeAuthProviderDto
     return (
         <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={rotationCollisionDetection}
             modifiers={MODIFIERS}
             accessibility={{ announcements, screenReaderInstructions: { draggable: ROTATION_DRAG_INSTRUCTIONS } }}
             onDragStart={onDragStart}

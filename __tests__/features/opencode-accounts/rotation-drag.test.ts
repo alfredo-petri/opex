@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import { describe, expect, it } from "vitest"
-import { clampOffsetY, createClickGuard, orderAccounts, reorderedIds, restrictToVerticalAxis, rotationAnnouncements, rotationPositions, shouldStartCardDrag } from "@/features/opencode-accounts/rotation-drag"
+import { clampOffsetY, createClickGuard, pointerOutsideList, rotationCollisionDetection, orderAccounts, reorderedIds, restrictToVerticalAxis, rotationAnnouncements, rotationPositions, shouldStartCardDrag } from "@/features/opencode-accounts/rotation-drag"
 import type { OpencodeAccountDto } from "@/features/opencode-accounts/types"
 
 const account = (id: string, inRotation = true): OpencodeAccountDto => ({ id, label: id.toUpperCase(), method: "oauth", active: false, needsAuth: null, inRotation, cooldown: null })
@@ -36,6 +36,23 @@ describe("arrastar as contas da rotação (OPE-224)", () => {
         expect(clampOffsetY(-200, rect, list)).toBe(-50)
         expect(clampOffsetY(500, rect, list)).toBe(140)
         expect(clampOffsetY(500, null, list)).toBe(500)
+    })
+
+    it("com o ponteiro fora da lista não há colisão; dentro dela e no teclado, a conta mais próxima", () => {
+        const box = (top: number) => ({ top, bottom: top + 60, left: 0, right: 400, width: 400, height: 60 })
+        const rects = new Map([
+            ["a", box(0)],
+            ["b", box(70)],
+        ])
+        expect(pointerOutsideList({ x: 100, y: 100 }, rects.values())).toBe(false)
+        expect(pointerOutsideList({ x: 100, y: 200 }, rects.values())).toBe(true)
+        expect(pointerOutsideList({ x: 500, y: 10 }, rects.values())).toBe(true)
+        expect(pointerOutsideList({ x: 0, y: 0 }, [])).toBe(true)
+        const containers = ["a", "b"].map((id) => ({ id, key: id, data: { current: undefined }, disabled: false, node: { current: null }, rect: { current: rects.get(id)! } }))
+        const args = { active: { id: "a" }, collisionRect: box(130), droppableRects: rects, droppableContainers: containers } as unknown as Parameters<typeof rotationCollisionDetection>[0]
+        expect(rotationCollisionDetection({ ...args, pointerCoordinates: { x: 100, y: 300 } })).toEqual([])
+        expect(rotationCollisionDetection({ ...args, pointerCoordinates: { x: 100, y: 100 } })[0]?.id).toBe("b")
+        expect(rotationCollisionDetection({ ...args, pointerCoordinates: null })[0]?.id).toBe("b")
     })
 
     it("só arrasta por eventos do próprio card, fora de campos de texto", () => {

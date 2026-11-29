@@ -146,4 +146,96 @@ describe("arrastar o card das contas (OPE-224)", () => {
         act(() => dragCard("cred_b", 0))
         expect(document.body.querySelector("[data-slot='account-drag-preview']")).toBeNull()
     })
+
+    it("soltar com o ponteiro fora da lista cancela sem gravar", () => {
+        render(<AccountRotationList row={row} now={NOW} />)
+        // Regressão: com a cópia presa na lista, o `closestCenter` puro caía sobre a última conta e gravava.
+        act(() => dragCard("cred_a", 2))
+        act(() => {
+            // Abaixo da última conta (a lista vai até ~202 px).
+            fireEvent.mouseMove(document, { clientX: 100, clientY: 400 })
+        })
+        act(() => {
+            fireEvent.mouseUp(document, { clientX: 100, clientY: 400 })
+        })
+        expect(mocks.reorder).not.toHaveBeenCalled()
+        expect(order()).toEqual(["cred_a", "cred_c", "cred_b"])
+        // Ao lado da lista também é fora.
+        act(() => dragCard("cred_b", 0))
+        act(() => {
+            fireEvent.mouseMove(document, { clientX: 900, clientY: 20 })
+        })
+        act(() => {
+            fireEvent.mouseUp(document, { clientX: 900, clientY: 20 })
+        })
+        expect(mocks.reorder).not.toHaveBeenCalled()
+        expect(order()).toEqual(["cred_a", "cred_c", "cred_b"])
+    })
+
+    it("duas reordenações seguidas: o fim da primeira gravação não desfaz a ordem local da segunda", () => {
+        render(<AccountRotationList row={row} now={NOW} />)
+        act(() => dragCard("cred_b", 0))
+        act(() => {
+            fireEvent.mouseUp(document, { clientX: 100, clientY: 20 })
+        })
+        expect(order()).toEqual(["cred_b", "cred_a", "cred_c"])
+        act(() => dragCard("cred_c", 0))
+        act(() => {
+            fireEvent.mouseUp(document, { clientX: 100, clientY: 20 })
+        })
+        expect(mocks.reorder).toHaveBeenLastCalledWith({ integrationId: "anthropic", order: ["cred_c", "cred_b", "cred_a"] }, expect.anything())
+        expect(order()).toEqual(["cred_c", "cred_b", "cred_a"])
+        const settle = (call: number) => (mocks.reorder.mock.calls[call] as [unknown, { onSettled: () => void }])[1].onSettled()
+        act(() => settle(0))
+        expect(order()).toEqual(["cred_c", "cred_b", "cred_a"])
+        act(() => settle(1))
+        expect(order()).toEqual(["cred_a", "cred_c", "cred_b"])
+    })
+
+    it("reordena pelo toque: segurar o card levanta e soltar grava a ordem", async () => {
+        vi.useFakeTimers()
+        render(<AccountRotationList row={row} now={NOW} />)
+        const target = item("cred_b").querySelector("[data-slot='account-card'] span")!
+        const start = 2 * ROW_HEIGHT + 20
+        fireEvent.touchStart(target, { touches: [{ clientX: 100, clientY: start }] })
+        // Antes do atraso de 180 ms, nada levanta (a página pode rolar).
+        await act(async () => {
+            vi.advanceTimersByTime(100)
+        })
+        expect(item("cred_b").dataset.dragging).toBeUndefined()
+        await act(async () => {
+            vi.advanceTimersByTime(100)
+        })
+        expect(item("cred_b").dataset.dragging).toBe("true")
+        act(() => {
+            fireEvent.touchMove(document, { touches: [{ clientX: 100, clientY: 20 }] })
+            fireEvent.touchEnd(document, { touches: [], changedTouches: [{ clientX: 100, clientY: 20 }] })
+        })
+        expect(mocks.reorder).toHaveBeenCalledWith({ integrationId: "anthropic", order: ["cred_b", "cred_a", "cred_c"] }, expect.anything())
+        expect(order()).toEqual(["cred_b", "cred_a", "cred_c"])
+    })
+
+    it("reordena pelo teclado no puxador: Espaço levanta, seta move e Espaço solta", async () => {
+        vi.useFakeTimers()
+        render(<AccountRotationList row={row} now={NOW} />)
+        const handle = screen.getByRole("button", { name: "Arrastar a conta Trabalho" })
+        handle.focus()
+        fireEvent.keyDown(handle, { key: " ", code: "Space" })
+        // O sensor de teclado passa a ouvir as teclas no tick seguinte.
+        await act(async () => {
+            vi.advanceTimersByTime(0)
+        })
+        expect(item("cred_b").dataset.dragging).toBe("true")
+        act(() => {
+            fireEvent.keyDown(document, { key: "ArrowUp", code: "ArrowUp" })
+        })
+        act(() => {
+            fireEvent.keyDown(document, { key: "ArrowUp", code: "ArrowUp" })
+        })
+        act(() => {
+            fireEvent.keyDown(document, { key: " ", code: "Space" })
+        })
+        expect(mocks.reorder).toHaveBeenCalledWith({ integrationId: "anthropic", order: ["cred_b", "cred_a", "cred_c"] }, expect.anything())
+        expect(order()).toEqual(["cred_b", "cred_a", "cred_c"])
+    })
 })

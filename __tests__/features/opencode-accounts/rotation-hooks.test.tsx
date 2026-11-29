@@ -67,6 +67,26 @@ describe("useReorderOpencodeAccounts", () => {
         expect(cached().map((item) => item.id)).toEqual(["a", "b", "c"])
         expect(mocks.toastError).toHaveBeenCalledTimes(1)
     })
+
+    it("duas reordenações seguidas rodam em fila: a segunda só sai depois da primeira e é a que fica", async () => {
+        const { wrapper, cached } = setup()
+        const first = deferred()
+        const second = deferred()
+        mocks.put.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+        const { result } = renderHook(() => useReorderOpencodeAccounts(), { wrapper })
+        act(() => result.current.mutate({ integrationId: "anthropic", order: ["b", "a", "c"] }))
+        act(() => result.current.mutate({ integrationId: "anthropic", order: ["c", "b", "a"] }))
+        await waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(1))
+        // A segunda espera a primeira terminar: nunca correm em paralelo (a mais lenta não sobrescreve a mais nova).
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(mocks.put).toHaveBeenCalledTimes(1)
+        await act(async () => first.resolve({ data: { success: true, data: {} } }))
+        await waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(2))
+        expect(mocks.put).toHaveBeenLastCalledWith("/ai/providers/opencode/accounts/anthropic/order", { order: ["c", "b", "a"] })
+        await act(async () => second.resolve({ data: { success: true, data: {} } }))
+        await waitFor(() => expect(result.current.isSuccess).toBe(true))
+        expect(cached().map((item) => item.id)).toEqual(["c", "b", "a"])
+    })
 })
 
 describe("useToggleOpencodeAccount", () => {
