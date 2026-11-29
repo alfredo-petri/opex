@@ -14,7 +14,6 @@ import { ErrorState } from "@/components/feedback/ErrorState"
 import { usePersistentState } from "@/hooks/usePersistentState"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { OpencodeQuotaPanel } from "@/features/opencode-quota/components/OpencodeQuotaPanel"
 import { useTaskBoard } from "@/features/tasks/hooks/useTaskBoard"
 import { useTaskList } from "@/features/tasks/hooks/useTasks"
 import { useRepoIndex } from "@/features/github/components/RepoIndexProvider"
@@ -71,8 +70,9 @@ interface TasksPaneProps {
  * Tarefas do projeto da central: o título e, abaixo dele, a área de filtros recolhível (começa
  * recolhida: resumo em chips; expandida: "Só mesas ativas", o seletor da central, os filtros de
  * colunas e de estado da mesa e a busca por nome, todos ocupando a linha inteira); por fim a lista
- * com a etapa da mesa, abaixo da quota do OpenCode (`OpencodeQuotaPanel`). Coluna sempre expandida (largura fixa a partir de `lg`).
- * Abaixo de `lg` (OPE-166) o topo vira o `TasksMobileHeader` (busca à vista, filtros e quota em folhas), a
+ * com a etapa da mesa. Coluna sempre expandida (largura fixa a partir de `lg`). A quota do OpenCode fica só no
+ * item "Servidor e quota" da barra lateral (OPE-228).
+ * Abaixo de `lg` (OPE-166) o topo vira o `TasksMobileHeader` (busca à vista, filtros em folha), a
  * coluna ocupa a largura toda e, ao voltar da mesa, a lista rola até a tarefa que estava aberta.
  */
 export function TasksPane({ central, centrals, activeTaskId, onSelectCentral, className }: TasksPaneProps) {
@@ -149,7 +149,6 @@ export function TasksPane({ central, centrals, activeTaskId, onSelectCentral, cl
                             <Input value={filters.search} onChange={(event) => search(event.target.value)} placeholder="Buscar por código ou título" className="pl-8" aria-label="Buscar tarefas" />
                         </div>
                     </CollapsibleTaskFilters>
-                    <OpencodeQuotaPanel />
                 </div>
             )}
             {/* Trocar de central anima só a lista; trocar de tarefa não (a lista e a rolagem ficam). */}

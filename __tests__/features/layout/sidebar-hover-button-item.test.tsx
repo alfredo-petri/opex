@@ -11,6 +11,7 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/tarefas" }))
 
 import { SidebarHoverButtonItem } from "@/features/layout/components/sidebar/SidebarHoverButtonItem"
 import { HOVER_POPOVER_CLOSE_DELAY } from "@/hooks/useHoverPopover"
+import { SIDEBAR_PANEL_MAX_HEIGHT_CLASS, SIDEBAR_PANEL_SCROLL_CLASS } from "@/features/layout/components/sidebar/SidebarHoverPanel"
 
 const mouse = { pointerType: "mouse" }
 
@@ -70,6 +71,26 @@ describe("SidebarHoverButtonItem (OPE-145)", () => {
         expect(panel()).toBeTruthy()
         advance(20)
         expect(panel()).toBeNull()
+    })
+
+    it("OPE-228: painel com altura limitada à janela e uma área rolável focável abaixo do título; rolar dentro dele (aberto por hover) não fecha", () => {
+        renderItem()
+        fireEvent.pointerEnter(trigger(), mouse)
+        const root = panel()!
+        for (const name of [SIDEBAR_PANEL_MAX_HEIGHT_CLASS, "flex", "flex-col"]) expect(root.classList.contains(name)).toBe(true)
+        const scroll = screen.getByTestId("item-panel-scroll")
+        for (const name of SIDEBAR_PANEL_SCROLL_CLASS.split(" ")) expect(scroll.classList.contains(name)).toBe(true)
+        expect(scroll.getAttribute("tabindex")).toBe("0")
+        expect(scroll.contains(screen.getByText("Primeiro"))).toBe(true)
+        expect(scroll.contains(screen.getByText("Servidor e quota"))).toBe(false)
+
+        fireEvent.pointerLeave(trigger(), mouse)
+        fireEvent.pointerEnter(root, mouse)
+        fireEvent.wheel(scroll, { deltaY: 400 })
+        scroll.scrollTop = 200
+        fireEvent.scroll(scroll)
+        advance(HOVER_POPOVER_CLOSE_DELAY * 3)
+        expect(panel()).toBeTruthy()
     })
 
     it("clique com o cursor em cima mantém aberto (sem o toggle duplo do Radix)", () => {

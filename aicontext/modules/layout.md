@@ -142,7 +142,9 @@ senha única (ver `modules/auth.md`): a tela `/login` fica **fora do shell**.
   porque à direita da gaveta não caberia em telas de 360–430px; a largura fica limitada ao espaço
   disponível (`--radix-popover-content-available-width`).
 - `sidebar/SidebarHoverPanel`: moldura comum dos painéis (grupos e itens com painel): portal do Radix
-  Popover, posição/limites, animação, título e setas entre os links.
+  Popover, posição/limites, animação, título e setas entre os links. Altura limitada à janela
+  (`SIDEBAR_PANEL_MAX_HEIGHT_CLASS`, pela `--radix-popover-content-available-height`, OPE-228): o título
+  fica fixo e o conteúdo rola numa única área focável (`SIDEBAR_PANEL_SCROLL_CLASS`, `overscroll-contain`).
 - **Item com painel de hover** (`NavItemDef.panel`, `sidebar/SidebarHoverNavItem`): um link que
   **navega no clique** e, com a barra recolhida, abre um painel à direita ao passar o mouse (mesmo
   `useHoverPopover` dos grupos — `src/hooks/useHoverPopover.ts`, compartilhado; a opção `pinOnClick`, usada

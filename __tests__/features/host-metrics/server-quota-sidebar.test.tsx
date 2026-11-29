@@ -28,6 +28,7 @@ vi.mock("@/lib/pusher/client", () => ({
 import { ServerQuotaSidebarItem } from "@/features/host-metrics/components/ServerQuotaSidebarItem"
 import { HostMetricsPanel } from "@/features/host-metrics/components/HostMetricsPanel"
 import { OPENCODE_QUOTA_PANEL_KEY } from "@nandobfer/integracoes/modules/integrations/ia/features/opencode-quota/constants"
+import { SIDEBAR_PANEL_MAX_HEIGHT_CLASS } from "@/features/layout/components/sidebar/SidebarHoverPanel"
 
 const ok = (data: unknown) => ({ data: { success: true, data } })
 const usage = (percent: number, total = 32e9) => ({ percent, used: (percent / 100) * total, total })
@@ -170,6 +171,31 @@ describe('ServerQuotaSidebarItem (OPE-145)', () => {
     await waitFor(() => expect(panel.querySelector('[data-testid="host-metrics-panel"]')).toBeTruthy())
     await waitFor(() => expect(panel.querySelector('section[aria-label="Quota do OpenCode"]')).toBeTruthy())
   })
+})
+
+describe('Painel "Servidor e quota" com rolagem (OPE-228)', () => {
+  const manyProviders = (): OpencodeQuotaDto => ({
+    ...quota([]),
+    providers: Array.from({ length: 8 }, (_, index) => ({ id: `p${index}`, name: `Provedor ${index}`, status: 'ok' as const, errors: [], windows: [10, 40, 70].map((percent, w) => ({ id: `w${w}`, label: `J${w}`, account: null, usedPercent: percent, value: null, resetAt: null })) })),
+  })
+
+  for (const variant of ['sidebar', 'header'] as const) {
+    it(`${variant}: altura limitada à janela e uma só rolagem com os blocos Servidor e Quota`, async () => {
+      serve(host(), manyProviders())
+      renderWith(<ServerQuotaSidebarItem collapsed variant={variant} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Servidor e quota' }))
+      const panel = await screen.findByTestId(`${variant}-server-quota-panel`)
+      expect(panel.classList.contains(SIDEBAR_PANEL_MAX_HEIGHT_CLASS)).toBe(true)
+      expect(panel.classList.contains('flex-col')).toBe(true)
+      const scroll = screen.getByTestId(`${variant}-server-quota-panel-scroll`)
+      expect(scroll.classList.contains('overflow-y-auto')).toBe(true)
+      expect(scroll.classList.contains('overscroll-contain')).toBe(true)
+      await waitFor(() => expect(scroll.querySelector('section[aria-label="Quota do OpenCode"]')).toBeTruthy())
+      expect(scroll.querySelector('[data-testid="host-metrics-panel"]')).toBeTruthy()
+      expect(scroll.querySelector('[data-testid="opencode-quota-config"]')).toBeTruthy()
+      expect(scroll.querySelector('.overflow-y-auto, .overflow-auto, [class*="max-h-"]')).toBeNull()
+    })
+  }
 })
 
 describe('HostMetricsPanel (OPE-145)', () => {
