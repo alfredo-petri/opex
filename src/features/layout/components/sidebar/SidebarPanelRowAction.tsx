@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation"
 import type { LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { navigateToIntegrationTab } from "@/features/integrations/tab-navigation"
 import { SIDEBAR_FOCUS_RING, SIDEBAR_PANEL_ROW_ACTION } from "./sidebar-styles"
 
 interface SidebarPanelRowActionProps {
@@ -40,7 +41,10 @@ interface SidebarPanelRowNavActionProps extends Omit<SidebarPanelRowActionProps,
     onNavigate: () => void
 }
 
-/** Botão de ícone da linha que navega para `href` (botão, não link: ativa também por Espaço). */
+/**
+ * Botão de ícone da linha que navega para `href` (botão, não link: ativa também por Espaço). Destino
+ * numa aba da central já aberta passa pela troca de aba protegida da lib (`navigateToIntegrationTab`).
+ */
 export function SidebarPanelRowNavAction({ href, onNavigate, ...props }: SidebarPanelRowNavActionProps) {
     const router = useRouter()
     return (
@@ -48,7 +52,7 @@ export function SidebarPanelRowNavAction({ href, onNavigate, ...props }: Sidebar
             {...props}
             onClick={() => {
                 onNavigate()
-                router.push(href)
+                navigateToIntegrationTab(href, (next) => router.push(next))
             }}
         />
     )
