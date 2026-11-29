@@ -674,9 +674,23 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
   - **leitura**: `state` junto da lista (`mergeAuthProviders` + `applyRotation`): contas na ordem do plugin
     (as que ele não conhece, ex. criadas no TUI, vão no fim **em uso**), `inRotation` (fora das excluídas) e
     `cooldown` vigente `{ until, source }`. A lista **nunca falha** por causa do RPC;
-  - **arrastar** (handle `GripVertical`, dnd-kit com mouse, toque e teclado): `PUT
-    /api/ai/providers/opencode/accounts/[integrationId]/order { order }` → `setOrder`; otimista (`withAccountOrder`),
-    reversão com toast. Ordem com conta de outro provider → 404;
+  - **arrastar** (`AccountRotationList`, lógica pura em `rotation-drag.ts`): o **card inteiro** arrasta — mouse
+    depois de 6 px, toque segurando 180 ms (a rolagem da página continua livre) — e o puxador `GripVertical`
+    reordena pelo teclado (Espaço/Enter, setas, Esc). Durante o arraste a cópia levantada do card (sombra, leve
+    giro e escala) acompanha o ponteiro num `DragOverlay` em portal no `body` (não é cortada pelo painel nem pelo
+    virtualizador), os vizinhos abrem espaço e o lugar de origem vira um tracejado; o arraste fica no eixo vertical e
+    dentro da lista. O dnd-kit move o `<li>` invólucro e o Framer Motion anima só o card dentro dele
+    (`ActiveItemRow as="div"`). Ao soltar, a nova ordem vale **na hora** (estado local até o otimista chegar ao
+    cache) e vai para `PUT /api/ai/providers/opencode/accounts/[integrationId]/order { order }` → `setOrder`;
+    otimista (`withAccountOrder`), reversão com toast. O clique de soltar não põe nem tira a conta de uso; um clique
+    curto continua alternando. Esc ou soltar com o **ponteiro** fora da lista (abaixo, acima ou ao lado das contas;
+    `rotationCollisionDetection`, mesmo com a cópia presa aos limites) cancela sem gravar. Reordenações seguidas
+    gravam **em fila** (escopo `opencode-accounts-order` da mutação): a segunda só sai depois da primeira, e a
+    última vence; a ordem local de cada soltura só é limpa pela gravação que a criou. Leitor de tela com anúncios em
+    pt-BR (posição na lista). Cliques no diálogo de remover (portal) não iniciam arraste. Ordem com conta de outro
+    provider → 404;
+  - **posição na rotação**: ao lado do puxador, "1º", "2º"… contando só as contas em uso, na ordem da lista;
+    a conta fora de uso fica esmaecida (volta ao normal no hover/foco), com "–" e o selo **Fora da rotação**;
   - **em uso**: o clique no card põe/tira a conta da rotação (`PATCH .../credentials/[credentialId]/selection
     { selected }` → `setSelected`; otimista com reversão). A **ativa** e a **última em uso** não saem pelo card,
     e o servidor recusa com 409 (`OPENCODE_ROTATION_ACTIVE` "Esta é a conta ativa: use outra conta antes de
@@ -696,7 +710,8 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     troca de conta feitos pelo plugin ou no TUI;
   - **auditoria** `ContaOpenCode` ATUALIZAR com `ordem` (nomes das contas) ou `conta` + `emUso` (antes e depois
     lidos do plugin; um pedido repetido que não muda nada não gera auditoria nem evento);
-  - **movimento reduzido**: os selos entram e saem sem escala e o arraste não anima o deslize dos vizinhos;
+  - **movimento reduzido**: os selos entram e saem sem escala, o arraste não anima o deslize dos vizinhos e a
+    cópia levantada não gira, não cresce nem anima ao soltar;
   - **sem o plugin** (ausente, inativo ou versão sem o RPC): `rotation.available = false` e a aba volta ao
     comportamento de antes (uma conta ativa, sem handle), com o aviso "A rotação de contas precisa do plugin
     opencode-multiaccount ativo no OpenCode (versão 0.3.0 ou mais nova). Sem ele, vale só a conta ativa."; as

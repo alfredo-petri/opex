@@ -78,11 +78,19 @@ export function withAccountSelection(rows: readonly OpencodeAuthProviderDto[], i
 }
 
 /** Mesma estrutura das outras mutações otimistas: aplica no cache, reverte com toast na falha. */
-function useOptimisticAccounts<Input>(options: { request: (input: Input) => Promise<unknown>; apply: (rows: readonly OpencodeAuthProviderDto[], input: Input) => OpencodeAuthProviderDto[]; errorMessage: string; success?: (input: Input) => string }) {
+function useOptimisticAccounts<Input>(options: {
+    request: (input: Input) => Promise<unknown>
+    apply: (rows: readonly OpencodeAuthProviderDto[], input: Input) => OpencodeAuthProviderDto[]
+    errorMessage: string
+    success?: (input: Input) => string
+    /** Mutações com o mesmo escopo rodam em fila, na ordem em que foram pedidas (a última gravação vence). */
+    scope?: string
+}) {
     const queryClient = useQueryClient()
     const invalidate = useInvalidate()
     return useMutation({
         mutationFn: options.request,
+        scope: options.scope ? { id: options.scope } : undefined,
         onMutate: async (input: Input) => {
             await queryClient.cancelQueries({ queryKey: OPENCODE_ACCOUNTS_QUERY_KEY })
             const previous = queryClient.getQueryData<OpencodeAuthProviderDto[]>(OPENCODE_ACCOUNTS_QUERY_KEY)
@@ -105,6 +113,8 @@ export const useReorderOpencodeAccounts = () =>
         request: async ({ integrationId, order }) => unwrapApi((await api.put<ApiResponse<unknown>>(`${BASE}/${seg(integrationId)}/order`, { order })).data),
         apply: (rows, { integrationId, order }) => withAccountOrder(rows, integrationId, order),
         errorMessage: "Não foi possível salvar a ordem das contas",
+        // Duas reordenações seguidas não correm em paralelo: a segunda só sai depois da primeira terminar.
+        scope: "opencode-accounts-order",
     })
 
 export const useToggleOpencodeAccount = () =>
