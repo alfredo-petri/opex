@@ -3,5 +3,13 @@
  * servidor quando os campos "do cliente" estão vazios. Nunca lança.
  */
 import "@/lib/integrations/runtime"
+import { getPusherPublicConfig } from "@nandobfer/integracoes/pusher/server"
+import type { PusherClientConfig } from "./client"
+import { serverChannelNamespace } from "./server-namespace"
 
-export { getPusherPublicConfig } from "@nandobfer/integracoes/pusher/server"
+export { getPusherPublicConfig }
+
+/** O que o layout raiz entrega ao navegador: a config pública e o espaço de nomes dos canais desta instância (OPE-226). */
+export async function getPusherClientConfig(): Promise<PusherClientConfig> {
+    return { ...(await getPusherPublicConfig()), namespace: serverChannelNamespace() }
+}
