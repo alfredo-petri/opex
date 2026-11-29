@@ -172,6 +172,32 @@ describe('ServerQuotaSidebarItem (OPE-145)', () => {
   })
 })
 
+describe('Painel "Servidor e quota" com rolagem (OPE-228)', () => {
+  const manyProviders = (): OpencodeQuotaDto => ({
+    ...quota([]),
+    providers: Array.from({ length: 8 }, (_, index) => ({ id: `p${index}`, name: `Provedor ${index}`, status: 'ok' as const, errors: [], windows: [10, 40, 70].map((percent, w) => ({ id: `w${w}`, label: `J${w}`, account: null, usedPercent: percent, value: null, resetAt: null })) })),
+  })
+
+  for (const variant of ['sidebar', 'header'] as const) {
+    it(`${variant}: altura limitada à janela e uma só rolagem com os blocos Servidor e Quota`, async () => {
+      serve(host(), manyProviders())
+      renderWith(<ServerQuotaSidebarItem collapsed variant={variant} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Servidor e quota' }))
+      const panel = await screen.findByTestId(`${variant}-server-quota-panel`)
+      // Valor literal: o limite tem de ser a altura visível que o Radix calcula, não qualquer classe exportada.
+      expect(panel.classList.contains('max-h-[var(--radix-popover-content-available-height)]')).toBe(true)
+      expect(panel.classList.contains('flex-col')).toBe(true)
+      const scroll = screen.getByTestId(`${variant}-server-quota-panel-scroll`)
+      expect(scroll.classList.contains('overflow-y-auto')).toBe(true)
+      expect(scroll.classList.contains('overscroll-contain')).toBe(true)
+      await waitFor(() => expect(scroll.querySelector('section[aria-label="Quota do OpenCode"]')).toBeTruthy())
+      expect(scroll.querySelector('[data-testid="host-metrics-panel"]')).toBeTruthy()
+      expect(scroll.querySelector('[data-testid="opencode-quota-config"]')).toBeTruthy()
+      expect(scroll.querySelector('.overflow-y-auto, .overflow-auto, [class*="max-h-"]')).toBeNull()
+    })
+  }
+})
+
 describe('HostMetricsPanel (OPE-145)', () => {
   it('skeleton no carregamento com cabeçalho e quatro linhas', () => {
     serve('pending', quota([]))

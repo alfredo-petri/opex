@@ -15,8 +15,8 @@ import { QuotaCompactList } from "./QuotaCompactList"
 import { QuotaPanelBody } from "./QuotaPanelBody"
 
 /**
- * Quota do OpenCode (plugin opencode-quota) na coluna Tarefas de /desenvolvimento e no painel
- * "Servidor e quota" da barra lateral (mesma query, preferência e evento). Expandido, todos
+ * Quota do OpenCode (plugin opencode-quota), mostrada só no painel "Servidor e quota" da barra lateral e
+ * do cabeçalho do celular (OPE-228; mesma query, preferência e evento das bolinhas). Expandido, todos
  * os provedores (cada um recolhível); recolhido, a primeira janela de cada provedor expandido.
  * Atualiza pelo tempo real. O cabeçalho tem Atualizar, o atalho para a configuração do OpenCode no
  * host (`/integracoes/ia/opencode`) e a seta de recolher.

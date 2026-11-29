@@ -12,7 +12,6 @@ import { ActiveFilterChips, type ActiveFilterChip } from "@/components/list/Acti
 import { mobileFilterChips, seeTasksLabel } from "../../../dev-center-mobile"
 import { ActionSheet } from "../../workbench/mobile/ActionSheet"
 import { TASKS_MOBILE_HEADER_CLASS, TASKS_MOBILE_ICON_BUTTON_CLASS, TASKS_MOBILE_SEARCH_CLASS, TASKS_MOBILE_TITLE_ROW_CLASS } from "./header-classes"
-import { QuotaSheetButton } from "./QuotaSheetButton"
 
 interface TasksMobileHeaderProps {
     /** Tarefas na lista filtrada. */
@@ -28,9 +27,10 @@ interface TasksMobileHeaderProps {
 }
 
 /**
- * Topo da coluna Tarefas no celular (`< lg`, OPE-166): "Tarefas N" com Quota, Filtros (selo com o número
- * de filtros fora do padrão) e Configurar; a busca sempre à vista; e os chips dos filtros ativos numa linha
- * que rola, só quando há algum. Filtros e quota abrem em folhas de baixo, liberando a altura para a lista.
+ * Topo da coluna Tarefas no celular (`< lg`, OPE-166): "Tarefas N" com Filtros (selo com o número de filtros
+ * fora do padrão) e Configurar; a busca sempre à vista; e os chips dos filtros ativos numa linha que rola, só
+ * quando há algum. Os filtros abrem numa folha de baixo, liberando a altura para a lista. A quota do OpenCode
+ * fica só no "Servidor e quota" do cabeçalho do app (OPE-228).
  */
 export function TasksMobileHeader({ count, chips, search, onSearch, settings, filters }: TasksMobileHeaderProps) {
     const [filtersOpen, setFiltersOpen] = useState(false)
@@ -42,7 +42,6 @@ export function TasksMobileHeader({ count, chips, search, onSearch, settings, fi
                 <h2 className="flex-1 text-sm font-semibold">
                     Tarefas <span className="font-mono text-xs font-normal text-muted-foreground">{count}</span>
                 </h2>
-                <QuotaSheetButton />
                 <Button type="button" variant="ghost" size="icon" className={cn("relative", TASKS_MOBILE_ICON_BUTTON_CLASS)} onClick={() => setFiltersOpen(true)} aria-label={active ? `Filtros (${active} ${active === 1 ? "ativo" : "ativos"})` : "Filtros"} data-testid="dev-center-filters-button">
                     <Filter className="h-4 w-4" aria-hidden />
                     <AnimatePresence initial={false}>

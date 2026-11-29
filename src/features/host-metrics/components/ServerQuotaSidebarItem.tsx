@@ -17,7 +17,8 @@ export const SERVER_QUOTA_LABEL = "Servidor e quota"
 
 /**
  * "Servidor e quota" no rodapé do menu do dono, acima do Agente Opex: o painel mostra os recursos do
- * servidor e, abaixo, a mesma quota do OpenCode de /desenvolvimento. As bolinhas ficam vivas com o
+ * servidor e, abaixo, a quota do OpenCode (seu único lugar desde a OPE-228), rolando juntos quando
+ * passam da altura da janela. As bolinhas ficam vivas com o
  * painel fechado (mesmas queries, preferência e eventos — sem requisição a mais).
  *
  * `variant="header"` (OPE-168): o mesmo item como botão de ícone no cabeçalho do celular, com o

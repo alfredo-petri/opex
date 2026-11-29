@@ -1,9 +1,9 @@
 # Quota do OpenCode (`src/features/opencode-quota`)
 
-Painel **Quota do OpenCode** na coluna "Tarefas" da Central de desenvolvimento (`/desenvolvimento`),
-logo abaixo da busca. No celular (`< lg`, OPE-166) o painel sai do topo da coluna e abre numa folha de
-baixo pelo botão **Quota do OpenCode** (com a bolinha da pior faixa, a mesma da barra lateral), com a mesma
-preferência salva (ver `modules/agentic-dev.md`, "Coluna Tarefas no celular"). Mostra os limites que o plugin
+Painel **Quota do OpenCode**, mostrado **só** no item **"Servidor e quota"** da barra lateral do dono e, no
+celular, no mesmo item do cabeçalho (`ServerQuotaSidebarItem`, ver `modules/host-metrics.md`). Desde a
+OPE-228 a coluna "Tarefas" da Central de desenvolvimento (`/desenvolvimento`) não tem mais o painel, nem o
+botão e a folha "Quota do OpenCode" do celular, e não consulta a quota por conta própria. Mostra os limites que o plugin
 [`@slkiser/opencode-quota`](https://github.com/slkiser/opencode-quota), instalado no servidor do
 OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal…) e o tempo até o reset.
 
@@ -92,8 +92,7 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
   (`next/link`, ícone `Settings`, `aria-label`/`title` "Configurar OpenCode no host",
   `data-testid="opencode-quota-config"`) para `OPENCODE_SETTINGS_HREF` (`/integracoes/ia/opencode`,
   aba padrão Configuração), com o mesmo tamanho e anel de foco da seta. É um irmão dos botões de
-  recolher: clicar nele navega sem recolher o card nem pedir a quota. Aparece nos dois consumidores
-  (coluna Tarefas de `/desenvolvimento` e painel "Servidor e quota" da barra lateral).
+  recolher: clicar nele navega sem recolher o card nem pedir a quota.
 - **Janela-resumo** (`summaryWindows`): uma por conta do provedor, na ordem do snapshot — a primeira
   com % (quase sempre a de 5h) ou, sem nenhuma, a primeira linha de valor; conta só com erro não entra.
 - **Card expandido**: cada provedor tem cabeçalho próprio ("Recolher/Expandir {provedor}", seta,
@@ -121,17 +120,18 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
 - Estados: skeleton ao carregar; `missing` ("Plugin opencode-quota não respondeu", com instruções para instalar/atualizar o plugin 6.x e reiniciar o `opencode serve`); `unconfigured` com
   atalho para a integração; erro com "Tentar novamente"; "Nenhum provedor com quota". Falha da quota
   nunca esconde a lista de tarefas.
-- **Painel "Servidor e quota" da barra lateral** (OPE-145, `modules/host-metrics.md`): o mesmo
+- **Painel "Servidor e quota" da barra lateral** (OPE-145, `modules/host-metrics.md`): o
   `OpencodeQuotaPanel`, abaixo do bloco Servidor, com a mesma preferência (`useQuotaPanelPrefs`), query e
-  evento. A **bolinha da quota** usa `visibleQuotaLevel` (`logic.ts`): pior faixa entre as barras com %
+  evento das bolinhas. O painel tem altura limitada à janela e os dois blocos rolam juntos dentro dele
+  (OPE-228): com muitos provedores ou contas expandidos, nada sai da tela. A **bolinha da quota** usa `visibleQuotaLevel` (`logic.ts`): pior faixa entre as barras com %
   que o painel mostra com a preferência salva (`visibleQuotaWindows`) — bloco expandido: todas as
   janelas dos provedores expandidos e as barras-resumo dos recolhidos; bloco recolhido: as barras-resumo
   dos provedores não recolhidos. Cinza (`null`) sem leitura, com `missing`/`unconfigured`/`error`, sem
   nenhuma barra com % ou desatualizada (`isQuotaStale`). Segue a preferência mesmo com o painel fechado.
 - Selo "Desatualizado", botão "Atualizar" e avisos usam os componentes compartilhados `StaleBadge`,
   `RefreshIconButton` e `PanelMessage` (`src/components/metrics/`).
-- Tempo real: `useOpencodeQuotaRealtime` invalida a consulta no evento com `cancelRefetch: false` — com
-  o painel montado na barra lateral e em `/desenvolvimento`, as duas assinaturas resultam numa busca só;
+- Tempo real: `useOpencodeQuotaRealtime` invalida a consulta no evento com `cancelRefetch: false` — as
+  assinaturas do item da barra lateral (bolinhas) e do painel aberto resultam numa busca só;
   a reconexão do Pusher refaz as
   consultas ativas (`useRealtimeConnection`). Sem polling no cliente.
 

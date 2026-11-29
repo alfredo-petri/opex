@@ -72,6 +72,26 @@ describe("SidebarHoverButtonItem (OPE-145)", () => {
         expect(panel()).toBeNull()
     })
 
+    it("OPE-228: painel com altura limitada à janela e uma área rolável focável abaixo do título; rolar dentro dele (aberto por hover) não fecha", () => {
+        renderItem()
+        fireEvent.pointerEnter(trigger(), mouse)
+        const root = panel()!
+        for (const name of ["max-h-[var(--radix-popover-content-available-height)]", "flex", "flex-col"]) expect(root.classList.contains(name)).toBe(true)
+        const scroll = screen.getByTestId("item-panel-scroll")
+        for (const name of ["min-h-0", "flex-1", "overflow-y-auto", "overscroll-contain"]) expect(scroll.classList.contains(name)).toBe(true)
+        expect(scroll.getAttribute("tabindex")).toBe("0")
+        expect(scroll.contains(screen.getByText("Primeiro"))).toBe(true)
+        expect(scroll.contains(screen.getByText("Servidor e quota"))).toBe(false)
+
+        fireEvent.pointerLeave(trigger(), mouse)
+        fireEvent.pointerEnter(root, mouse)
+        fireEvent.wheel(scroll, { deltaY: 400 })
+        scroll.scrollTop = 200
+        fireEvent.scroll(scroll)
+        advance(HOVER_POPOVER_CLOSE_DELAY * 3)
+        expect(panel()).toBeTruthy()
+    })
+
     it("clique com o cursor em cima mantém aberto (sem o toggle duplo do Radix)", () => {
         renderItem()
         fireEvent.pointerEnter(trigger(), mouse)
