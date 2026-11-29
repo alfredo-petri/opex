@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ATTACHMENT_CLEANUP_JOB_ID, BUILDER_MACHINE_CLEANUP_JOB_ID, OPEX_FILES_CLEANUP_JOB_ID, OPENCODE_QUOTA_JOB_ID, HOST_METRICS_JOB_ID, DEFAULT_CRON_JOBS, TASK_TAGS_CONCLUDED_JOB_ID, cronJobIntegration } from "@/features/integrations/registry/jobs"
+import { ATTACHMENT_CLEANUP_JOB_ID, BUILDER_MACHINE_CLEANUP_JOB_ID, OPEX_FILES_CLEANUP_JOB_ID, OPENCODE_QUOTA_JOB_ID, HOST_METRICS_JOB_ID, OPENCODE_ACCOUNTS_JOB_ID, DEFAULT_CRON_JOBS, TASK_TAGS_CONCLUDED_JOB_ID, cronJobIntegration } from "@/features/integrations/registry/jobs"
 import { HEALTH_CHECK_JOB_ID, defaultSwaggerUrl, isCardManagedField } from "@nandobfer/integracoes"
 import { IN_DEVELOPMENT_INTEGRATIONS, INTEGRATIONS, INTEGRATIONS_BASE_PATH, INTEGRATION_IDS, getInDevelopmentIntegration, getIntegrationDef, hasCustomIntegrationPath, integrationPath, isIntegrationId } from "@/features/integrations/registry/definitions"
 
@@ -59,7 +59,7 @@ describe('catálogo de integrações', () => {
   })
 
   it('rotinas padrão: status, GitHub, PRs do agêntico (2 min), fila do agêntico (1 min), resumos de IA (2 min), tags de IA (3 min), tags das concluídas (1 h, desligada), anexos abandonados (30 min), resumo diário dos agentes (1 h) e quota do OpenCode (1 min)', () => {
-    expect(DEFAULT_CRON_JOBS.map((job) => job.id)).toEqual([HEALTH_CHECK_JOB_ID, 'github-issue-sync', 'agentic-pr-watch', 'agentic-queue-pump', 'ai-task-summary', 'ai-task-tags', TASK_TAGS_CONCLUDED_JOB_ID, ATTACHMENT_CLEANUP_JOB_ID, OPEX_FILES_CLEANUP_JOB_ID, 'agent-usage-daily', OPENCODE_QUOTA_JOB_ID, 'opencode-go-usage-refresh', 'command-code-usage-refresh', 'fx-ptax-daily', 'ai-subscription-days', HOST_METRICS_JOB_ID, BUILDER_MACHINE_CLEANUP_JOB_ID, 'environments-registry-cleanup', 'opencode-sessions-cleanup', 'opex-agent-sessions-cleanup', 'maddox-agent-sessions-cleanup', 'engramind-pending-writes'])
+    expect(DEFAULT_CRON_JOBS.map((job) => job.id)).toEqual([HEALTH_CHECK_JOB_ID, 'github-issue-sync', 'agentic-pr-watch', 'agentic-queue-pump', 'ai-task-summary', 'ai-task-tags', TASK_TAGS_CONCLUDED_JOB_ID, ATTACHMENT_CLEANUP_JOB_ID, OPEX_FILES_CLEANUP_JOB_ID, 'agent-usage-daily', OPENCODE_QUOTA_JOB_ID, 'opencode-go-usage-refresh', 'command-code-usage-refresh', 'fx-ptax-daily', 'ai-subscription-days', HOST_METRICS_JOB_ID, OPENCODE_ACCOUNTS_JOB_ID, BUILDER_MACHINE_CLEANUP_JOB_ID, 'environments-registry-cleanup', 'opencode-sessions-cleanup', 'opex-agent-sessions-cleanup', 'maddox-agent-sessions-cleanup', 'engramind-pending-writes'])
     expect(DEFAULT_CRON_JOBS[1]).toMatchObject({ kind: 'internal', enabled: true, schedule: { type: 'interval', minutes: 2 } })
     expect(DEFAULT_CRON_JOBS[2]).toMatchObject({ kind: 'internal', enabled: true, schedule: { type: 'interval', minutes: 2 } })
     expect(DEFAULT_CRON_JOBS[3]).toMatchObject({ kind: 'internal', enabled: true, schedule: { type: 'interval', minutes: 1 } })
@@ -82,6 +82,7 @@ describe('catálogo de integrações', () => {
     expect(DEFAULT_CRON_JOBS.find((job) => job.id === 'fx-ptax-daily')).toMatchObject({ kind: 'internal', enabled: true, schedule: { type: 'interval', minutes: 180 } })
     expect(DEFAULT_CRON_JOBS.find((job) => job.id === 'ai-subscription-days')).toMatchObject({ kind: 'internal', enabled: true, schedule: { type: 'interval', minutes: 30 } })
     expect(DEFAULT_CRON_JOBS.find((job) => job.id === HOST_METRICS_JOB_ID)).toMatchObject({ kind: 'internal', enabled: true, schedule: { type: 'interval', seconds: 10 } })
+    expect(DEFAULT_CRON_JOBS.find((job) => job.id === OPENCODE_ACCOUNTS_JOB_ID)).toMatchObject({ kind: 'internal', enabled: true, schedule: { type: 'interval', seconds: 15 } })
     const jobs = getIntegrationDef('crons').publicFields.find((field) => field.key === 'jobs')?.defaultValue
     expect(jobs).toEqual(DEFAULT_CRON_JOBS)
   })

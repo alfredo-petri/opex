@@ -17,9 +17,27 @@ export interface OpencodeAccountDto {
     label: string
     /** `external`: credencial mantida fora do OpenCode (OpenCode 2.4). */
     method: "key" | "oauth" | "external"
+    /** Conta ativa: a que o OpenCode usa agora. */
     active: boolean
     /** Mensagem do OpenCode quando a conta precisa ser autenticada de novo. */
     needsAuth: string | null
+    /** Em uso: entra na rotação do opencode-multiaccount (sem o plugin, só a ativa). */
+    inRotation: boolean
+    /** Cooldown por rate limit (429) vigente, com o fim em epoch ms. */
+    cooldown: OpencodeAccountCooldownDto | null
+}
+
+export interface OpencodeAccountCooldownDto {
+    until: number
+    /** Origem do fim: `retry-after`, `reset-header` (headers do provedor) ou `default`. */
+    source: string
+}
+
+/** Rotação do plugin opencode-multiaccount para o provider. */
+export interface OpencodeRotationDto {
+    available: boolean
+    /** Aviso em pt-BR quando indisponível. */
+    reason: string | null
 }
 
 export interface OpencodeEnvConnectionDto {
@@ -40,6 +58,7 @@ export interface OpencodeAuthProviderDto {
     envConnections: OpencodeEnvConnectionDto[]
     activeAccountId: string | null
     connected: boolean
+    rotation: OpencodeRotationDto
 }
 
 export type OpencodeLoginStatus = "pending" | "complete" | "failed" | "expired"
@@ -93,3 +112,24 @@ export const renameAccountSchema = z.object({
     label: z.string().trim().min(1, "Informe o nome da conta").max(OPENCODE_ACCOUNT_LABEL_MAX, `Use até ${OPENCODE_ACCOUNT_LABEL_MAX} caracteres`),
 })
 export type RenameAccountInput = z.infer<typeof renameAccountSchema>
+
+export const rotationOrderSchema = z.object({
+    order: z.array(z.string().min(1)).min(1, "Informe a ordem das contas").max(200),
+})
+export type RotationOrderInput = z.infer<typeof rotationOrderSchema>
+
+export const rotationSelectionSchema = z.object({ selected: z.boolean() })
+export type RotationSelectionInput = z.infer<typeof rotationSelectionSchema>
+
+/** Estado da rotação de uma integração, como o RPC do plugin devolve (só ids e instantes). */
+export const rotationStateSchema = z.object({
+    integrationID: z.string(),
+    configured: z.boolean(),
+    order: z.array(z.string()),
+    excluded: z.array(z.string()),
+    activeID: z.string().nullable(),
+    cooldowns: z.array(z.object({ credentialID: z.string(), until: z.number(), source: z.string() })),
+})
+export type RotationState = z.infer<typeof rotationStateSchema>
+
+export const rotationStateListSchema = z.object({ version: z.string(), integrations: z.array(rotationStateSchema) })

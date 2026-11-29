@@ -659,13 +659,46 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
 
 - **Lista** (`OpencodeAccountsCard`): uma linha por integração do OpenCode (`integration.list` no
   diretório configurado + `credential.list` + `provider.list`, juntados por `mergeAuthProviders`):
-  conectados primeiro e depois por nome; a conta em uso aparece no resumo da linha. "Só conectados"
+  conectados primeiro e depois por nome; a conta ativa aparece no resumo da linha.
+  Skeleton com a mesma estrutura (busca, "Só conectados" e as linhas de 60 px). "Só conectados"
   vem ligado; a busca (fuse.js) procura em **todos** os providers (é assim que se conecta um novo).
   Acima de 50 linhas, lista virtualizada. Recarrega ao focar a janela, por **Atualizar** e pelo evento
   `opencode-accounts-updated` (`private-app`, payload `{ integrationId }`); mudanças feitas direto no
   TUI não geram evento. Com alterações não salvas na Configuração, pede para salvar antes.
-- **Linha expandida**: cada conta é um card (`ActiveItemRow`, OPE-159) com **Em uso** ou clique no card
-  inteiro para usar a conta ("Usar a conta <nome>", otimista, reversão com toast; ações no hover/foco),
+- **Rotação (opencode-multiaccount, OPE-224)**: com o plugin `opencode-multiaccount` ≥ 0.3.0 ativo no
+  OpenCode (instalado por `github:nandobfer/opencode-multiaccount`), cada provider tem **várias contas em uso**
+  e a **ordem da lista é a ordem da rotação** do 429. O plugin guarda a configuração no próprio `ctx.storage`
+  (o OpenCode não tem ordem nem prioridade na credencial) e o Opex fala com ele pelo RPC
+  `nandobfer.opencode-multiaccount` (`server/multiaccount-rpc.ts`, sem `location`: o storage do plugin é o
+  mesmo em todas as locations), só com ids e instantes, nunca segredos:
+  - **leitura**: `state` junto da lista (`mergeAuthProviders` + `applyRotation`): contas na ordem do plugin
+    (as que ele não conhece, ex. criadas no TUI, vão no fim **em uso**), `inRotation` (fora das excluídas) e
+    `cooldown` vigente `{ until, source }`. A lista **nunca falha** por causa do RPC;
+  - **arrastar** (handle `GripVertical`, dnd-kit com mouse, toque e teclado): `PUT
+    /api/ai/providers/opencode/accounts/[integrationId]/order { order }` → `setOrder`; otimista (`withAccountOrder`),
+    reversão com toast. Ordem com conta de outro provider → 404;
+  - **em uso**: o clique no card põe/tira a conta da rotação (`PATCH .../credentials/[credentialId]/selection
+    { selected }` → `setSelected`; otimista com reversão). A **ativa** e a **última em uso** não saem pelo card,
+    e o servidor recusa com 409 (`OPENCODE_ROTATION_ACTIVE` "Esta é a conta ativa: use outra conta antes de
+    tirá-la da rotação", `OPENCODE_ROTATION_LAST`), então o provider nunca fica sem conta em uso;
+  - **ativa** (a que o OpenCode usa agora) tem o selo **Ativa**, à parte do **Em uso**; **Usar agora** (ícone
+    `Zap`) ativa outra conta e, se ela estiver fora da rotação, a põe em uso antes (`activateAccount`). O resumo
+    da linha mostra a ativa e "+N em uso";
+  - **cooldown**: selo "Em cooldown até HH:mm" ("dd/MM HH:mm" em outro dia; date-fns pt-BR; `title` com a
+    origem). Some sozinho no horário (`useCooldownExpiry`: timer até o próximo fim, que também relê a lista);
+  - **rotação circular** (decisão do dono): no 429 o plugin vai para a próxima em uso **depois da ativa**; uma
+    conta mais acima que sai do cooldown não volta a ser a ativa antes da vez dela;
+  - **tempo real**: a rotina `opencode-accounts-refresh` (Crons, 15 s, tick rápido; desligada na prévia) lê o
+    `state` e publica `opencode-accounts-updated` (`{ integrationId }`) só para os providers cuja impressão
+    (`rotationFingerprint`: ordem, excluídas, ativa e fim dos cooldowns) mudou — assim aparecem o cooldown e a
+    troca de conta feitos pelo plugin ou no TUI;
+  - **auditoria** `ContaOpenCode` ATUALIZAR com `ordem` (nomes das contas) ou `conta` + `emUso`;
+  - **sem o plugin** (ausente, inativo ou versão sem o RPC): `rotation.available = false` e a aba volta ao
+    comportamento de antes (uma conta ativa, sem handle), com o aviso "A rotação de contas precisa do plugin
+    opencode-multiaccount ativo no OpenCode (versão 0.3.0 ou mais nova). Sem ele, vale só a conta ativa."; as
+    gravações respondem 409 `OPENCODE_ROTATION_UNAVAILABLE`.
+- **Linha expandida**: cada conta é um card (`ActiveItemRow`, OPE-159). Sem a rotação: **Em uso** ou clique no
+  card inteiro para usar a conta ("Usar a conta <nome>", otimista, reversão com toast; ações no hover/foco),
   **Renomear** (em linha; Enter salva, Esc cancela) e **Remover** (confirmação; remover a conta em uso
   avisa que o provider fica sem conta). Conexões por variável de ambiente aparecem só como informação;
   `needs_auth` do OpenCode aparece como alerta. Métodos de tipo desconhecido (ex.: `external` do

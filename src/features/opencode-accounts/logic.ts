@@ -1,7 +1,7 @@
 import { z } from "zod"
 import type { CredentialEntry, IntegrationInfo, ProviderInfo } from "@opencode/client"
-import { OPENCODE_METHOD_KIND_LABELS } from "./constants"
-import type { OpencodeAccountDto, OpencodeAuthMethodDto, OpencodeAuthProviderDto, OpencodeFormAnswer, OpencodeFormField } from "./types"
+import { OPENCODE_METHOD_KIND_LABELS, ROTATION_UNAVAILABLE_MESSAGE } from "./constants"
+import type { OpencodeAccountDto, OpencodeAuthMethodDto, OpencodeAuthProviderDto, OpencodeFormAnswer, OpencodeFormField, OpencodeRotationDto, RotationState } from "./types"
 
 /** Regras puras das contas dos providers do OpenCode: junção das listas, formulários dos métodos e OAuth. */
 
@@ -22,7 +22,34 @@ function toMethods(integration: IntegrationInfo): { methods: OpencodeAuthMethodD
 
 /** Conta sem o valor da credencial: `key`, `refresh` e `access` nunca saem do servidor. */
 function toAccount(credential: CredentialEntry, needsAuth: string | null): OpencodeAccountDto {
-    return { id: credential.id, label: credential.label, method: credential.value.type, active: credential.active, needsAuth }
+    return { id: credential.id, label: credential.label, method: credential.value.type, active: credential.active, needsAuth, inRotation: credential.active, cooldown: null }
+}
+
+/** Estado da rotação lido do plugin opencode-multiaccount; `available: false` quando o RPC não existe. */
+export interface RotationSnapshot {
+    available: boolean
+    states: readonly RotationState[]
+}
+
+const UNAVAILABLE_ROTATION: OpencodeRotationDto = { available: false, reason: ROTATION_UNAVAILABLE_MESSAGE }
+
+/**
+ * Aplica a rotação às contas de um provider: ordem do plugin (as que ele não listou vão no fim, na
+ * ordem do cofre), em uso = fora das excluídas, cooldown vigente. Sem plugin, a ordem é a do cofre e
+ * só a ativa está em uso.
+ */
+export function applyRotation(accounts: readonly OpencodeAccountDto[], state: RotationState | undefined, now = Date.now()): OpencodeAccountDto[] {
+    if (!state) return accounts.map((account) => ({ ...account, inRotation: account.active, cooldown: null }))
+    const position = new Map(state.order.map((id, index) => [id, index]))
+    const excluded = new Set(state.excluded)
+    const cooldowns = new Map(state.cooldowns.filter((item) => item.until > now).map((item) => [item.credentialID, item]))
+    return accounts
+        .map((account, index) => ({ account, index }))
+        .sort((a, b) => (position.get(a.account.id) ?? state.order.length + a.index) - (position.get(b.account.id) ?? state.order.length + b.index))
+        .map(({ account }) => {
+            const cooldown = cooldowns.get(account.id)
+            return { ...account, inRotation: !excluded.has(account.id), cooldown: cooldown ? { until: cooldown.until, source: cooldown.source } : null }
+        })
 }
 
 /**
@@ -30,7 +57,16 @@ function toAccount(credential: CredentialEntry, needsAuth: string | null): Openc
  * primeiro e depois por nome. Credenciais de integração que o OpenCode não listou viram uma linha
  * própria (ainda dá para selecionar, renomear ou remover).
  */
-export function mergeAuthProviders(integrations: readonly IntegrationInfo[], credentials: readonly CredentialEntry[], providers: readonly ProviderInfo[]): OpencodeAuthProviderDto[] {
+export function mergeAuthProviders(
+    integrations: readonly IntegrationInfo[],
+    credentials: readonly CredentialEntry[],
+    providers: readonly ProviderInfo[],
+    rotation: RotationSnapshot = { available: false, states: [] },
+    now = Date.now(),
+): OpencodeAuthProviderDto[] {
+    const states = new Map(rotation.states.map((state) => [state.integrationID, state]))
+    const rotationDto: OpencodeRotationDto = rotation.available ? { available: true, reason: null } : UNAVAILABLE_ROTATION
+    const withRotation = (integrationId: string, accounts: OpencodeAccountDto[]) => applyRotation(accounts, rotation.available ? states.get(integrationId) : undefined, now)
     const byIntegration = new Map<string, CredentialEntry[]>()
     for (const credential of credentials) byIntegration.set(credential.integrationID, [...(byIntegration.get(credential.integrationID) ?? []), credential])
 
@@ -42,7 +78,7 @@ export function mergeAuthProviders(integrations: readonly IntegrationInfo[], cre
             if (connection.type === "env") envConnections.push({ name: connection.name, needsAuth: message })
             else if (message) needsAuth.set(connection.id, message)
         }
-        const accounts = (byIntegration.get(integration.id) ?? []).map((credential) => toAccount(credential, needsAuth.get(credential.id) ?? null))
+        const accounts = withRotation(integration.id, (byIntegration.get(integration.id) ?? []).map((credential) => toAccount(credential, needsAuth.get(credential.id) ?? null)))
         byIntegration.delete(integration.id)
         const { methods, envNames } = toMethods(integration)
         return {
@@ -55,15 +91,34 @@ export function mergeAuthProviders(integrations: readonly IntegrationInfo[], cre
             envConnections,
             activeAccountId: accounts.find((account) => account.active)?.id ?? null,
             connected: accounts.length > 0 || envConnections.length > 0,
+            rotation: rotationDto,
         }
     })
 
     for (const [integrationId, orphans] of byIntegration) {
-        const accounts = orphans.map((credential) => toAccount(credential, null))
-        rows.push({ id: integrationId, name: integrationId, providers: [], methods: [], envNames: [], accounts, envConnections: [], activeAccountId: accounts.find((account) => account.active)?.id ?? null, connected: true })
+        const accounts = withRotation(integrationId, orphans.map((credential) => toAccount(credential, null)))
+        rows.push({ id: integrationId, name: integrationId, providers: [], methods: [], envNames: [], accounts, envConnections: [], activeAccountId: accounts.find((account) => account.active)?.id ?? null, connected: true, rotation: rotationDto })
     }
 
     return rows.sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" }))
+}
+
+/**
+ * Impressão do que a tela mostra da rotação (disponibilidade, ordem, em uso, ativa e fim dos
+ * cooldowns), para a rotina só avisar quando algo muda. Sem rótulos nem segredos.
+ */
+export function rotationFingerprint(rotation: RotationSnapshot, now = Date.now()): string {
+    if (!rotation.available) return "unavailable"
+    return [...rotation.states]
+        .sort((a, b) => a.integrationID.localeCompare(b.integrationID))
+        .map((state) => {
+            const cooldowns = state.cooldowns
+                .filter((item) => item.until > now)
+                .map((item) => `${item.credentialID}@${item.until}`)
+                .sort()
+            return `${state.integrationID}|${state.order.join(",")}|${state.excluded.join(",")}|${state.activeID ?? ""}|${cooldowns.join(",")}`
+        })
+        .join(";")
 }
 
 function matches(field: OpencodeFormField, answer: OpencodeFormAnswer): boolean {

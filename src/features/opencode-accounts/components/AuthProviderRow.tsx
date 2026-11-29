@@ -1,23 +1,26 @@
 "use client"
 
 import { AnimatePresence, motion } from "framer-motion"
-import { AlertTriangle, ChevronRight, Plus, Terminal } from "lucide-react"
+import { AlertTriangle, ChevronRight, Info, Plus, Terminal } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import type { OpencodeAuthProviderDto } from "../types"
-import { AccountItem } from "./AccountItem"
+import { AccountRotationList } from "./AccountRotationList"
 
 interface AuthProviderRowProps {
     row: OpencodeAuthProviderDto
     expanded: boolean
     onToggle: () => void
     onAdd: () => void
+    /** Relógio dos selos de cooldown (`useCooldownExpiry`). */
+    now: number
 }
 
-/** Linha de um provider: conta em uso no resumo; expandida, as contas e o botão Adicionar conta. */
-export function AuthProviderRow({ row, expanded, onToggle, onAdd }: AuthProviderRowProps) {
+/** Linha de um provider: conta ativa (+ as demais em uso) no resumo; expandida, as contas e o botão Adicionar conta. */
+export function AuthProviderRow({ row, expanded, onToggle, onAdd, now }: AuthProviderRowProps) {
     const active = row.accounts.find((account) => account.active)
+    const othersInUse = row.rotation.available ? row.accounts.filter((account) => account.inRotation && !account.active).length : 0
     const attention = row.accounts.some((account) => account.needsAuth) || row.envConnections.some((connection) => connection.needsAuth)
     const panelId = `opencode-provider-${row.id}`
 
@@ -33,9 +36,12 @@ export function AuthProviderRow({ row, expanded, onToggle, onAdd }: AuthProvider
                 </span>
                 {attention && <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" aria-label="Precisa autenticar de novo" />}
                 {active ? (
-                    <Badge variant="secondary" className="max-w-[45%] truncate font-normal" title={`Conta em uso: ${active.label}`}>
-                        {active.label}
-                    </Badge>
+                    <span className="flex min-w-0 max-w-[50%] shrink-0 items-center gap-1.5">
+                        <Badge variant="secondary" className="min-w-0 truncate font-normal" title={`Conta ativa: ${active.label}`}>
+                            {active.label}
+                        </Badge>
+                        {othersInUse > 0 ? <span className="shrink-0 text-xs text-muted-foreground" title="Outras contas em uso na rotação">+{othersInUse} em uso</span> : null}
+                    </span>
                 ) : row.envConnections.length > 0 ? (
                     <Badge variant="outline" className="font-normal">
                         Variável de ambiente
@@ -52,13 +58,13 @@ export function AuthProviderRow({ row, expanded, onToggle, onAdd }: AuthProvider
                             {row.accounts.length === 0 ? (
                                 <p className="text-sm text-muted-foreground">Nenhuma conta salva neste provider.</p>
                             ) : (
-                                <ul className="space-y-2" aria-label={`Contas de ${row.name}`}>
-                                    <AnimatePresence initial={false}>
-                                        {row.accounts.map((account) => (
-                                            <AccountItem key={account.id} integrationId={row.id} account={account} />
-                                        ))}
-                                    </AnimatePresence>
-                                </ul>
+                                <>
+                                    <p className={cn("flex items-start gap-1.5 text-xs", row.rotation.available ? "text-muted-foreground" : "text-warning")} data-slot="rotation-hint">
+                                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+                                        {row.rotation.available ? "Arraste para ordenar. Só as contas em uso entram na rotação do 429, nessa ordem; a ativa é a que o OpenCode usa agora." : row.rotation.reason}
+                                    </p>
+                                    <AccountRotationList row={row} now={now} />
+                                </>
                             )}
                             {row.envConnections.map((connection) => (
                                 <p key={connection.name} className={cn("flex items-center gap-2 text-xs", connection.needsAuth ? "text-destructive" : "text-muted-foreground")}>

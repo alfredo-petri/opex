@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { CredentialEntry, IntegrationInfo, ProviderInfo } from "@opencode/client"
 import { addAccountFormSchema } from "@/features/opencode-accounts/form-schema"
-import { activeFormFields, cleanFormAnswer, defaultFormAnswer, formAnswerSchema, mergeAuthProviders, usesLocalCallback, visibleFormFields } from "@/features/opencode-accounts/logic"
+import { activeFormFields, cleanFormAnswer, defaultFormAnswer, formAnswerSchema, mergeAuthProviders, rotationFingerprint, usesLocalCallback, visibleFormFields } from "@/features/opencode-accounts/logic"
 import type { OpencodeFormField } from "@/features/opencode-accounts/types"
 
 const integrations = [
@@ -43,7 +43,17 @@ describe("mergeAuthProviders", () => {
     it("nunca devolve chave nem tokens das credenciais", () => {
         const json = JSON.stringify(rows)
         for (const secret of ["sk-ant-SEGREDO", "REFRESH-SEGREDO", "ACCESS-SEGREDO", "sk-ORFAO"]) expect(json).not.toContain(secret)
-        expect(Object.keys(rows[0]!.accounts[0]!).sort()).toEqual(["active", "id", "label", "method", "needsAuth"])
+        expect(Object.keys(rows[0]!.accounts[0]!).sort()).toEqual(["active", "cooldown", "id", "inRotation", "label", "method", "needsAuth"])
+    })
+
+    it("sem o opencode-multiaccount, só a ativa está em uso e a rotação fica indisponível com aviso", () => {
+        const anthropic = rows[0]!
+        expect(anthropic.rotation.available).toBe(false)
+        expect(anthropic.rotation.reason).toMatch(/opencode-multiaccount/)
+        expect(anthropic.accounts.map((account) => [account.id, account.inRotation])).toEqual([
+            ["cred_a", false],
+            ["cred_b", true],
+        ])
     })
 
     it("separa a conexão por variável de ambiente e mantém credenciais órfãs", () => {
@@ -52,6 +62,38 @@ describe("mergeAuthProviders", () => {
         expect(openai.envConnections).toEqual([{ name: "OPENAI_API_KEY", needsAuth: null }])
         expect(openai.accounts).toEqual([])
         expect(rows.find((row) => row.id === "removido")).toMatchObject({ connected: true, methods: [], activeAccountId: "cred_x" })
+    })
+})
+
+describe("rotação do opencode-multiaccount", () => {
+    const NOW = 1_800_000_000_000
+    const state = { integrationID: "anthropic", configured: true, order: ["cred_b", "cred_a"], excluded: ["cred_a"], activeID: "cred_b", cooldowns: [{ credentialID: "cred_b", until: NOW + 60_000, source: "retry-after" }, { credentialID: "cred_a", until: NOW - 1, source: "default" }] }
+
+    it("ordena pela rotação, marca as em uso e os cooldowns vigentes", () => {
+        const [anthropic] = mergeAuthProviders(integrations, credentials, providers, { available: true, states: [state] }, NOW)
+        expect(anthropic!.rotation).toEqual({ available: true, reason: null })
+        expect(anthropic!.accounts.map((account) => ({ id: account.id, inRotation: account.inRotation, cooldown: account.cooldown }))).toEqual([
+            { id: "cred_b", inRotation: true, cooldown: { until: NOW + 60_000, source: "retry-after" } },
+            { id: "cred_a", inRotation: false, cooldown: null },
+        ])
+    })
+
+    it("conta que o plugin não listou vai para o fim, em uso", () => {
+        const [anthropic] = mergeAuthProviders(integrations, credentials, providers, { available: true, states: [{ ...state, order: ["cred_a"], excluded: [] }] }, NOW)
+        expect(anthropic!.accounts.map((account) => [account.id, account.inRotation])).toEqual([
+            ["cred_a", true],
+            ["cred_b", true],
+        ])
+    })
+
+    it("a impressão muda com cooldown, ativa ou ordem e ignora cooldown vencido", () => {
+        const base = rotationFingerprint({ available: true, states: [state] }, NOW)
+        expect(rotationFingerprint({ available: true, states: [{ ...state }] }, NOW)).toBe(base)
+        expect(rotationFingerprint({ available: true, states: [{ ...state, activeID: "cred_a" }] }, NOW)).not.toBe(base)
+        expect(rotationFingerprint({ available: true, states: [{ ...state, order: ["cred_a", "cred_b"] }] }, NOW)).not.toBe(base)
+        expect(rotationFingerprint({ available: true, states: [{ ...state, cooldowns: [] }] }, NOW)).not.toBe(base)
+        expect(rotationFingerprint({ available: true, states: [{ ...state, cooldowns: state.cooldowns.slice(0, 1) }] }, NOW)).toBe(base)
+        expect(rotationFingerprint({ available: false, states: [] }, NOW)).toBe("unavailable")
     })
 })
 

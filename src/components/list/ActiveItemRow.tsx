@@ -1,6 +1,6 @@
 "use client"
 
-import type { MouseEvent, ReactNode } from "react"
+import type { CSSProperties, MouseEvent, ReactNode, Ref } from "react"
 import { motion } from "framer-motion"
 import { Check, Pencil, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -40,6 +40,15 @@ interface ActiveItemRowProps {
     editing?: ReactNode
     /** Avisos abaixo da linha e diálogos do item. */
     children?: ReactNode
+    /**
+     * Lista reordenável (contas do OpenCode, OPE-224): ref e estilo do dnd-kit no `<li>`, o handle de
+     * arrastar antes do nome (`leading`, acima do botão do card) e o realce durante o arraste. Com
+     * `containerRef`, o `<li>` não usa `layout` do Framer Motion (o dnd-kit já move os itens).
+     */
+    containerRef?: Ref<HTMLLIElement>
+    style?: CSSProperties
+    leading?: ReactNode
+    dragging?: boolean
 }
 
 const stop = (event: MouseEvent) => event.stopPropagation()
@@ -51,12 +60,14 @@ const stop = (event: MouseEvent) => event.stopPropagation()
  * as ações ficam numa camada acima dele, sem botão dentro de botão. As ações aparecem no hover ou no
  * foco do card (sempre visíveis em telas de toque) e continuam no DOM para o teclado.
  */
-export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, onRename, onRemove, badges, actions, editing, children }: ActiveItemRowProps) {
+export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, onRename, onRemove, badges, actions, editing, children, containerRef, style, leading, dragging }: ActiveItemRowProps) {
     const clickable = (!active || Boolean(onDeactivate)) && !editing && activatable
     const buttonLabel = active ? (deactivateLabel ?? activateLabel) : activateLabel
     return (
         <motion.li
-            layout="position"
+            ref={containerRef}
+            style={style}
+            layout={containerRef ? undefined : "position"}
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, height: 0 }}
@@ -68,6 +79,7 @@ export function ActiveItemRow({ label, sublabel, active, activateLabel, activate
                 active ? "border-primary/60 bg-primary/5" : clickable && "hover:border-primary/40 hover:bg-accent/40 focus-within:border-primary/40",
                 active && clickable && "hover:bg-primary/10",
                 clickable && activateDisabled && "opacity-70",
+                dragging && "z-10 shadow-lg ring-1 ring-primary/40",
             )}
         >
             {active ? <span className="absolute inset-y-2.5 left-0 w-0.5 rounded-full bg-primary" aria-hidden /> : null}
@@ -84,6 +96,7 @@ export function ActiveItemRow({ label, sublabel, active, activateLabel, activate
             ) : null}
             {editing ?? (
                 <div className="pointer-events-none relative flex flex-wrap items-center gap-2">
+                    {leading ? <span className="pointer-events-auto relative z-10 flex shrink-0 items-center">{leading}</span> : null}
                     <span className="min-w-0 flex-1">
                         <span data-slot="item-title" className="flex h-5 min-w-0 items-center gap-1.5">
                             <span className="truncate text-sm font-medium">{label}</span>

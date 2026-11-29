@@ -10,6 +10,16 @@ export const OPENCODE_LOGIN_POLL_MS = 1500
 
 export const OPENCODE_ACCOUNT_LABEL_MAX = 120
 
+/** RPC do plugin `opencode-multiaccount` (≥ 0.3.0): ordem, contas em uso e cooldowns da rotação. */
+export const MULTIACCOUNT_RPC_ID = "nandobfer.opencode-multiaccount"
+export const MULTIACCOUNT_RPC_METHODS = { state: "state", setOrder: "setOrder", setSelected: "setSelected" } as const
+export const MULTIACCOUNT_RPC_TIMEOUT_MS = 8_000
+export const MULTIACCOUNT_MIN_VERSION = "0.3.0"
+
+
+/** Aviso quando o plugin não está ativo ou não tem o RPC da rotação. */
+export const ROTATION_UNAVAILABLE_MESSAGE = `A rotação de contas precisa do plugin opencode-multiaccount ativo no OpenCode (versão ${MULTIACCOUNT_MIN_VERSION} ou mais nova). Sem ele, vale só a conta ativa.`
+
 export const OPENCODE_METHOD_KIND_LABELS = {
     key: "Chave de API",
     oauth: "Login (OAuth)",
