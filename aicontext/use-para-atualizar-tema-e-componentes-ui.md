@@ -219,6 +219,12 @@ Tema escuro com as boas práticas do **SideNavigation/Sidebar/Shell do Design Sy
 - **Grupos** (`NavGroupDef`, `SidebarNavGroup`): um item da barra que abre um painel à direita
   (portal, fora da barra) ao passar o mouse, por clique, toque ou teclado. Detalhes em
   `modules/layout.md`. Use grupo, e não seção com título, para juntar itens na barra recolhida.
+  Item do grupo com `NavItemDef.settings` ganha, ao lado do link, o botão de configurações
+  (`SidebarPanelRowNavAction`, OPE-229: Agentes → aba em `/integracoes/ia`).
+- **Linha de painel com ações** (submenus de Integrações e de Agentes): `<li>` com `SIDEBAR_PANEL_ROW`, link com
+  `SIDEBAR_PANEL_ROW_LINK` e `hover:bg-transparent`, e os botões como irmãos do link (nunca dentro dele),
+  tamanho `SIDEBAR_PANEL_ROW_ACTION` (`sidebar-styles.ts`). Ação nova numa linha de painel reaproveita essas
+  classes e o `SidebarPanelRowAction`.
 - **Item com painel de hover** (`NavItemDef.panel`, `SidebarHoverNavItem`): navega no clique e abre um
   painel à direita no hover (ex.: Integrações com o submenu das integrações). Reaproveita a moldura dos
   grupos (`SidebarHoverPanel`) e as classes de link de painel (`SIDEBAR_PANEL_LINK*` de
