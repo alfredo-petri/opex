@@ -99,9 +99,7 @@ CRM. Detalhes em `use-para-atualizar-tema-e-componentes-ui.md`.
 ### 9. Execução: local (`pnpm dev`) ou Docker
 
 `Dockerfile` multi-stage (deps → dev → builder → runner standalone) e `docker-compose.yml` com os
-serviços `app` (produção) e `app-dev` (profile `dev`, watch), porta `PORT`. **Prévia da mesa:
-`PORT=5002` exclusivamente.** `app` escuta `0.0.0.0`, publica `${PORT}:${PORT}`, `HOSTNAME=0.0.0.0`;
-**bind `0.0.0.0` não é URL pública.**
+serviços `app` (produção) e `app-dev` (profile `dev`, watch), porta `PORT` (padrão 3100).
 
 #### Entrega contínua (CI/CD)
 
@@ -111,19 +109,6 @@ da `main`, porque o merge já entra com o CI verde; na `main` o pipeline vai dir
 imagem é construída **no runner** e transferida para o servidor por SCP, onde é importada
 (`docker load`) e o serviço é recriado com Compose — sem build no servidor. Detalhes,
 configuração de secrets/variables e rollback em `modules/deployment.md`.
-
-#### Acesso externo (VPS): IP do servidor + porta, nunca `localhost`
-
-Em um servidor VPS, `localhost`/`127.0.0.1` são **só da máquina**; o navegador local **não** alcança. O que
-precisa de **acesso externo** aponta para **`http://<SERVER_IP>:<PORT>`** (+ `NEXT_PUBLIC_BASE_PATH`), não
-`localhost`. `SERVER_IP` = IP público do servidor (ex.: `189.24.7.73`); `PORT=5002` na prévia. **URL pública
-não usa `localhost`, `127.0.0.1` nem `0.0.0.0`** (`0.0.0.0` só bind interno, `HOSTNAME=0.0.0.0`). O que é
-**interno** (container↔container, `MONGODB_URI`, `mongodb`, redes `mongodb-network`/`soketi-network`, chamadas
-servidor-a-si-mesmo via `appendBasePath`, `mongodump` local) **não** precisa apontar para o IP público.
-`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_PUSHER_URL`, `OPEX_PREVIEW_URL`, `NEXT_PUBLIC_BASE_PATH`, `SERVER_IP`,`PORT`:
-URL externa `http://${SERVER_IP}:${PORT}`, Pusher `ws://${SERVER_IP}:<porta>`. `NEXT_PUBLIC_*` entra no bundle no
-`next build` (`docker-compose` `build.args`): mudar exige rebuild. `publicAppBaseUrl` (`src/lib/base-path.ts`);
-`opex_mesa.previa.url` = `http://<IP-servidor>:5002`. `.env` nunca versionado; segredos intactos.
 
 #### Subcaminho público (proxy com prefixo)
 

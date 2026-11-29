@@ -1,4 +1,4 @@
-name: "opex-${PORT:-5002}"
+name: "opex-${PORT:?defina PORT no .env}"
 
 services:
   app:
@@ -8,7 +8,7 @@ services:
       # Docker rootless: o build sai pela rede do host (mesmo padrão do dndicas).
       network: host
       args:
-        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://${SERVER_IP:-189.24.7.73}:${PORT:-5002}}
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-}
         NEXT_PUBLIC_BASE_PATH: ${NEXT_PUBLIC_BASE_PATH:-}
         NEXT_PUBLIC_PUSHER_KEY: ${NEXT_PUBLIC_PUSHER_KEY:-}
         NEXT_PUBLIC_PUSHER_CLUSTER: ${NEXT_PUBLIC_PUSHER_CLUSTER:-}
@@ -17,23 +17,14 @@ services:
     env_file:
       - .env
     ports:
-      # Prévia: PORT=5002 exclusivamente; publica em todas as interfaces (0.0.0.0:5002->5002). Porta externa = interna.
-      - "${PORT:-5002}:${PORT:-5002}"
+      - "${PORT:?defina PORT no .env}:${PORT:?defina PORT no .env}"
     environment:
       MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/opex}
       NODE_ENV: production
-      # Bind interno; NÃO é URL pública. Acesso externo = http://${SERVER_IP}:${PORT}.
-      HOSTNAME: "0.0.0.0"
-      # URL pública para acesso externo = servidor IP + porta (nunca localhost); não usar `${NEXT_PUBLIC_APP_URL}` se puder ser localhost.
-      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://${SERVER_IP:-189.24.7.73}:${PORT:-5002}}
-      NEXT_PUBLIC_BASE_PATH: ${NEXT_PUBLIC_BASE_PATH:-}
-      PORT: ${PORT:-5002}
-      SERVER_IP: ${SERVER_IP:-189.24.7.73}
+      PORT: ${PORT:?defina PORT no .env}
       # Prévia do Opex (OPE-147): a publicação da mesa injeta a marcação; vazio = Opex original.
       OPEX_PREVIEW: ${OPEX_PREVIEW:-}
-      # URL pública da prévia para acesso externo = servidor IP + porta (nunca localhost).
-      # NÃO usar `${OPEX_PREVIEW_URL}` injetado: pode vir como `http://localhost:PORT`. `opex_mesa.previa.url`/`NEXT_PUBLIC_APP_URL` = http://<IP>:<PORT>.
-      OPEX_PREVIEW_URL: http://${SERVER_IP:-189.24.7.73}:${PORT:-5002}
+      OPEX_PREVIEW_URL: ${OPEX_PREVIEW_URL:-}
     networks:
       mongodb-network: {}
       soketi-network: {}
@@ -44,7 +35,7 @@ services:
       # em http://opex-<PORT>:<PORT> (alias próprio por porta: `app` é genérico na rede compartilhada).
       evolution-network:
         aliases:
-          - opex-${PORT:-5002}
+          - opex-${PORT:?defina PORT no .env}
       # Gotenberg (OPE-210): HTML → PDF/PNG dos documentos dos agentes em http://gotenberg:3000.
       gotenberg-network: {}
     deploy:
@@ -121,14 +112,14 @@ services:
 
 networks:
   mongodb-network:
-    external: false
+    external: true
   soketi-network:
-    external: false
+    external: true
   minio-network:
-    external: false
+    external: true
   mcp:
     external: true
   evolution-network:
-    external: false
+    external: true
   gotenberg-network:
-    external: false
+    external: true
