@@ -189,8 +189,13 @@ export async function setAccountOrder(integrationId: string, order: readonly str
 export async function setAccountSelected(credentialId: string, selected: boolean): Promise<void> {
     const session = await openSession()
     const credential = await findCredential(session, credentialId)
-    await rotationCall("rotation.setSelected", () => writeRotationSelection(session.client, credential.integrationID, credentialId, selected))
-    await announce({ integrationId: credential.integrationID, entityId: credentialId, action: AcaoAuditoria.ATUALIZAR, before: { provider: credential.integrationID, conta: credential.label, emUso: !selected }, after: { provider: credential.integrationID, conta: credential.label, emUso: selected } })
+    const before = (await readRotation(session)).states.find((state) => state.integrationID === credential.integrationID)
+    const state = await rotationCall("rotation.setSelected", () => writeRotationSelection(session.client, credential.integrationID, credentialId, selected))
+    // Estado real antes e depois (lidos do plugin): repetir o pedido não registra uma transição que não houve.
+    const wasInUse = before ? !before.excluded.includes(credentialId) : null
+    const inUse = !state.excluded.includes(credentialId)
+    if (wasInUse === inUse) return
+    await announce({ integrationId: credential.integrationID, entityId: credentialId, action: AcaoAuditoria.ATUALIZAR, before: { provider: credential.integrationID, conta: credential.label, emUso: wasInUse }, after: { provider: credential.integrationID, conta: credential.label, emUso: inUse } })
 }
 
 const globalForRefresh = globalThis as unknown as { opencodeAccountsFingerprints?: Map<string, string> }
@@ -308,8 +313,19 @@ export async function activateAccount(credentialId: string): Promise<void> {
     // Com a rotação do plugin, a conta ativa sempre está em uso: "Usar agora" numa fora da rotação a põe antes.
     const rotation = await readRotation(session)
     const state = rotation.states.find((item) => item.integrationID === credential.integrationID)
-    if (state?.excluded.includes(credentialId)) await rotationCall("rotation.setSelected", () => writeRotationSelection(session.client, credential.integrationID, credentialId, true))
-    await call("credential.activate", () => session.client.credential.activate({ credentialID: credentialId }))
+    const included = Boolean(state?.excluded.includes(credentialId))
+    if (included) await rotationCall("rotation.setSelected", () => writeRotationSelection(session.client, credential.integrationID, credentialId, true))
+    try {
+        await call("credential.activate", () => session.client.credential.activate({ credentialID: credentialId }))
+    } catch (error) {
+        // A ativação falhou: a conta volta para fora da rotação, como estava antes do "Usar agora".
+        if (included) {
+            await writeRotationSelection(session.client, credential.integrationID, credentialId, false).catch(() => {
+                log.warn({ action: "rotation.restore" }, "[opencode-accounts] Não foi possível devolver a conta para fora da rotação")
+            })
+        }
+        throw error
+    }
     await announce({ integrationId: credential.integrationID, entityId: credentialId, action: AcaoAuditoria.ATUALIZAR, before: { provider: credential.integrationID, contaSelecionada: previous?.label ?? null }, after: { provider: credential.integrationID, contaSelecionada: credential.label } })
 }
 

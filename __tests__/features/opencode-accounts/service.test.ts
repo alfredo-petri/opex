@@ -115,6 +115,40 @@ describe("rotação do opencode-multiaccount", () => {
         expect(calls).toEqual(["setSelected:cred_new:true", "activate"])
     })
 
+    it("usar agora que falha no OpenCode devolve a conta para fora da rotação", async () => {
+        let excluded = ["cred_new"]
+        rpcReturns({
+            state: () => ({ version: "0.3.0", integrations: [rotationState({ excluded })] }),
+            setSelected: (input) => {
+                excluded = input.selected ? excluded.filter((id) => id !== input.credentialID) : [...excluded, String(input.credentialID)]
+                return rotationState({ excluded })
+            },
+        })
+        mocks.client.credential.activate.mockRejectedValueOnce({ _tag: "InvalidRequestError", message: "recusada" })
+        await expect(activateAccount("cred_new")).rejects.toMatchObject({ status: 400 })
+        expect(excluded).toEqual(["cred_new"])
+        expect(mocks.audit).not.toHaveBeenCalled()
+        expect(mocks.publish).not.toHaveBeenCalled()
+    })
+
+    it("audita o estado real da seleção e ignora pedidos repetidos", async () => {
+        let excluded = ["cred_new"]
+        rpcReturns({
+            state: () => ({ version: "0.3.0", integrations: [rotationState({ excluded })] }),
+            setSelected: (input) => {
+                excluded = input.selected ? excluded.filter((id) => id !== input.credentialID) : [...new Set([...excluded, String(input.credentialID)])]
+                return rotationState({ excluded })
+            },
+        })
+        await setAccountSelected("cred_new", true)
+        expect(mocks.audit).toHaveBeenCalledTimes(1)
+        expect(mocks.audit.mock.calls[0]![0]).toMatchObject({ antes: { emUso: false }, depois: { emUso: true } })
+        // Repetido (timeout ou aba desatualizada): nada mudou, nada é auditado.
+        await setAccountSelected("cred_new", true)
+        expect(mocks.audit).toHaveBeenCalledTimes(1)
+        expect(mocks.publish).toHaveBeenCalledTimes(1)
+    })
+
     it("a rotina só avisa os providers cuja rotação mudou", async () => {
         let state = rotationState()
         rpcReturns({ state: () => ({ version: "0.3.0", integrations: [state] }) })

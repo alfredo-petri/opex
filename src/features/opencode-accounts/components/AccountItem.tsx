@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { AnimatePresence, motion } from "framer-motion"
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { AlertTriangle, GripVertical, Radio, Zap } from "lucide-react"
 import { ActiveItemRow } from "@/components/list/ActiveItemRow"
 import { Badge } from "@/components/ui/badge"
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button"
 import { OPENCODE_METHOD_KIND_LABELS } from "../constants"
 import { useActivateOpencodeAccount, useToggleOpencodeAccount } from "../hooks/useOpencodeAccounts"
 import type { OpencodeAccountDto } from "../types"
-import { AccountCooldownBadge } from "./AccountCooldownBadge"
+import { AccountCooldownBadge, useBadgeMotion } from "./AccountCooldownBadge"
 import { RemoveAccountDialog } from "./RemoveAccountDialog"
 import { RenameAccountForm } from "./RenameAccountForm"
 
@@ -35,6 +35,9 @@ export function AccountItem({ integrationId, account, rotation, lastInRotation, 
     const [renaming, setRenaming] = useState(false)
     const [removing, setRemoving] = useState(false)
     const sortable = useSortable({ id: account.id, disabled: !rotation || renaming })
+    // Com movimento reduzido, o item segue o ponteiro sem a transição de deslize dos vizinhos.
+    const reduce = useReducedMotion()
+    const badgeMotion = useBadgeMotion()
     const cooldown = account.cooldown && account.cooldown.until > now ? account.cooldown : null
     // A ativa e a última em uso não saem da rotação: o card em uso fica sem ação.
     const lockedInUse = account.active || lastInRotation
@@ -43,7 +46,7 @@ export function AccountItem({ integrationId, account, rotation, lastInRotation, 
     return (
         <ActiveItemRow
             containerRef={sortable.setNodeRef}
-            style={{ transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition }}
+            style={{ transform: CSS.Transform.toString(sortable.transform), transition: reduce ? undefined : sortable.transition }}
             dragging={sortable.isDragging}
             leading={
                 rotation ? (
@@ -70,7 +73,7 @@ export function AccountItem({ integrationId, account, rotation, lastInRotation, 
             badges={
                 <AnimatePresence initial={false}>
                     {rotation && account.active ? (
-                        <motion.span key="current" className="flex shrink-0" initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.8, opacity: 0 }} transition={{ duration: 0.18 }}>
+                        <motion.span key="current" className="flex shrink-0" data-slot="current-motion" {...badgeMotion}>
                             <Badge variant="secondary" className="h-4 gap-0.5 border border-primary/50 px-1.5 py-0 text-[10px] leading-none text-primary" title="A conta que o OpenCode está usando agora">
                                 <Radio className="h-2.5 w-2.5" aria-hidden />
                                 Ativa

@@ -682,7 +682,9 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     e o servidor recusa com 409 (`OPENCODE_ROTATION_ACTIVE` "Esta é a conta ativa: use outra conta antes de
     tirá-la da rotação", `OPENCODE_ROTATION_LAST`), então o provider nunca fica sem conta em uso;
   - **ativa** (a que o OpenCode usa agora) tem o selo **Ativa**, à parte do **Em uso**; **Usar agora** (ícone
-    `Zap`) ativa outra conta e, se ela estiver fora da rotação, a põe em uso antes (`activateAccount`). O resumo
+    `Zap`) ativa outra conta e, se ela estiver fora da rotação, a põe em uso antes (`activateAccount`); se o
+    OpenCode recusar a ativação, ela volta para fora da rotação. O mesmo vale para `multiaccount_switch` e
+    `/multiaccount usar` no próprio plugin. O resumo
     da linha mostra a ativa e "+N em uso";
   - **cooldown**: selo "Em cooldown até HH:mm" ("dd/MM HH:mm" em outro dia; date-fns pt-BR; `title` com a
     origem). Some sozinho no horário (`useCooldownExpiry`: timer até o próximo fim, que também relê a lista);
@@ -692,7 +694,9 @@ Equivale ao TUI (Providers → provider → adicionar/selecionar conta), pelo `@
     `state` e publica `opencode-accounts-updated` (`{ integrationId }`) só para os providers cuja impressão
     (`rotationFingerprint`: ordem, excluídas, ativa e fim dos cooldowns) mudou — assim aparecem o cooldown e a
     troca de conta feitos pelo plugin ou no TUI;
-  - **auditoria** `ContaOpenCode` ATUALIZAR com `ordem` (nomes das contas) ou `conta` + `emUso`;
+  - **auditoria** `ContaOpenCode` ATUALIZAR com `ordem` (nomes das contas) ou `conta` + `emUso` (antes e depois
+    lidos do plugin; um pedido repetido que não muda nada não gera auditoria nem evento);
+  - **movimento reduzido**: os selos entram e saem sem escala e o arraste não anima o deslize dos vizinhos;
   - **sem o plugin** (ausente, inativo ou versão sem o RPC): `rotation.available = false` e a aba volta ao
     comportamento de antes (uma conta ativa, sem handle), com o aviso "A rotação de contas precisa do plugin
     opencode-multiaccount ativo no OpenCode (versão 0.3.0 ou mais nova). Sem ele, vale só a conta ativa."; as
