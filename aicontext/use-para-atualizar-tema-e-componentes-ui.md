@@ -301,6 +301,28 @@ Regras:
 - Soltar dispara mutação otimista; o card assenta na nova posição em menos de 0,3 s.
 - Colunas com muitos cards usam virtualização (TanStack Virtual) sem perder a animação de entrada.
 
+### Listas reordenáveis (padrão obrigatório)
+
+Arrastar para ordenar é drag and drop de verdade, nunca só um puxador minúsculo que reordena depois de
+soltar (bronca do dono na OPE-224). Referências: `SortableTaskCard`/`TaskBoard` e
+`src/features/opencode-accounts/components/AccountRotationList.tsx`.
+
+- **Invólucro simples com o dnd-kit, Framer Motion dentro**: o `setNodeRef`, o `CSS.Translate` e a `transition`
+  do `useSortable` vão num elemento comum (`<li>`/`<div>`); o `motion.*` que anima entrada, saída ou `y` fica
+  dentro. Nunca passe o transform do dnd-kit no `style` de um `motion.*` que anima `y`/`scale`: o Framer Motion
+  monta o próprio transform, descarta o do dnd-kit e o item não se move. Cards do `ActiveItemRow` usam
+  `as="div"` dentro do `<li>` do sortable.
+- **`DragOverlay` em portal** (`createPortal` no `body`) com a cópia levantada (sombra, anel da primária, leve
+  giro/escala; nada disso com movimento reduzido, e `dropAnimation={null}`), e **placeholder tracejado** no lugar
+  de origem; os vizinhos abrem espaço (`verticalListSortingStrategy`).
+- **Card inteiro arrastável** (mouse com distância mínima, toque com atraso), puxador como pista visual e foco do
+  teclado (`setActivatorNodeRef`); o clique de soltar não dispara a ação do card; eventos de portais (diálogos do
+  item) e de campos de texto não iniciam arraste.
+- **Nova ordem aplicada de forma síncrona ao soltar** (estado local, como o `setDragItems` do `TaskBoard`): o
+  `onMutate` otimista é assíncrono e, sem isso, o item volta ao lugar antigo por um quadro.
+- Arraste preso ao eixo e à lista (modifiers), Esc cancela, anúncios do leitor de tela em pt-BR.
+- Validar o arraste de fato na prévia (mouse, toque, teclado, soltar fora, falha da gravação) antes de entregar.
+
 ### Testes de componentes animados
 
 Mock de `framer-motion` com `Proxy` passthrough, como no Smart Desk:

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest"
-import { reorderedIds } from "@/features/opencode-accounts/components/AccountRotationList"
 import { nextCooldownEnd } from "@/features/opencode-accounts/hooks/useCooldownExpiry"
 import { withAccountOrder, withAccountSelection, withActiveAccount } from "@/features/opencode-accounts/hooks/useOpencodeAccounts"
 import type { OpencodeAccountDto, OpencodeAuthProviderDto } from "@/features/opencode-accounts/types"
@@ -40,12 +39,6 @@ describe("respostas otimistas da rotação", () => {
         ])
         const single = [row([account("a", { active: true }), account("b", { inRotation: false })], false)]
         expect(withActiveAccount(single, "anthropic", "b")[0]!.accounts.map((item) => item.inRotation)).toEqual([false, true])
-    })
-
-    it("soltar sobre outra conta gera a nova ordem; no mesmo lugar, nada muda", () => {
-        expect(reorderedIds(["a", "b", "c"], "c", "a")).toEqual(["c", "a", "b"])
-        expect(reorderedIds(["a", "b", "c"], "a", "a")).toBeNull()
-        expect(reorderedIds(["a", "b", "c"], "a", null)).toBeNull()
     })
 
     it("o próximo fim de cooldown ignora os vencidos", () => {

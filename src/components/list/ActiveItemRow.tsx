@@ -1,6 +1,6 @@
 "use client"
 
-import type { CSSProperties, MouseEvent, ReactNode, Ref } from "react"
+import type { MouseEvent, ReactNode } from "react"
 import { motion } from "framer-motion"
 import { Check, Pencil, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -40,15 +40,14 @@ interface ActiveItemRowProps {
     editing?: ReactNode
     /** Avisos abaixo da linha e diálogos do item. */
     children?: ReactNode
-    /**
-     * Lista reordenável (contas do OpenCode, OPE-224): ref e estilo do dnd-kit no `<li>`, o handle de
-     * arrastar antes do nome (`leading`, acima do botão do card) e o realce durante o arraste. Com
-     * `containerRef`, o `<li>` não usa `layout` do Framer Motion (o dnd-kit já move os itens).
-     */
-    containerRef?: Ref<HTMLLIElement>
-    style?: CSSProperties
+    /** Conteúdo antes do nome, acima do botão do card (ex.: o puxador e a posição na rotação). */
     leading?: ReactNode
-    dragging?: boolean
+    /**
+     * `div`: o card fica dentro de um `<li>` de quem o usa (lista reordenável do dnd-kit, contas do
+     * OpenCode, OPE-224): o transform do arraste vai nesse invólucro e o Framer Motion anima só o card.
+     */
+    as?: "li" | "div"
+    className?: string
 }
 
 const stop = (event: MouseEvent) => event.stopPropagation()
@@ -60,14 +59,13 @@ const stop = (event: MouseEvent) => event.stopPropagation()
  * as ações ficam numa camada acima dele, sem botão dentro de botão. As ações aparecem no hover ou no
  * foco do card (sempre visíveis em telas de toque) e continuam no DOM para o teclado.
  */
-export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, onRename, onRemove, badges, actions, editing, children, containerRef, style, leading, dragging }: ActiveItemRowProps) {
+export function ActiveItemRow({ label, sublabel, active, activateLabel, activateDisabled, activatable = true, onActivate, onDeactivate, deactivateLabel, onRename, onRemove, badges, actions, editing, children, leading, as = "li", className }: ActiveItemRowProps) {
     const clickable = (!active || Boolean(onDeactivate)) && !editing && activatable
     const buttonLabel = active ? (deactivateLabel ?? activateLabel) : activateLabel
+    const Item = as === "div" ? motion.div : motion.li
     return (
-        <motion.li
-            ref={containerRef}
-            style={style}
-            layout={containerRef ? undefined : "position"}
+        <Item
+            layout={as === "div" ? undefined : "position"}
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, height: 0 }}
@@ -79,13 +77,14 @@ export function ActiveItemRow({ label, sublabel, active, activateLabel, activate
                 active ? "border-primary/60 bg-primary/5" : clickable && "hover:border-primary/40 hover:bg-accent/40 focus-within:border-primary/40",
                 active && clickable && "hover:bg-primary/10",
                 clickable && activateDisabled && "opacity-70",
-                dragging && "z-10 shadow-lg ring-1 ring-primary/40",
+                className,
             )}
         >
             {active ? <span className="absolute inset-y-2.5 left-0 w-0.5 rounded-full bg-primary" aria-hidden /> : null}
             {clickable ? (
                 <button
                     type="button"
+                    data-slot="item-activate"
                     aria-label={buttonLabel}
                     title={buttonLabel}
                     aria-pressed={onDeactivate ? active : undefined}
@@ -132,6 +131,6 @@ export function ActiveItemRow({ label, sublabel, active, activateLabel, activate
                 </div>
             )}
             <div className="pointer-events-none relative">{children}</div>
-        </motion.li>
+        </Item>
     )
 }
