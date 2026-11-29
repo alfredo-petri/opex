@@ -80,9 +80,32 @@ describe('DevCenterPage em tempo real', () => {
   })
 
   it('mesa aberta, avançada ou excluída (agentic-updated) recarrega as consultas do desenvolvimento agêntico', () => {
-    const { emit, keys } = setup()
+    const { emit, keys, invalidate } = setup()
     emit(AGENTIC_UPDATED_EVENT, { centralId: 'c1', workbenchId: 'w1', taskId: 't1' })
-    expect(keys()).toEqual([[AGENTIC_QUERY_KEY]])
+    expect(keys()).toEqual([[AGENTIC_QUERY_KEY], [AGENTIC_QUERY_KEY]])
+    // OPE-188: a busca em andamento (ex.: a mesa abrindo) não é cancelada; as consultas de outra mesa só
+    // ficam desatualizadas (sem refazer agora).
+    type Query = { queryKey: unknown[]; state: { data: unknown } }
+    const [[refetch, refetchOptions], [stale]] = invalidate.mock.calls as [{ predicate: (query: Query) => boolean }, unknown][]
+    expect(refetchOptions).toEqual({ cancelRefetch: false })
+    expect(stale).toMatchObject({ refetchType: 'none' })
+    const other: Query = { queryKey: agenticKey('workbench', 't2') as unknown as unknown[], state: { data: { slotQueue: null, buildQueuePosition: null } } }
+    const same: Query = { queryKey: agenticKey('workbench', 't1') as unknown as unknown[], state: { data: undefined } }
+    expect(refetch.predicate(same)).toBe(true)
+    expect(refetch.predicate(other)).toBe(false)
+    expect((stale as typeof refetch).predicate(other)).toBe(true)
+    // Revisão F1: a mesa aberta em fila (posição #2) é refeita quando OUTRA mesa avança/libera a vaga.
+    const queued: Query = { queryKey: agenticKey('workbench', 't2') as unknown as unknown[], state: { data: { slotQueue: { position: 2 }, buildQueuePosition: null } } }
+    const building: Query = { queryKey: agenticKey('workbench', 't2') as unknown as unknown[], state: { data: { slotQueue: null, buildQueuePosition: 1 } } }
+    expect(refetch.predicate(queued)).toBe(true)
+    expect(refetch.predicate(building)).toBe(true)
+    expect((stale as typeof refetch).predicate(queued)).toBe(false)
+  })
+
+  it('OPE-188: evento sem mesa (configuração) recarrega tudo, sem cancelar a busca em andamento', () => {
+    const { emit, invalidate } = setup()
+    emit(AGENTIC_UPDATED_EVENT, { scope: 'settings' })
+    expect(invalidate.mock.calls).toEqual([[{ queryKey: [AGENTIC_QUERY_KEY] }, { cancelRefetch: false }]])
   })
 
   it('colunas do quadro alteradas recarregam o quadro e a lista', () => {

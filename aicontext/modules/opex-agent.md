@@ -125,6 +125,11 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
   ver `aicontext/use-para-atualizar-tema-e-componentes-ui.md`, "Copiar bloco de código").
 - **Tentar novamente** quando a resposta falha ou é interrompida; **Parar** durante o turno (a
   resposta parcial é mantida); **Ir para o fim**; conversa virtualizada acima de 50 mensagens.
+- **Abre sempre no fim (OPE-188):** ao abrir o agente ou voltar a uma sessão, a conversa começa na última
+  mensagem e acompanha o fim enquanto o usuário não sobe (`useStickToBottom` de `src/hooks/`, o mesmo da Saída
+  da IA da mesa): o bloco interno é observado (mensagem que cresce depois de medida — Markdown, imagem — mantém
+  o fim) e só a rolagem do usuário (roda, toque, tecla, arrastar a barra) solta; a rolagem que a lista
+  virtualizada faz sozinha ao montar não solta mais (antes deixava a conversa no topo).
 - **Rascunho do campo por aba (OPE-195):** o texto digitado sobrevive ao fechamento do popover (Esc,
   clique fora, item da barra lateral, ícone do cabeçalho no celular, Fechar) e ao recarregar a página.
   Fica no `localStorage` em `composerDraftsKey(tabsKey)` (`<chave das abas>:composer-drafts:v1`: separa
@@ -979,7 +984,10 @@ Código: `watches.ts` (puro: catálogo, schema `opexWatchInputSchema`, `matchesW
   host). As mutações das ferramentas auditam pelos próprios serviços, como usuário local.
 - **Tempo real**: `opex-session-updated` / `opex-session-deleted` em `private-app` (dono) ou em
   `private-opex-{clientId}-{userId}` (portal), com payload `{ id }`. A resposta ao vivo chega por
-  NDJSON em `GET /api/opex/sessions/[id]/stream`.
+  NDJSON em `GET /api/opex/sessions/[id]/stream`. O retrato do turno também vem em JSON
+  (`?snapshot=1`, `sessionStreamResponse`; vale para dono, portal, Maddox e conversa dos rotineiros), pedido em
+  paralelo ao stream e usado enquanto o stream não entregou nada: inspeções de rede (FortiGate, VPN) seguram o
+  NDJSON por segundos e o JSON passa na hora (OPE-188; ver `agentic-dev.md`, "Saída ao vivo").
 
 ## APIs (sessão do dono)
 
@@ -992,7 +1000,7 @@ Código: `watches.ts` (puro: catálogo, schema `opexWatchInputSchema`, `matchesW
 | `POST /api/opex/sessions/[id]/files` | Reserva `{ name, size, mediaType? }` → URL assinada do PUT (413 `OPEX_FILE_TOO_LARGE`) |
 | `POST /api/opex/files/[id]/complete` | Confirma o envio (HeadObject + tamanho; idempotente; 502 preserva a reserva) |
 | `GET/DELETE /api/opex/files/[id]` | Conteúdo (`?download=1` baixa; `Range`); remove pendente (409 `OPEX_FILE_SENT`) |
-| `GET /api/opex/sessions/[id]/stream` | NDJSON: `snapshot`, `turn-start`, `text-delta`, `reasoning-delta`, `tool-start`, `tool-input`, `tool-end`, `turn-end`, `ping` (o Agente Maddox usa também `tool-confirmation`, `form` e `form-status`) |
+| `GET /api/opex/sessions/[id]/stream` | `?snapshot=1`: só o retrato em JSON (`{ lines }`, OPE-188). NDJSON: `snapshot`, `turn-start`, `text-delta`, `reasoning-delta`, `tool-start`, `tool-input`, `tool-end`, `turn-end`, `ping` (o Agente Maddox usa também `tool-confirmation`, `form` e `form-status`) |
 | `POST /api/opex/sessions/[id]/interrupt` | Para a resposta |
 | `POST /api/opex/actions/[id]` | `{ decision: "confirm" \| "cancel" }` |
 | `GET /api/opex/jobs?filter=scheduled\|finished\|all&origin=all\|owner\|client&clientId=&userId=` | Jobs do dono e do portal (agendados por horário; demais do mais recente) |

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   action: vi.fn(),
   deploys: { isLoading: false, isError: false, data: [] as unknown[], error: null, refetch: vi.fn() },
   readNdjson: vi.fn(),
+  snapshot: vi.fn(),
 }))
 
 vi.mock('framer-motion', () => framerMotionMock())
@@ -19,6 +20,8 @@ vi.mock('@/features/environments/hooks/useEnvironments', () => ({
   useEnvironmentDeploys: () => mocks.deploys,
 }))
 vi.mock('@/lib/ndjson-client', () => ({ readNdjson: mocks.readNdjson }))
+// OPE-188: o retrato em JSON (`?snapshot=1`) vai em paralelo ao stream; por padrão falha, e os casos olham só o stream.
+vi.mock('@/lib/stream-json', () => ({ fetchStreamJson: mocks.snapshot }))
 vi.mock('@nandobfer/integracoes/react', () => ({ IntegrationConsole: () => <div data-testid="console" /> }))
 
 import { MoveDialog } from '@/features/environments/components/MoveDialog'
@@ -49,7 +52,10 @@ const env = (overrides: Partial<EnvironmentDto> = {}): EnvironmentDto => ({
   ...overrides,
 })
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.snapshot.mockRejectedValue(new Error('sem retrato'))
+})
 afterEach(cleanup)
 
 describe('regras de tela', () => {
@@ -132,6 +138,15 @@ describe('versão e histórico de deploys', () => {
 
 describe('log do deploy ao vivo', () => {
   afterEach(() => vi.useRealTimers())
+
+  it('OPE-188: o retrato em JSON mostra o log e o status enquanto o stream está preso (inspeção de rede)', async () => {
+    mocks.readNdjson.mockImplementation(() => new Promise(() => undefined))
+    mocks.snapshot.mockResolvedValue({ lines: [{ type: 'log', text: 'Deploy de Loja\n' }, { type: 'status', status: 'success', error: null }] })
+    render(<DeployLog deployId="d1" />)
+    expect(await screen.findByText('Concluído')).toBeTruthy()
+    expect(mocks.snapshot).toHaveBeenCalledWith('/api/environments/deploys/d1/events?snapshot=1', expect.objectContaining({ method: 'POST' }))
+    mocks.readNdjson.mockReset()
+  })
 
   it('regressão: a conexão cai (o app reiniciou) → reconecta e mostra o status final, sem "Falhou"', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })

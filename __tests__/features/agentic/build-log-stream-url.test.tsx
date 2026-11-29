@@ -15,11 +15,29 @@ afterEach(() => {
 describe('useBuildLogStream', () => {
   it('pede o log com o basePath na frente (regressão: atrás de proxy com prefixo o log não carregava)', async () => {
     vi.stubEnv('NEXT_PUBLIC_BASE_PATH', '/opex')
-    const fetchMock = vi.fn(async () => ({ ok: false, body: null }) as unknown as Response)
+    const fetchMock = vi.fn(async () => ({ ok: false, body: null, status: 404, json: async () => null }) as unknown as Response)
     vi.stubGlobal('fetch', fetchMock)
     const { useBuildLogStream } = await import('@/features/agentic/hooks/useBuilds')
     renderHook(() => useBuildLogStream('w1', 'b1', { reset: vi.fn(), write: vi.fn() } as never))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(fetchMock.mock.calls[0]![0]).toBe('/opex/api/agentic/workbenches/w1/builds/b1/log')
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const urls = fetchMock.mock.calls.map((call) => (call as unknown[])[0])
+    expect(urls).toContain('/opex/api/agentic/workbenches/w1/builds/b1/log')
+    expect(urls).toContain('/opex/api/agentic/workbenches/w1/builds/b1/log?snapshot=1')
+  })
+
+  it('OPE-188: o retrato em JSON desenha o log enquanto o stream está preso (inspeção de rede)', async () => {
+    const snapshot = { type: 'snapshot', offset: 0, text: 'linha 1\nlinha 2\n', status: 'running', message: null, runUrl: null }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('snapshot=1')) return new Response(JSON.stringify({ success: true, data: { lines: [snapshot] } }), { status: 200 })
+      // O stream abre e nunca entrega nada.
+      return new Response(new ReadableStream<Uint8Array>({ start: () => undefined }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { useBuildLogStream } = await import('@/features/agentic/hooks/useBuilds')
+    const sink = { reset: vi.fn(), write: vi.fn() }
+    const { result } = renderHook(() => useBuildLogStream('w1', 'b1', sink))
+    await waitFor(() => expect(result.current.view.loaded).toBe(true))
+    expect(sink.reset).toHaveBeenCalledWith('linha 1\nlinha 2\n')
+    expect(result.current.view.status).toBe('running')
   })
 })

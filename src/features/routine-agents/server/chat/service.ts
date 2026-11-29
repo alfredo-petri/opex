@@ -3,7 +3,7 @@ import { getAiProvider } from "@nandobfer/integracoes/modules/integrations/ia/ai
 import { decideAction } from "@/features/opex-agent/server/confirmations"
 import { interruptSession, sendMessage } from "@/features/opex-agent/server/runner"
 import { createSession, deleteSession, getSessionDetail, listSessions, updateSession } from "@/features/opex-agent/server/sessions"
-import { openSessionStream } from "@/features/opex-agent/server/stream"
+import { sessionStreamResponse } from "@/features/opex-agent/server/stream"
 import { DEFAULT_OPEX_AGENT_SETTINGS } from "@/features/opex-agent/schemas"
 import type { OpexClientStatusDto, OpexConfirmationDto, OpexMessageDto, OpexSessionDetailDto, OpexSessionDto } from "@/features/opex-agent/types"
 import { loadAgentDoc } from "../shared"
@@ -66,8 +66,8 @@ export async function interruptRoutineChat(agentId: string, sessionId: string): 
     await interruptSession(sessionId, await scopeOf(agentId))
 }
 
-export async function openRoutineChatStream(agentId: string, sessionId: string, signal: AbortSignal): Promise<Response> {
-    return openSessionStream(sessionId, signal, await scopeOf(agentId))
+export async function openRoutineChatStream(agentId: string, sessionId: string, req: Pick<Request, "url" | "signal">): Promise<Response> {
+    return sessionStreamResponse(req, sessionId, await scopeOf(agentId))
 }
 
 export async function decideRoutineChatAction(agentId: string, actionId: string, decision: "confirm" | "cancel", actorId: string): Promise<OpexConfirmationDto> {

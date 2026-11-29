@@ -38,6 +38,9 @@ function VirtualizedStack({ count, scrollRef, getKey, renderItem, estimateSize, 
         getItemKey: getKey,
         overscan: 8,
         initialRect: { width: 0, height: 600 },
+        // O virtualizador rola até o `initialOffset` ao montar (padrão 0). Partir da posição atual do
+        // contêiner mantém quem já rolou (ex.: a Saída da IA e o chat presos ao fim) onde está (OPE-188).
+        initialOffset: () => scrollRef.current?.scrollTop ?? 0,
     })
     const items = virtualizer.getVirtualItems()
     return (

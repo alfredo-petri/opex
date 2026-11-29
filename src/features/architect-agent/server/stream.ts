@@ -1,9 +1,26 @@
 import { emptyDraft } from "../stream-parser"
 import type { ArchitectStreamLine } from "../types"
 import { getDiagramForStream } from "./diagrams"
-import { subscribeLive } from "./live-hub"
+import { snapshotOf, subscribeLive } from "./live-hub"
 
 const PING_MS = 15_000
+
+type StreamDiagram = Awaited<ReturnType<typeof getDiagramForStream>>
+
+/** Retrato do rascunho gravado (sem geração viva neste processo). */
+function savedSnapshot(diagram: StreamDiagram): ArchitectStreamLine {
+    const graph = diagram.graph ?? diagram.draft ?? emptyDraft()
+    return { type: "snapshot", seq: 0, live: false, graph, progress: { phase: diagram.phase, tools: diagram.tools, nodes: graph.nodes.length, edges: graph.edges.length } }
+}
+
+/**
+ * Retrato do diagrama em JSON (OPE-188, `?snapshot=1`): a mesma primeira linha do stream, da geração viva
+ * ou do rascunho gravado. Inspeções de rede seguram o stream por segundos; o JSON passa assim que termina.
+ */
+export async function diagramStreamSnapshot(diagramId: string): Promise<ArchitectStreamLine> {
+    const diagram = await getDiagramForStream(diagramId)
+    return snapshotOf(diagramId) ?? savedSnapshot(diagram)
+}
 
 /**
  * Stream NDJSON do diagrama ao vivo (`GET /api/architect/diagrams/[id]/stream`): `snapshot` (rascunho
@@ -40,8 +57,7 @@ export async function openDiagramStream(diagramId: string, signal: AbortSignal):
             // Assina antes do retrato: nenhuma operação fica entre os dois.
             const subscription = subscribeLive(diagramId, write)
             if (!subscription) {
-                const graph = diagram.graph ?? diagram.draft ?? emptyDraft()
-                write({ type: "snapshot", seq: 0, live: false, graph, progress: { phase: diagram.phase, tools: diagram.tools, nodes: graph.nodes.length, edges: graph.edges.length } })
+                write(savedSnapshot(diagram))
                 write({ type: "end", state: diagram.state })
                 return
             }

@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { withBasePath } from "@/lib/base-path"
+import { fetchStreamJson } from "@/lib/stream-json"
+import { snapshotUrl, type StreamSnapshot } from "@/features/agentic/stream-query"
 import type { ArchitectGraph } from "../graph"
 import { applyOps } from "../stream-parser"
 import type { ArchitectLiveProgress, ArchitectStreamLine } from "../types"
@@ -64,6 +66,8 @@ export function reduceLiveLine(state: LiveDiagramState, line: ArchitectStreamLin
  * conexão começa pelo retrato; caiu, reconecta sozinho. No `end`, relê as versões da mesa (o grafo
  * final gravado): quando a lista confirma o fim, a tela para de pedir o stream (`diagramId` nulo); se
  * ela ainda diz "gerando" (a versão acabou de ser reiniciada com o mesmo id), o hook reconecta.
+ * OPE-188: o retrato também é pedido em JSON (`?snapshot=1`), em paralelo, e desenha o diagrama enquanto o
+ * stream não entregou nada (inspeções de rede seguram o stream por segundos).
  */
 export function useLiveDiagram(workbenchId: string, diagramId: string | null): LiveDiagramState {
     const queryClient = useQueryClient()
@@ -86,9 +90,19 @@ export function useLiveDiagram(workbenchId: string, diagramId: string | null): L
 
         const connect = async () => {
             controller = new AbortController()
+            const signal = controller.signal
+            // O stream já entregou alguma linha: o retrato em JSON chegou tarde e é descartado.
+            let streamed = false
             armWatchdog()
+            void fetchStreamJson<StreamSnapshot<ArchitectStreamLine>>(snapshotUrl(url), { signal })
+                .then((snapshot) => {
+                    if (disposed || streamed || signal.aborted) return
+                    // Só o retrato: o fim (`end`) continua vindo pelo stream, que decide reconectar ou parar.
+                    update((current) => snapshot.lines.filter((line) => line.type === "snapshot").reduce(reduceLiveLine, current))
+                })
+                .catch(() => undefined)
             try {
-                const res = await fetch(url, { signal: controller.signal, cache: "no-store" })
+                const res = await fetch(url, { signal, cache: "no-store" })
                 if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
                 update((value) => ({ ...value, connected: true }))
                 const reader = res.body.getReader()
@@ -102,6 +116,7 @@ export function useLiveDiagram(workbenchId: string, diagramId: string | null): L
                     const parsed = splitLiveLines(buffer)
                     buffer = parsed.rest
                     if (!parsed.lines.length) continue
+                    streamed = true
                     update((current) => parsed.lines.reduce(reduceLiveLine, current))
                     if (parsed.lines.some((line) => line.type === "end" && line.state !== "running")) ended = true
                 }

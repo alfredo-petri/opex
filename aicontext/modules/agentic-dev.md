@@ -478,6 +478,22 @@ Opex) e a mesa só conclui depois de removê-lo. Pipeline: `preview-backup.ts` (
   as colunas ficam paradas (rolagem e filtros mantidos)
   e só o que mudou faz um fade curto — a mesa ao trocar de tarefa, a lista de tarefas ao trocar de
   central (Framer Motion, sem deslocamento com movimento reduzido).
+- **Troca de mesa instantânea (OPE-188)**: o painel da mesa remonta só pela **tarefa** (a central
+  resolvida depois, em "Todos os projetos", não remonta) e **não espera** a saída da mesa anterior: a
+  nova entra na hora com fade de 0,15 s. No `WorkbenchPane`, o skeleton sai sem espera (as demais
+  trocas de visão animam a saída). A mesa vem do cache da query (`by-task`) e a saída do cache da
+  timeline (ver "Saída ao vivo"), então voltar a uma mesa já vista mostra tudo na hora e atualiza por
+  trás. **Pré-busca:** parar o mouse (120 ms) ou focar uma tarefa com mesa na coluna Tarefas busca a
+  mesa (`usePrefetchWorkbench`, respeita o `staleTime`; o stream não é pré-buscado).
+  **Consultas secundárias da mesa não foram adiadas (decisão registrada):** forks, builds, agendamento do
+  PR, detalhe da tarefa e arquivos disparam juntos na montagem, em paralelo com o stream, e nenhum
+  deles bloqueia o primeiro conteúdo (o skeleton espera só o `by-task`; a Saída espera só o stream ou
+  o cache). Adiá-las atrasaria os rótulos das abas (`Forks (N)`, `Build (N)`) sem ganho medido. Medição
+  (26/11/2026, mesa de 5,4 MB / 4.603 eventos / 1.347 itens, localhost): `by-task` 16 ms; `reset` 15 ms;
+  histórico inteiro 266 ms em 153 pedaços. O gargalo era o navegador: desenhar os 1.347 itens custa
+  ~200–250 ms (`renderToStaticMarkup`) e o código antigo redesenhava a lista inteira a cada pedaço;
+  a janela virtual custa ~3 ms. O stream sai sem compressão (5,4 MB; ~1,36 MB com gzip) — pendência
+  fora desta tarefa (o gzip precisaria de flush por linha para não segurar o ao vivo).
 - **Tempo real (OPE-124)**: a Central se atualiza sozinha, sem recarregar e sem polling. `DevCenterPage`
   monta `useAgenticRealtime` (`agentic-updated` → consultas `["agentic"]`: mesas, fila e mesa aberta;
   `tasks-updated` → fila) e `useTasksRealtime` (`tasks-updated` → lista de tarefas e detalhe das
@@ -1455,15 +1471,80 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
   assiste e é gravado em lote em `agentic_events` (textos seguidos viram um documento; saída de
   ferramenta cortada em 20 mil caracteres guardando o fim). Raciocínio e progresso de ferramenta são
   só ao vivo. O **refinamento de tarefas** reusa este barramento/coleção (chave = id do refinamento).
-- `GET /api/agentic/workbenches/[id]/events` (NDJSON): `reset` + tudo o que foi gravado + ao vivo,
-  `ping` a cada 15 s. Sem buracos: assina, grava o pendente, lê o banco e descarta `seq` repetido.
-  O cliente (`useWorkbenchStream`) reconecta sozinho (3 s; 45 s sem nada = reconectar) e reconstrói
-  com `applyTimelineLine` (`timeline.ts`, puro). Na reconexão do SSE o runner relê as pendências da
+- **Histórico em páginas JSON, ao vivo assinado antes (OPE-188)**: inspeções de rede corporativa (FortiGate, VPN)
+  seguram uma resposta que não termina (o stream NDJSON) e só a entregam segundos depois, de uma vez — o
+  dono media 2 a 4,5 s até o cabeçalho do stream, com o servidor e o Cloudflare respondendo em ~35 ms. Uma
+  resposta comum passa assim que termina. Por isso a rota de eventos tem modos (`stream-query.ts`, puro;
+  `streamQueryOf`/`wantsSnapshot` em `server/stream-mode.ts`, leve; parâmetro inválido ou modos misturados =
+  400 `INVALID_STREAM_QUERY`):
+  - `?history=1&after=N&limit=L`: uma **página** em JSON `{ events, lastSeq, more }` (`historyResponse`: grava o
+    pendente e lê até `limit` eventos de `seq > N`; `after` padrão 0, `limit` padrão 300 e no máximo 1000;
+    `lastSeq` é o maior `seq` da página ou o próprio `after`; mesmo 404 de sempre);
+  - `?live=1`: o NDJSON **só ao vivo**, sem ler o banco: assina, manda `live-from` (o maior `seq` já publicado,
+    lido depois de assinar) e repassa tudo o que for publicado depois, inclusive os eventos transitórios
+    (`reasoning`, `tool-progress`, `pr-watch-step`), que nunca vão para o banco;
+  - `?after=N`: o NDJSON sem `reset`, só com os eventos gravados de `seq > N` (cursor com `seq: { $gt: N }`), o
+    que chegou ao vivo nesse meio-tempo, `ready` e o ao vivo (disponível; a tela usa `?live=1`);
+  - sem parâmetro: o NDJSON completo de sempre (abaixo).
+  O cliente (`useEventStream`) abre a cada conexão, **em paralelo**, o stream `?live=1` e a primeira página do
+  histórico. A primeira página aplica `reset` e já pinta a tela (sem esperar a mesa inteira); as seguintes
+  continuam de `lastSeq`, cada uma com o próprio prazo de 20 s. Tudo o que o ao vivo entrega enquanto isso fica
+  numa fila. Com o histórico pronto e o `live-from` já conhecido: se o histórico ficou antes do `live-from`, as
+  páginas que faltam são lidas **antes** do `ready`, e o `ready` sai junto com a fila (descartando os eventos
+  gravados de `seq` até o último do histórico) — a saída guardada só é trocada pelo histórico completo, sem
+  retroceder. Sem o `live-from` ainda (o stream preso na inspeção de rede), o `ready` sai assim que o histórico
+  acaba; quando o `live-from` chegar, o buraco (se houver) e a fila entram por cima. Depois o ao vivo segue direto. Assim nada se perde entre o histórico e
+  o ao vivo, nem os transitórios publicados durante a carga. Caiu o stream ou falhou uma página: refaz tudo em
+  3 s mantendo a saída exibida. Vale para mesa, forks, refinamento, revisão de PR e bootstrap de projeto
+  (`eventStreamResponse`). Atrás desse intermediário o **ao vivo** continua chegando em rajadas atrasadas; a
+  saída gravada não espera mais por ele. Medição (Chromium atrás de um proxy que segura o NDJSON por 3 s, como
+  o FortiGate, com o histórico ainda numa resposta só): "Carregando a saída…" ia de ~3,0 s a ~1,2–1,4 s na
+  primeira visita, no `next dev` (sem segurar nada o mesmo `next dev` dá ~1,1–1,2 s; o resto é custo do modo
+  dev); o histórico inteiro da maior mesa (5,4 MB, ~1,36 MB com gzip) saía em ~0,2 s — em páginas de 300 eventos
+  a primeira pinta antes.
+- **Outros streams com retrato (OPE-188)**: chat do Agente Opex/Maddox (dono, portal e rotineiros), log do
+  build, diagrama do Arquiteto e log do deploy (Ambientes) começam por um retrato. Cada um aceita
+  `?snapshot=1` (JSON `{ lines }` com as mesmas primeiras linhas do stream: `sessionStreamResponse`,
+  `buildLogSnapshot`, `diagramStreamSnapshot`, `deploySnapshot` — este só lê e não retoma o deploy; o log do
+  deploy é `POST`). O cliente pede o retrato em paralelo ao stream (`fetchStreamJson`, `src/lib/stream-json.ts`)
+  e o aplica só se o stream ainda não entregou nada na conexão; quando a primeira linha do stream chega, ela
+  manda (o retrato dela substitui o do JSON). Fora do escopo: as gerações pontuais por NDJSON (resumo,
+  estimativa, prévia de orçamento) — não têm retrato e chegam no fim atrás desse intermediário.
+- `GET /api/agentic/workbenches/[id]/events` (NDJSON completo): `reset` + tudo o que foi gravado + `ready` + ao
+  vivo, `ping` a cada 15 s. Sem buracos: assina, grava o pendente, manda o `reset`, escreve o histórico
+  **conforme o cursor lê** (`streamWorkbenchEvents`, lotes de 200, sem esperar a mesa inteira), repassa o
+  que chegou ao vivo nesse meio-tempo, manda `ready` (fim do histórico) e só então segue ao vivo,
+  descartando `seq` repetido. Fechar a conexão no meio do histórico para a leitura e fecha o cursor.
+  A rota da mesa só **confere a existência** (`assertWorkbenchExists`, 404 igual ao de sempre): o DTO
+  completo (e o `reconcile`) vem do `by-task`, que a tela sempre busca antes. Forks, refinamento e
+  revisão de PR usam o mesmo `openEventStream` (com `ready`) (OPE-188).
+  O cliente (`useWorkbenchStream`/`useEventStream`) reconecta sozinho (3 s; 45 s sem nada = reconectar) e
+  reconstrói com `applyTimelineLine` (`timeline.ts`, puro), aplicando as linhas uma vez por quadro.
+- **Saída já vista aparece na hora (OPE-188)**: a saída carregada fica em memória na aba
+  (`timeline-cache.ts`, LRU de 12 por URL do stream, sem persistir; exclusão da mesa/descartar o fork
+  esquece). Ao voltar a uma mesa, a Saída mostra a guardada (sem "Carregando a saída…"); o histórico é
+  relido por trás (em JSON) e a tela **troca de uma vez** quando ele chega (`stream-view.ts`, puro: com saída
+  exibida, o `reset` abre uma carga em preparo que vira a exibida no `ready`). A reconexão segue a mesma
+  regra, então não pisca mais o vazio. A tela nunca é remendada a partir do último `seq` visto ao vivo
+  (decisão do dono): textos agrupados no banco e `seq` reaproveitado após reinício duplicariam a saída; o
+  `after` do stream sempre vem do histórico relido.
+- **Saída longa virtualizada (OPE-188)**: `Timeline` desenha a lista por `TimelineList` (`VirtualStack`
+  de `src/components/list`): inteira até 50 itens e virtualizada acima (TanStack Virtual, altura medida
+  por item), em todas as saídas (mesa, forks, refinamento e revisão de PR). `TimelineItemView` é
+  memorizado (só o item alterado redesenha). "Acompanhar o fim" continua: além da mudança da `timeline`,
+  o `useStickToBottom` observa a altura do conteúdo (`contentRef`, `ResizeObserver`) e prende ao fim
+  quando a medição dos itens muda a altura. Só os itens que chegam depois de a lista montar animam a
+  entrada; a saída que já estava pronta aparece parada. Itens que saem da janela voltam com o estado
+  inicial (ferramenta recolhida). Na reconexão do SSE o runner relê as pendências da
   sessão (ver "Reconectar") e a timeline **atualiza o item pelo id** (pergunta/permissão reenviadas
   não duplicam). A queda da conexão do navegador/Pusher é coberta pelo `RealtimeStatusBanner`,
   que invalida as consultas ativas ao reconectar — a pendência persistida reaparece sem clique.
 - Mudanças de etapa/pedidos chegam pelo Pusher (`agentic-updated` em `private-app`, payload
-  `{centralId, workbenchId, taskId}`) → `useAgenticRealtime` invalida as consultas `["agentic"]`. Na Central de desenvolvimento, `useTasksRealtime` também
+  `{centralId, workbenchId, taskId}`) → `useAgenticRealtime` invalida as consultas `["agentic"]` com
+  `cancelRefetch: false` (um evento não cancela e reinicia a busca em andamento, como a da mesa que está
+  abrindo). Com `workbenchId` no payload, as consultas de **outra** mesa (`["agentic","workbench",outraTarefa]`,
+  `["agentic","forks"|"builds",outraMesa]`, regra pura em `realtime-invalidation.ts`) só ficam
+  desatualizadas (`refetchType: "none"`) e são buscadas na próxima visita; o resto recarrega (OPE-188). Na Central de desenvolvimento, `useTasksRealtime` também
   mantém a lista de tarefas atualizada (ver "Central de desenvolvimento", "Tempo real").
 - Tela: cabeçalho (código → página da tarefa, etapa, "ao vivo", custo, branch, worktree, porta,
   prévia, PR), passos (Plano → Implementação → Prévia → Pull Request → Concluída), abas
@@ -1488,12 +1569,16 @@ O agente da mesa (qualquer etapa, fork ou fork de fork, depois de falha, reconex
   de copiar sempre visível no canto superior direito, numa faixa fora da área que rola, à direita do
   citar de cada linha (posição decidida pelo dono no plano da OPE-189, no lugar de "à esquerda do
   citar"; componente compartilhado do `Markdown`; ver `aicontext/use-para-atualizar-tema-e-componentes-ui.md`).
-- **Rolagem da saída** (`useStickToBottom`): a aba "Saída da IA" acompanha o fim do stream sozinha
+- **Rolagem da saída** (`useStickToBottom`, `src/hooks/`, compartilhado com o chat do Agente Opex): a aba
+  "Saída da IA" **abre no fim** (primeira visita e volta à mesa) e acompanha o fim do stream sozinha
   sempre que o conteúdo cresce — inclusive quando um item do **meio** da lista muda (ex.: o fim de
-  um turno) — enquanto o usuário estiver no fim. Ao rolar para cima, o acompanhamento **para** (não
-  volta sozinho) e aparece um botão flutuante **Ir para o final**; ao voltar ao fim ou clicar no
-  botão, o acompanhamento **retoma**. O botão rola suave, desligando o movimento com
-  `prefers-reduced-motion`.
+  um turno) — enquanto o usuário estiver no fim. Só uma rolagem **do usuário** (roda, toque, tecla ou
+  arrastar a barra, até 1 s antes) solta o acompanhamento: o **para** (não volta sozinho) e aparece um
+  botão flutuante **Ir para o final**; ao voltar ao fim ou clicar no botão, o acompanhamento **retoma**.
+  As rolagens que o próprio app faz não soltam e voltam ao fim (OPE-188: o virtualizador do TanStack rola
+  até o `initialOffset`, 0, ao montar, e isso deixava a saída no topo ao voltar à mesa e a ~22 mil px do fim
+  na primeira carga). O `VirtualStack` também parte da rolagem atual do contêiner quando a lista passa de 50
+  itens. O botão rola suave, desligando o movimento com `prefers-reduced-motion`.
 - **Avisos de memória com detalhe** (OPE-139): os avisos de gravação de memória na Saída da IA (mesa e
   forks) — "Memória gravada/editada/fixada/desafixada/reativada/inativada/excluída pelo agente…" (agente
   desenvolvedor e Agente Adversário) e "O Agente Mentor aprendeu com esta mesa…" (OPE-165; os antigos
@@ -1660,8 +1745,8 @@ subagentes: o turno **espera**.
 | `POST /workbenches/[id]/messages` `{text, fileIds?}` | chat durante a execução: a mensagem entra no turno em andamento (409 com a opção desligada ou sem o agente trabalhando) |
 | `POST /workbenches/[id]/permissions/[requestId]` `{decision, message?}` | resposta à permissão |
 | `POST /workbenches/[id]/forms/[formId]` `{answer}` ou `{cancel: true}` | resposta à pergunta |
-| `GET /workbenches/[id]/events` | stream NDJSON |
-| `GET /workbenches/[id]/builds`, `GET /workbenches/[id]/builds/[buildId]/log` | builds da prévia (aba "Build (N)", sem o log) e o log de um build em NDJSON (`snapshot`/`append`/`status`/`ping`) |
+| `GET /workbenches/[id]/events` | saída: `?history=1&after=N&limit=L` uma página JSON `{ events, lastSeq, more }`, `?live=1` NDJSON só ao vivo (começa por `live-from`), `?after=N` NDJSON com o gravado depois do `seq` N e o ao vivo, sem parâmetro o NDJSON completo (OPE-188) |
+| `GET /workbenches/[id]/builds`, `GET /workbenches/[id]/builds/[buildId]/log` | builds da prévia (aba "Build (N)", sem o log) e o log de um build em NDJSON (`snapshot`/`append`/`status`/`ping`; `?snapshot=1`: só o retrato em JSON) |
 | `PUT /workbenches/[id]/preview` `{enabled}` | chave "Gerar prévia" da mesa (desligada = PR automático só nesta mesa; religada em PR aberto gera a prévia na hora) |
 | `PUT /workbenches/[id]/model` `{role, model, variant}` | troca o modelo de um papel da mesa (`refinement` — Agente Refinador, OPE-137 —, `planning`, `implementation`, `build`, `pr`, `fork` — base dos forks da mesa); `model: null` volta ao padrão |
 | `PUT /workbenches/[id]/forks/[forkId]/model` `{model, variant}` | troca o modelo do fork; `model: null` volta ao padrão |
@@ -1702,6 +1787,22 @@ sem faixa de pedidos, folha de pedidos e "Excluir mesa" com a central), `dev-cen
 `RefinementActionBar.test.tsx` e `ForkPanel.test.tsx` (com `matchMedia` simulado; sem ele vale o desktop).
 Coluna Tarefas no celular: `dev-center-mobile.test.ts` (funções puras) e `tasks-pane-mobile.test.tsx` (busca à
 vista, folhas de filtros e quota, motivo e coluna em texto, rolagem ao voltar da mesa e o desktop intacto).
+
+Troca de mesa e Saída (OPE-188): `timeline-cache.test.ts` (LRU e esquecer), `stream-view.test.ts` (progressivo na
+primeira visita, troca no `ready`), `stream-query.test.ts` (modos e URLs), `use-event-stream.test.tsx` (regressão: o
+stream preso não segura a saída; a primeira página pinta antes do resto; o ao vivo e os transitórios publicados
+durante a carga chegam sem repetir o gravado; buraco até o `live-from` lido antes de soltar a fila; saída guardada na
+hora; reconexão sem piscar; falha de página), `__tests__/lib/stream-json.test.ts` (prazo e cancelamento), `event-stream-server.test.ts` (`reset` → histórico → `ready` → ao
+vivo, abortar, só existência da mesa; páginas do `history`, `live` com transitórios, `after`, 400 e 404), `hub.test.ts`
+(cursor, `after` e página),
+`realtime-invalidation.test.ts` e `dev-center-realtime.test.tsx` (invalidação sem cancelar e outra mesa só
+desatualizada), `timeline-virtual.test.tsx` (virtualização acima de 50), `dev-center-switch.test.tsx` (voltar a mesas
+já vistas sem skeleton nem "Carregando a saída…"), `Timeline.test.tsx` (rolagem que não veio do usuário não solta o
+fim) e `__tests__/components/virtual-stack.test.tsx` (lista que vira virtualizada não volta ao topo). Retratos em JSON:
+`build-logs.test.ts` e `build-log-stream-url.test.tsx` (build), `architect-agent/live-stream.test.ts` e
+`live-diagram-hook.test.tsx` (diagrama), `environments/resume.test.ts` e `environments-ui.test.tsx` (deploy),
+`opex-agent/session-stream-snapshot.test.ts`, `use-opex-stream-snapshot.test.tsx` e `opex-message-list-scroll.test.tsx`
+(chat: retrato e abrir no fim).
 
 `__tests__/features/agentic/` (prompts, regras, linha do tempo (dedupe por id), filtros, fila (`queue`),
 criação da central com o seletor de repositório (`create-central-dialog`), mesas em

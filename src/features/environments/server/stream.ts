@@ -2,7 +2,7 @@ import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import type { DeployMetaEvent, DeployStreamEvent } from "../types"
 import { loadDeployEstimate } from "./estimate"
-import { hasLiveDeploy, subscribeDeploy } from "./hub"
+import { deployLogSoFar, hasLiveDeploy, subscribeDeploy } from "./hub"
 import { EnvironmentDeploy, environmentsDb, type IEnvironmentDeploy } from "./models"
 import { ensureDeployResumed } from "./resume"
 
@@ -15,6 +15,25 @@ const PING_MS = 15_000
  * fecha sem `status` — o cliente reconecta. Em andamento, a primeira linha é o `meta` (início e
  * duração estimada) para a barra de progresso da gaveta.
  */
+async function deployMeta(deploy: IEnvironmentDeploy): Promise<DeployMetaEvent> {
+    const estimate = await loadDeployEstimate(deploy)
+    return { type: "meta", startedAt: new Date(deploy.startedAt).toISOString(), serverNow: new Date().toISOString(), estimateMs: estimate.estimateMs, sampleSize: estimate.sampleSize, initial: estimate.initial }
+}
+
+/**
+ * Retrato do deploy em JSON (OPE-188, `?snapshot=1`): `meta` (em andamento), o log até agora e o `status`
+ * final quando já encerrou — as mesmas primeiras linhas do stream. Só lê: quem retoma um deploy
+ * interrompido continua sendo o stream. Inspeções de rede seguram o stream por segundos; o JSON passa na hora.
+ */
+export async function deploySnapshot(deployId: string): Promise<DeployStreamEvent[]> {
+    if (!isValidObjectId(deployId)) throw new DomainError(404, "Deploy não encontrado")
+    await environmentsDb()
+    const saved = await EnvironmentDeploy.findById(deployId).lean<IEnvironmentDeploy>()
+    if (!saved) throw new DomainError(404, "Deploy não encontrado")
+    if (saved.status !== "running") return [{ type: "log", text: saved.log }, { type: "status", status: saved.status, error: saved.error }]
+    return [await deployMeta(saved), { type: "log", text: deployLogSoFar(deployId) ?? saved.log }]
+}
+
 export async function openDeployStream(deployId: string, signal: AbortSignal): Promise<Response> {
     if (!isValidObjectId(deployId)) throw new DomainError(404, "Deploy não encontrado")
     await environmentsDb()
@@ -25,10 +44,7 @@ export async function openDeployStream(deployId: string, signal: AbortSignal): P
     }
     const final = saved
     let meta: DeployMetaEvent | null = null
-    if (final.status === "running") {
-        const estimate = await loadDeployEstimate(final)
-        meta = { type: "meta", startedAt: new Date(final.startedAt).toISOString(), serverNow: new Date().toISOString(), estimateMs: estimate.estimateMs, sampleSize: estimate.sampleSize, initial: estimate.initial }
-    }
+    if (final.status === "running") meta = await deployMeta(final)
     const encoder = new TextEncoder()
     let cleanup = () => {}
     const stream = new ReadableStream<Uint8Array>({

@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { withBasePath } from "@/lib/base-path"
+import { fetchStreamJson } from "@/lib/stream-json"
+import { snapshotUrl, type StreamSnapshot } from "@/features/agentic/stream-query"
 import { applyLiveLine } from "../live-message"
 import type { OpexLiveMessage, OpexSessionStatus, OpexStreamLine } from "../types"
 import { opexSessionKey, opexSessionsKey } from "./useOpexSessions"
@@ -50,7 +52,8 @@ export function reduceStream(state: OpexStreamState, line: OpexStreamLine): Opex
 /**
  * Resposta do agente ao vivo (`GET /api/opex/sessions/[id]/stream`, NDJSON). A cada conexão o
  * servidor manda o retrato do turno em andamento; caiu, reconecta sozinho. No fim do turno recarrega
- * as mensagens gravadas.
+ * as mensagens gravadas. OPE-188: o retrato também é pedido em JSON (`?snapshot=1`), em paralelo, e vale
+ * enquanto o stream não entregou o dele (inspeções de rede seguram o stream por segundos).
  */
 export function useOpexStream(sessionId: string | null): OpexStreamState {
     const queryClient = useQueryClient()
@@ -76,9 +79,19 @@ export function useOpexStream(sessionId: string | null): OpexStreamState {
 
         const connect = async () => {
             controller = new AbortController()
+            const signal = controller.signal
+            // O stream já entregou alguma linha nesta conexão: o retrato em JSON chegou tarde e é descartado.
+            let streamed = false
             armWatchdog()
+            void fetchStreamJson<StreamSnapshot<OpexStreamLine>>(snapshotUrl(url), { signal })
+                .then((snapshot) => {
+                    if (disposed || streamed || signal.aborted) return
+                    setState((current) => ({ id: sessionId, value: snapshot.lines.reduce(reduceStream, current.id === sessionId ? current.value : INITIAL) }))
+                    refresh()
+                })
+                .catch(() => undefined)
             try {
-                const res = await fetch(url, { signal: controller.signal, cache: "no-store" })
+                const res = await fetch(url, { signal, cache: "no-store" })
                 if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
                 setState((current) => ({ id: sessionId, value: { ...(current.id === sessionId ? current.value : INITIAL), connected: true } }))
                 const reader = res.body.getReader()
@@ -93,6 +106,7 @@ export function useOpexStream(sessionId: string | null): OpexStreamState {
                     const parsed = splitLines(buffer)
                     buffer = parsed.rest
                     if (!parsed.lines.length) continue
+                    streamed = true
                     setState((current) => ({ id: sessionId, value: parsed.lines.reduce(reduceStream, current.id === sessionId ? current.value : INITIAL) }))
                     // Reconexão (ou fim de turno): as mensagens gravadas podem ter mudado.
                     if (parsed.lines.some((line) => line.type === "turn-end") || (first && parsed.lines.some((line) => line.type === "snapshot"))) refresh()
