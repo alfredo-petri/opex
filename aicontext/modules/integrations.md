@@ -159,6 +159,24 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   — a sessão do cliente em escopo (ou o dono em pré-visualização); `private-repo-recents-{ator}` — só o
   próprio ator, dono (`local`) ou usuário de cliente (ver `modules/repository-recency.md`). Qualquer
   outro canal é negado.
+- **Espaço de nomes por instância** (OPE-226): várias instâncias do Opex (e outros apps da biblioteca)
+  dividem o mesmo app do Soketi, com o mesmo key/secret. Sem prefixo, o `status-updated` do agendador de
+  uma instância (integração não configurada lá → `error`) pintava de vermelho a lista aberta na outra, e
+  todo `private-app` vazava entre elas. Por isso o **nome físico** do canal é `private-<ns>.<resto>`
+  (ex.: `private-app` → `private-4c5a2b52ca.app`), com `ns` = 10 primeiros hex do SHA-256 do **nome do
+  banco** do `MONGODB_URI` (`src/lib/pusher/server-namespace.ts`; o nome do banco não vai ao navegador).
+  As prévias usam o banco da produção e ficam no mesmo espaço. Os nomes lógicos (`appChannel()`,
+  `integrationDebugChannel()`...) e as regras de `channel-auth.ts` não mudam: o prefixo é aplicado só no
+  transporte (funções puras em `src/lib/pusher/namespace.ts`):
+  - publicação: `publishToChannels` (todo `publishAppEvent`/`publishClientEvent`), o `realtime.trigger`
+    injetado na central (`src/lib/integrations/runtime.ts`: status, debug e eventos das integrações) e
+    os logs de debug de plugin (`src/features/plugins/server/logs.ts`). Não há outro `trigger`;
+  - assinatura: `acquireChannel`/`releaseChannel` recebem o nome lógico e assinam o físico; o `ns` chega
+    ao navegador pelo `PusherConfigBridge` (campo `namespace` da config pública, montado no layout raiz);
+  - autorização: `/api/pusher/auth` tira o prefixo do próprio `ns`, aplica `isChannelAuthorized` ao
+    nome lógico e assina o físico; canal de outra instância ou sem prefixo → **403**.
+  - O segredo do Soketi continua compartilhado: o prefixo impede o vazamento acidental; o isolamento
+    total entre instâncias de pessoas diferentes é um app próprio no Soketi para cada uma.
 
 ### Tela de listagem (`/integracoes`)
 

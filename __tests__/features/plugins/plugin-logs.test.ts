@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * Logs de debug dos plugins (OPE-172): cada linha vai para `plugin_logs`, com chaves sensíveis
- * mascaradas, e sai agrupada pelo Pusher em `private-plugin-{id}` (`plugin-debug`). A leitura devolve
+ * mascaradas, e sai agrupada pelo Pusher em `private-plugin-{id}` (`plugin-debug`), no espaço de nomes da
+ * instância (OPE-226). A leitura devolve
  * do mais antigo ao mais novo e respeita o `after`. Erro de interface fica limitado a 4 KB.
  */
 
@@ -42,7 +43,8 @@ describe('logs de debug dos plugins', () => {
     expect(mocks.docs[0]).toMatchObject({ pluginId: 'relogio', channel: 'preview', level: 'info', message: 'Chamou a API' })
     expect(JSON.stringify(mocks.docs[0]!.data)).not.toContain('segredo-123')
     await vi.advanceTimersByTimeAsync(600)
-    expect(mocks.trigger).toHaveBeenCalledWith('private-plugin-relogio', 'plugin-debug', { entries: [expect.objectContaining({ message: 'Chamou a API', channel: 'preview' })] })
+    // Nome físico no espaço de nomes da instância (OPE-226; banco `opex-test` do setup).
+    expect(mocks.trigger).toHaveBeenCalledWith('private-132397eb5f.plugin-relogio', 'plugin-debug', { entries: [expect.objectContaining({ message: 'Chamou a API', channel: 'preview' })] })
   })
 
   it('a leitura vem do mais antigo ao mais novo e respeita o after', async () => {

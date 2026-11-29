@@ -33,10 +33,12 @@ describe('runIntegrationTest — status em tempo real (issue #604)', () => {
   it('publica início (checking) e fim com o status gravado, no canal privado da integração', async () => {
     await runIntegrationTest('crons', { source: 'manual', testers: { crons: async () => 'Crons ok' } })
 
+    // Canal físico no espaço de nomes da instância (OPE-226; banco `opex-test` do setup): o status de uma
+    // instância não chega à lista de outra no mesmo Soketi.
     expect(mocks.trigger).toHaveBeenCalledTimes(2)
-    expect(mocks.trigger.mock.calls[0]).toEqual(['private-integration-crons', 'status-updated', { id: 'crons', checking: true }])
+    expect(mocks.trigger.mock.calls[0]).toEqual(['private-132397eb5f.integration-crons', 'status-updated', { id: 'crons', checking: true }])
     const [channel, event, payload] = mocks.trigger.mock.calls[1] as unknown as [string, string, { checking: boolean; health: Record<string, unknown> }]
-    expect(channel).toBe('private-integration-crons')
+    expect(channel).toBe('private-132397eb5f.integration-crons')
     expect(event).toBe('status-updated')
     expect(payload.checking).toBe(false)
     expect(payload.health).toMatchObject({ status: 'ok', message: 'Crons ok', source: 'manual', checking: false })

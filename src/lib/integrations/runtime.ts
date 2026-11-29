@@ -7,6 +7,7 @@ import * as instance from "@/lib/instance"
 import { getLocalUser } from "@/lib/local-user"
 import * as appLogger from "@/lib/logger"
 import * as appChannels from "@/lib/pusher/channels"
+import { serverChannel } from "@/lib/pusher/server-namespace"
 import { pusherRealtime } from "@nandobfer/integracoes/pusher/server"
 import type { AcaoAuditoria } from "@/lib/db/models/AuditLog"
 import { integrationsRegistry, type IntegrationId } from "@/features/integrations/registry/definitions"
@@ -73,7 +74,12 @@ export const integrations = createIntegrationsServer<IntegrationConfigMap>({
     },
     audit: (entry) => recordAudit({ ...entry, acao: entry.acao as AcaoAuditoria }),
     logger: centralLogger(),
-    realtime: { ...pusherRealtime, publishAppEvent: (event, payload) => appChannels.publishAppEvent(event as never, payload as never) },
+    // Canais da central no espaço de nomes da instância (OPE-226): status, debug e eventos das integrações.
+    realtime: {
+        ...pusherRealtime,
+        trigger: (channel, event, data) => pusherRealtime.trigger(serverChannel(channel), event, data),
+        publishAppEvent: (event, payload) => appChannels.publishAppEvent(event as never, payload as never),
+    },
     // O acesso é barrado antes pelo middleware (sessão do dono); toda ação é do usuário local.
     authorize: async () => ({ id: getLocalUser().id }),
     basePath: process.env.NEXT_PUBLIC_BASE_PATH,
