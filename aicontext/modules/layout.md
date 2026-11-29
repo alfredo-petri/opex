@@ -149,7 +149,7 @@ senha única (ver `modules/auth.md`): a tela `/login` fica **fora do shell**.
     `<button>` nativo: Enter e Espaço ativam, `aria-label`/`title` com o rótulo e foco visível.
   - O clique fecha o painel, chama `onNavigate` (fecha a gaveta do celular) e navega por
     `navigateToIntegrationTab` (`src/features/integrations/tab-navigation.ts`): em outra página, `router.push(href)`;
-    já estando em `/integracoes/ia`, pede a aba pelo próprio botão dela (`#integration-tab-<aba>`), ou seja, pelo
+    já estando em `/integracoes/ia` (comparado com o `basePath` aplicado, `withBasePath`), pede a aba pelo próprio botão dela (`#integration-tab-<aba>`), ou seja, pelo
     `requestTab` da lib — com alterações não salvas abre "Descartar alterações?" e mantém a aba, o rascunho e a
     URL até confirmar. O clique no restante do item continua indo à página do agente.
   - Tab alcança o botão de cada linha; as setas ↑/↓ continuam percorrendo só os links.

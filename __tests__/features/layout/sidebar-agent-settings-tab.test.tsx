@@ -6,10 +6,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Bot, Orbit } from "lucide-react"
 import { framerMotionMock } from "../../helpers/framer-motion"
 
-const mocks = vi.hoisted(() => ({ push: vi.fn() }))
+const mocks = vi.hoisted(() => ({ push: vi.fn(), basePath: "" }))
 
 vi.mock("framer-motion", () => framerMotionMock())
 vi.mock("next/navigation", () => ({ usePathname: () => window.location.pathname, useRouter: () => ({ push: mocks.push }) }))
+vi.mock("@/lib/base-path", async (importOriginal) => {
+    const actual = (await importOriginal()) as Record<string, unknown>
+    return {
+        ...actual,
+        get BASE_PATH() {
+            return mocks.basePath
+        },
+    }
+})
 vi.mock("next/link", () => ({
     default: ({ children, href, ...props }: { children: React.ReactNode; href: string } & Record<string, unknown>) => (
         <a href={href} {...props}>
@@ -80,6 +89,7 @@ const search = () => new URLSearchParams(window.location.search).get("aba")
 
 beforeEach(() => {
     mocks.push.mockReset()
+    mocks.basePath = ""
     window.history.replaceState(null, "", "/integracoes/ia?aba=agente-opex")
 })
 afterEach(() => {
@@ -125,6 +135,40 @@ describe("OPE-229: atalho de configurações do agente estando já em /integraco
         expect(search()).toBe("agente-maddox")
         expect(screen.getByRole("tab", { name: "Maddox" }).getAttribute("aria-selected")).toBe("true")
         expect(mocks.push).not.toHaveBeenCalled()
+    })
+
+    it("com basePath (app publicado em /opex), o rascunho também pede confirmação; cancelar preserva aba, URL e rascunho", async () => {
+        mocks.basePath = "/opex"
+        window.history.replaceState(null, "", "/opex/integracoes/ia?aba=agente-opex")
+        renderApp()
+        fireEvent.change(screen.getByRole("textbox", { name: "Instruções agente-opex" }), { target: { value: "rascunho" } })
+
+        clickSettings("Configurações do agente Maddox")
+        const dialog = await screen.findByRole("alertdialog")
+        expect(within(dialog).getByText("Descartar alterações?")).toBeTruthy()
+        expect(mocks.push).not.toHaveBeenCalled()
+
+        fireEvent.click(within(dialog).getByRole("button", { name: "Cancelar" }))
+        await act(async () => undefined)
+        expect(screen.queryByRole("alertdialog")).toBeNull()
+        expect(window.location.pathname).toBe("/opex/integracoes/ia")
+        expect(search()).toBe("agente-opex")
+        expect(screen.getByRole("tab", { name: "Opex" }).getAttribute("aria-selected")).toBe("true")
+        expect((screen.getByRole("textbox", { name: "Instruções agente-opex" }) as HTMLTextAreaElement).value).toBe("rascunho")
+    })
+
+    it("com basePath, em outra página, navega pelo router com o caminho lógico", () => {
+        mocks.basePath = "/opex"
+        window.history.replaceState(null, "", "/opex/agente-opex")
+        render(
+            <nav aria-label="Menu principal">
+                <ul>
+                    <SidebarNavGroup group={AGENTS} activeHref="/agente-opex" collapsed reduceMotion />
+                </ul>
+            </nav>,
+        )
+        clickSettings("Configurações do agente Maddox")
+        expect(mocks.push).toHaveBeenCalledWith("/integracoes/ia?aba=agente-maddox")
     })
 
     it("em outra página, navega pelo router para a aba do agente", () => {
