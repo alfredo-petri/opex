@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
         },
         credential: { list: vi.fn(), activate: vi.fn(), update: vi.fn(), remove: vi.fn() },
         provider: { list: vi.fn() },
+        rpc: { call: vi.fn() },
     },
     audit: vi.fn(),
     publish: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(async () => undefined) }))
 
 import { DomainError } from "@/lib/api/route"
 import { OPENCODE_ACCOUNTS_UPDATED_EVENT } from "@/features/opencode-accounts/constants"
-import { activateAccount, connectWithKey, listAuthProviders, oauthStatus, removeAccount, startOauth, toDomainError } from "@/features/opencode-accounts/server/service"
+import { activateAccount, connectWithKey, listAuthProviders, oauthStatus, removeAccount, runOpencodeAccountsRefresh, setAccountOrder, setAccountSelected, startOauth, toDomainError } from "@/features/opencode-accounts/server/service"
 
 const KEY = "sk-ant-NAO-PODE-VAZAR"
 const anthropic = { id: "anthropic", name: "Anthropic", methods: [{ type: "key" }, { id: "claude-max", type: "oauth", label: "Claude Pro/Max" }, { id: "device", type: "oauth", label: "Dispositivo" }], connections: [] }
@@ -42,6 +43,123 @@ beforeEach(() => {
     mocks.client.integration.list.mockResolvedValue({ data: [anthropic] })
     mocks.client.provider.list.mockResolvedValue({ data: [] })
     mocks.client.credential.list.mockResolvedValue([existing])
+    // Por padrão o opencode-multiaccount não está instalado (método RPC inexistente).
+    mocks.client.rpc.call.mockRejectedValue({ _tag: "RpcError", type: "rpc.unavailable", message: "RPC not found" })
+})
+
+const NOW = 1_800_000_000_000
+const rotationState = (overrides: Record<string, unknown> = {}) => ({ integrationID: "anthropic", configured: true, order: ["cred_new", "cred_old"], excluded: ["cred_new"], activeID: "cred_old", cooldowns: [], ...overrides })
+const rpcReturns = (handlers: Record<string, (input: Record<string, unknown>) => unknown>) =>
+    mocks.client.rpc.call.mockImplementation(async ({ method, input }: { method: string; input: Record<string, unknown> }) => {
+        const handler = handlers[method]
+        if (!handler) throw { _tag: "RpcError", type: "rpc.method_not_found", message: method }
+        return { output: handler(input) }
+    })
+
+describe("rotação do opencode-multiaccount", () => {
+    beforeEach(() => mocks.client.credential.list.mockResolvedValue([existing, created]))
+
+    it("sem o plugin, a lista continua e a rotação fica indisponível", async () => {
+        const rows = await listAuthProviders()
+        expect(rows[0]!.rotation.available).toBe(false)
+        expect(rows[0]!.accounts.map((account) => account.id)).toEqual(["cred_old", "cred_new"])
+    })
+
+    it("com o plugin, a lista segue a ordem e as contas em uso, sem location", async () => {
+        rpcReturns({ state: () => ({ version: "0.3.0", integrations: [rotationState()] }) })
+        const rows = await listAuthProviders()
+        expect(mocks.client.rpc.call).toHaveBeenCalledWith({ rpcID: "nandobfer.opencode-multiaccount", method: "state", input: {} }, expect.anything())
+        expect(rows[0]!.rotation.available).toBe(true)
+        expect(rows[0]!.accounts.map((account) => [account.id, account.inRotation])).toEqual([
+            ["cred_new", false],
+            ["cred_old", true],
+        ])
+    })
+
+    it("grava a ordem, audita os nomes e avisa a tela", async () => {
+        rpcReturns({ state: () => ({ version: "0.3.0", integrations: [rotationState()] }), setOrder: (input) => rotationState({ order: input.order }) })
+        await setAccountOrder("anthropic", ["cred_old", "cred_new"])
+        expect(mocks.client.rpc.call).toHaveBeenCalledWith(expect.objectContaining({ method: "setOrder", input: { integrationID: "anthropic", order: ["cred_old", "cred_new"] } }), expect.anything())
+        expect(mocks.audit.mock.calls[0]![0]).toMatchObject({ antes: { ordem: ["Nova", "Antiga"] }, depois: { ordem: ["Antiga", "Nova"] } })
+        expect(mocks.publish).toHaveBeenCalledWith(OPENCODE_ACCOUNTS_UPDATED_EVENT, { integrationId: "anthropic" })
+        expect(JSON.stringify(mocks.audit.mock.calls)).not.toContain(KEY)
+    })
+
+    it("ordem com conta de outro provider responde 404 sem chamar o plugin", async () => {
+        await expect(setAccountOrder("anthropic", ["cred_zzz"])).rejects.toMatchObject({ status: 404 })
+        expect(mocks.client.rpc.call).not.toHaveBeenCalledWith(expect.objectContaining({ method: "setOrder" }), expect.anything())
+    })
+
+    it("tirar a ativa de uso vira 409 em pt-BR, sem auditoria nem evento", async () => {
+        mocks.client.rpc.call.mockRejectedValue({ _tag: "RpcError", type: "active_credential", message: "x", data: { credentialID: "cred_old" } })
+        await expect(setAccountSelected("cred_old", false)).rejects.toMatchObject({ status: 409, code: "OPENCODE_ROTATION_ACTIVE", message: expect.stringMatching(/conta ativa/) })
+        expect(mocks.audit).not.toHaveBeenCalled()
+        expect(mocks.publish).not.toHaveBeenCalled()
+    })
+
+    it("sem o plugin, gravar a rotação responde 409 com o aviso", async () => {
+        await expect(setAccountSelected("cred_new", true)).rejects.toMatchObject({ status: 409, code: "OPENCODE_ROTATION_UNAVAILABLE" })
+    })
+
+    it("usar agora uma conta fora da rotação a põe em uso antes de ativar", async () => {
+        const calls: string[] = []
+        rpcReturns({
+            state: () => ({ version: "0.3.0", integrations: [rotationState()] }),
+            setSelected: (input) => {
+                calls.push(`setSelected:${String(input.credentialID)}:${String(input.selected)}`)
+                return rotationState({ excluded: [] })
+            },
+        })
+        mocks.client.credential.activate.mockImplementation(async () => calls.push("activate"))
+        await activateAccount("cred_new")
+        expect(calls).toEqual(["setSelected:cred_new:true", "activate"])
+    })
+
+    it("usar agora que falha no OpenCode devolve a conta para fora da rotação", async () => {
+        let excluded = ["cred_new"]
+        rpcReturns({
+            state: () => ({ version: "0.3.0", integrations: [rotationState({ excluded })] }),
+            setSelected: (input) => {
+                excluded = input.selected ? excluded.filter((id) => id !== input.credentialID) : [...excluded, String(input.credentialID)]
+                return rotationState({ excluded })
+            },
+        })
+        mocks.client.credential.activate.mockRejectedValueOnce({ _tag: "InvalidRequestError", message: "recusada" })
+        await expect(activateAccount("cred_new")).rejects.toMatchObject({ status: 400 })
+        expect(excluded).toEqual(["cred_new"])
+        expect(mocks.audit).not.toHaveBeenCalled()
+        expect(mocks.publish).not.toHaveBeenCalled()
+    })
+
+    it("audita o estado real da seleção e ignora pedidos repetidos", async () => {
+        let excluded = ["cred_new"]
+        rpcReturns({
+            state: () => ({ version: "0.3.0", integrations: [rotationState({ excluded })] }),
+            setSelected: (input) => {
+                excluded = input.selected ? excluded.filter((id) => id !== input.credentialID) : [...new Set([...excluded, String(input.credentialID)])]
+                return rotationState({ excluded })
+            },
+        })
+        await setAccountSelected("cred_new", true)
+        expect(mocks.audit).toHaveBeenCalledTimes(1)
+        expect(mocks.audit.mock.calls[0]![0]).toMatchObject({ antes: { emUso: false }, depois: { emUso: true } })
+        // Repetido (timeout ou aba desatualizada): nada mudou, nada é auditado.
+        await setAccountSelected("cred_new", true)
+        expect(mocks.audit).toHaveBeenCalledTimes(1)
+        expect(mocks.publish).toHaveBeenCalledTimes(1)
+    })
+
+    it("a rotina só avisa os providers cuja rotação mudou", async () => {
+        let state = rotationState()
+        rpcReturns({ state: () => ({ version: "0.3.0", integrations: [state] }) })
+        await runOpencodeAccountsRefresh(NOW)
+        await runOpencodeAccountsRefresh(NOW)
+        expect(mocks.publish).not.toHaveBeenCalled()
+        state = rotationState({ cooldowns: [{ credentialID: "cred_old", until: NOW + 60_000, source: "default" }] })
+        expect(await runOpencodeAccountsRefresh(NOW)).toMatch(/1 provider/)
+        expect(mocks.publish).toHaveBeenCalledTimes(1)
+        expect(mocks.publish).toHaveBeenCalledWith(OPENCODE_ACCOUNTS_UPDATED_EVENT, { integrationId: "anthropic" })
+    })
 })
 
 describe("listAuthProviders", () => {

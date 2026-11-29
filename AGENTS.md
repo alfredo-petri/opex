@@ -250,6 +250,10 @@ sem pedido explícito.
   log do deploy pelo stream do ambiente (ver `aicontext/modules/project-bootstrap.md`).
 - Tokens de sistema da API interna: `api-tokens-updated` (`{ id }`) em `private-app` ao gerar, editar
   escopos ou revogar.
+- Contas dos providers do OpenCode: `opencode-accounts-updated` (`{ integrationId }`) em `private-app` a cada
+  mudança feita pelo app (adicionar, ativar, renomear, remover, ordem e contas em uso da rotação) e pela rotina
+  `opencode-accounts-refresh` (15 s) quando a rotação do opencode-multiaccount muda (cooldown, ativa trocada no
+  429 ou no TUI; OPE-224, ver `aicontext/modules/ai.md`, "Contas dos providers do OpenCode").
 - Custos de IA (OPE-203): `ai-billing-updated` (`{ kind: "fx" | "subscription-days" }`) em `private-app` quando as
   rotinas `fx-ptax-daily` ou `ai-subscription-days` (ou o preenchimento sob demanda) gravam PTAX ou uso diário das
   assinaturas; as telas dos rotineiros também releem os custos em `ai-provider-keys-updated` (plano da chave) e

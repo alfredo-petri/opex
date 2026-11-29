@@ -375,7 +375,9 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   minuto e sem debug a cada execução (só falhas). O tick de minuto ignora essas rotinas; o
   `/api/routines/scheduler-tick` roda os dois. No editor, a unidade "segundos" só aparece nas rotinas
   (`ScheduleEditor allowSeconds`, no `CronJobsEditor`); o agendamento do Engramind recusa segundos.
-  Hoje usada por `host-metrics-refresh` (10 s, recursos do servidor — `modules/host-metrics.md`).
+  Hoje usada por `host-metrics-refresh` (10 s, recursos do servidor — `modules/host-metrics.md`) e
+  `opencode-accounts-refresh` (15 s, rotação das contas do OpenCode — `modules/ai.md`, "Contas dos providers do
+  OpenCode"; na grade de 10 s, roda a cada 15–20 s).
 - Rotinas **HTTP** chamam `POST {URL interna}{path}` com `Bearer {cron secret}`. URL interna =
   campo "URL base interna" ou `http://127.0.0.1:${PORT}` (padrão 3100).
 - **Executar agora** (com confirmação): executa a versão salva, só reivindica o lease

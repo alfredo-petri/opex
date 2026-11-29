@@ -29,6 +29,8 @@ export const BUILDER_MACHINE_CLEANUP_JOB_ID = "builder-machine-cleanup"
 export const OPENCODE_QUOTA_JOB_ID = "opencode-quota-refresh"
 /** Lê CPU, RAM, swap e disco da máquina do OpenCode (RPC do opencode-htop ou shell) e avisa a tela quando muda. */
 export const HOST_METRICS_JOB_ID = "host-metrics-refresh"
+/** Lê a rotação das contas do OpenCode (RPC do opencode-multiaccount) e avisa a tela quando muda (OPE-224). */
+export const OPENCODE_ACCOUNTS_JOB_ID = "opencode-accounts-refresh"
 /** Engramind (OPE-192): reprocessa as gravações de memória que ficaram na fila com o Engramind fora do ar. */
 export const ENGRAMIND_PENDING_WRITES_JOB_ID = "engramind-pending-writes"
 /** Ambientes: mantém as últimas tags de cada ambiente no registry e roda o garbage-collect. */
@@ -74,6 +76,7 @@ export const OPEX_CRON_JOBS: readonly CronJobDeclaration[] = [
     aiJob(FX_PTAX_JOB_ID),
     aiJob(AI_SUBSCRIPTION_DAYS_JOB_ID),
     internal(HOST_METRICS_JOB_ID, "Ler CPU, RAM, swap e disco do servidor (opencode-htop)", { type: "interval", seconds: 10 }, true),
+    internal(OPENCODE_ACCOUNTS_JOB_ID, "Atualizar a rotação das contas do OpenCode (opencode-multiaccount)", { type: "interval", seconds: 15 }, true),
     // Ligada ao ativar a integração Builder Machine; some de Crons com ela desativada.
     internal(BUILDER_MACHINE_CLEANUP_JOB_ID, "Limpar imagens órfãs e cache do builder do PC (Builder Machine)", { type: "daily", time: "03:00" }, false, {}, { integration: "builder_machine" }),
     internal(ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID, "Limpar tags antigas do registry dos ambientes (Ambientes)", { type: "daily", time: "04:00" }, false),

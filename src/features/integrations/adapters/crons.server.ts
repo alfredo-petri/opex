@@ -11,6 +11,7 @@ import {
     ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID,
     GITHUB_ISSUE_SYNC_JOB_ID,
     HOST_METRICS_JOB_ID,
+    OPENCODE_ACCOUNTS_JOB_ID,
     MADDOX_AGENT_SESSIONS_CLEANUP_JOB_ID,
     OPENCODE_QUOTA_JOB_ID,
     OPENCODE_SESSIONS_CLEANUP_JOB_ID,
@@ -63,6 +64,7 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
     [ENVIRONMENTS_REGISTRY_CLEANUP_JOB_ID]: async () => (await import("@/features/environments/server/registry")).runRegistryCleanup(),
     [OPENCODE_QUOTA_JOB_ID]: async () => (await import("@/features/opencode-quota/server/service")).runOpencodeQuotaRefresh(),
     [HOST_METRICS_JOB_ID]: async () => (await import("@/features/host-metrics/server/service")).runHostMetricsRefresh(),
+    [OPENCODE_ACCOUNTS_JOB_ID]: async () => (await import("@/features/opencode-accounts/server/service")).runOpencodeAccountsRefresh(),
     [ENGRAMIND_PENDING_WRITES_JOB_ID]: async () => {
         const result = await (await import("@/features/engramind/server/pending-writes")).flushPendingWrites()
         return `${result.done} gravada(s), ${result.failed} descartada(s), ${result.remaining} pendente(s)`

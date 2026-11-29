@@ -9,8 +9,9 @@ import { dbConnect } from "@/lib/db"
 import { getLocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import { OPENCODE_ACCOUNTS_AUDIT_ENTITY, OPENCODE_ACCOUNTS_UPDATED_EVENT } from "../constants"
-import { cleanFormAnswer, defaultFormAnswer, formAnswerSchema, mergeAuthProviders, usesLocalCallback } from "../logic"
+import { OPENCODE_ACCOUNTS_AUDIT_ENTITY, OPENCODE_ACCOUNTS_UPDATED_EVENT, ROTATION_UNAVAILABLE_MESSAGE } from "../constants"
+import { cleanFormAnswer, defaultFormAnswer, formAnswerSchema, mergeAuthProviders, rotationFingerprint, usesLocalCallback, type RotationSnapshot } from "../logic"
+import { MultiaccountRpcFailure, readRotationStates, writeRotationOrder, writeRotationSelection } from "./multiaccount-rpc"
 import type {
     CommandStartInput,
     KeyConnectInput,
@@ -125,14 +126,98 @@ async function settleNewAccount(session: Session, integrationId: string, beforeI
     await announce({ integrationId, entityId: newest?.id ?? integrationId, action: AcaoAuditoria.CRIAR, after: { provider: integrationId, conta: newest?.label ?? null, metodo: method, tipoLogin: methodLabel, selecionada: Boolean(newest) } })
 }
 
+/**
+ * Estado da rotação pelo RPC do opencode-multiaccount. Nunca derruba a lista: plugin ausente, antigo ou
+ * com falha vira `available: false` (a aba volta para "uma conta ativa").
+ */
+async function readRotation(session: Session): Promise<RotationSnapshot> {
+    try {
+        return { available: true, states: await readRotationStates(session.client) }
+    } catch (error) {
+        const kind = error instanceof MultiaccountRpcFailure ? error.detail.kind : "failed"
+        if (kind !== "unavailable") log.warn({ action: "rotation.state", kind }, "[opencode-accounts] Falha ao ler a rotação do opencode-multiaccount")
+        return { available: false, states: [] }
+    }
+}
+
+/** Erro do RPC do plugin → `DomainError` em pt-BR. */
+export function toRotationDomainError(error: unknown): DomainError {
+    if (!(error instanceof MultiaccountRpcFailure)) return toDomainError(error)
+    const { detail } = error
+    if (detail.kind === "unavailable") return new DomainError(409, ROTATION_UNAVAILABLE_MESSAGE, "OPENCODE_ROTATION_UNAVAILABLE")
+    if (detail.kind === "failed") return new DomainError(502, "O OpenCode não respondeu ao plugin opencode-multiaccount: tente de novo", "OPENCODE_ROTATION_FAILED")
+    if (detail.type === "active_credential") return new DomainError(409, "Esta é a conta ativa: use outra conta antes de tirá-la da rotação", "OPENCODE_ROTATION_ACTIVE")
+    if (detail.type === "last_credential") return new DomainError(409, "O provider ficaria sem nenhuma conta em uso", "OPENCODE_ROTATION_LAST")
+    if (detail.type === "unknown_integration") return new DomainError(404, "Provider não encontrado no OpenCode", "OPENCODE_PROVIDER_NOT_FOUND")
+    return new DomainError(404, "Conta não encontrada no OpenCode", "OPENCODE_ACCOUNT_NOT_FOUND")
+}
+
+async function rotationCall<T>(action: string, run: () => Promise<T>): Promise<T> {
+    try {
+        return await run()
+    } catch (error) {
+        const domain = toRotationDomainError(error)
+        if (domain.status >= 500) log.warn({ action, code: domain.code }, "[opencode-accounts] Falha no opencode-multiaccount")
+        throw domain
+    }
+}
+
 export async function listAuthProviders(): Promise<OpencodeAuthProviderDto[]> {
     const session = await openSession()
-    const [integrations, credentials, providers] = await Promise.all([
+    const [integrations, credentials, providers, rotation] = await Promise.all([
         call("integration.list", () => session.client.integration.list({ location: session.location })),
         listCredentials(session),
         call("provider.list", () => session.client.provider.list({ location: session.location })).catch(() => ({ data: [] })),
+        readRotation(session),
     ])
-    return mergeAuthProviders(integrations.data, credentials, providers.data)
+    return mergeAuthProviders(integrations.data, credentials, providers.data, rotation)
+}
+
+/** Nova ordem da rotação das contas de um provider (todas as contas dele, na ordem da lista). */
+export async function setAccountOrder(integrationId: string, order: readonly string[]): Promise<void> {
+    const session = await openSession()
+    const credentials = (await listCredentials(session)).filter((item) => item.integrationID === integrationId)
+    const labels = new Map(credentials.map((item) => [item.id, item.label]))
+    if (order.some((id) => !labels.has(id))) throw new DomainError(404, "Conta não encontrada no OpenCode", "OPENCODE_ACCOUNT_NOT_FOUND")
+    const before = (await readRotation(session)).states.find((state) => state.integrationID === integrationId)
+    const state = await rotationCall("rotation.setOrder", () => writeRotationOrder(session.client, integrationId, order))
+    const named = (ids: readonly string[]) => ids.map((id) => labels.get(id) ?? id)
+    await announce({ integrationId, entityId: integrationId, action: AcaoAuditoria.ATUALIZAR, before: { provider: integrationId, ordem: before ? named(before.order) : null }, after: { provider: integrationId, ordem: named(state.order) } })
+}
+
+/** Põe ou tira uma conta da rotação. Tirar a ativa ou a última em uso é recusado (409). */
+export async function setAccountSelected(credentialId: string, selected: boolean): Promise<void> {
+    const session = await openSession()
+    const credential = await findCredential(session, credentialId)
+    const before = (await readRotation(session)).states.find((state) => state.integrationID === credential.integrationID)
+    const state = await rotationCall("rotation.setSelected", () => writeRotationSelection(session.client, credential.integrationID, credentialId, selected))
+    // Estado real antes e depois (lidos do plugin): repetir o pedido não registra uma transição que não houve.
+    const wasInUse = before ? !before.excluded.includes(credentialId) : null
+    const inUse = !state.excluded.includes(credentialId)
+    if (wasInUse === inUse) return
+    await announce({ integrationId: credential.integrationID, entityId: credentialId, action: AcaoAuditoria.ATUALIZAR, before: { provider: credential.integrationID, conta: credential.label, emUso: wasInUse }, after: { provider: credential.integrationID, conta: credential.label, emUso: inUse } })
+}
+
+const globalForRefresh = globalThis as unknown as { opencodeAccountsFingerprints?: Map<string, string> }
+
+/**
+ * Rotina `opencode-accounts-refresh`: lê a rotação (cooldowns, ativa trocada no TUI ou pelo 429) e
+ * publica `opencode-accounts-updated` só para os providers que mudaram desde a leitura anterior.
+ */
+export async function runOpencodeAccountsRefresh(now = Date.now()): Promise<string> {
+    const session = await openSession()
+    const rotation = await readRotation(session)
+    const next = new Map<string, string>(
+        rotation.available ? rotation.states.map((state) => [state.integrationID, rotationFingerprint({ available: true, states: [state] }, now)]) : [["*", rotationFingerprint(rotation, now)]],
+    )
+    const previous = globalForRefresh.opencodeAccountsFingerprints
+    globalForRefresh.opencodeAccountsFingerprints = next
+    if (!previous) return rotation.available ? "Estado da rotação lido" : "opencode-multiaccount indisponível"
+    const changed = new Set<string>()
+    for (const [id, print] of next) if (previous.get(id) !== print) changed.add(id)
+    for (const id of previous.keys()) if (!next.has(id)) changed.add(id)
+    for (const id of changed) await publishAppEvent(OPENCODE_ACCOUNTS_UPDATED_EVENT, { integrationId: id })
+    return changed.size ? `${changed.size} provider(s) com a rotação alterada` : "Sem mudanças na rotação"
 }
 
 export async function connectWithKey(integrationId: string, input: KeyConnectInput): Promise<void> {
@@ -225,7 +310,22 @@ export async function activateAccount(credentialId: string): Promise<void> {
     if (!credential) throw new DomainError(404, "Conta não encontrada no OpenCode", "OPENCODE_ACCOUNT_NOT_FOUND")
     if (credential.active) return
     const previous = credentials.find((item) => item.integrationID === credential.integrationID && item.active)
-    await call("credential.activate", () => session.client.credential.activate({ credentialID: credentialId }))
+    // Com a rotação do plugin, a conta ativa sempre está em uso: "Usar agora" numa fora da rotação a põe antes.
+    const rotation = await readRotation(session)
+    const state = rotation.states.find((item) => item.integrationID === credential.integrationID)
+    const included = Boolean(state?.excluded.includes(credentialId))
+    if (included) await rotationCall("rotation.setSelected", () => writeRotationSelection(session.client, credential.integrationID, credentialId, true))
+    try {
+        await call("credential.activate", () => session.client.credential.activate({ credentialID: credentialId }))
+    } catch (error) {
+        // A ativação falhou: a conta volta para fora da rotação, como estava antes do "Usar agora".
+        if (included) {
+            await writeRotationSelection(session.client, credential.integrationID, credentialId, false).catch(() => {
+                log.warn({ action: "rotation.restore" }, "[opencode-accounts] Não foi possível devolver a conta para fora da rotação")
+            })
+        }
+        throw error
+    }
     await announce({ integrationId: credential.integrationID, entityId: credentialId, action: AcaoAuditoria.ATUALIZAR, before: { provider: credential.integrationID, contaSelecionada: previous?.label ?? null }, after: { provider: credential.integrationID, contaSelecionada: credential.label } })
 }
 

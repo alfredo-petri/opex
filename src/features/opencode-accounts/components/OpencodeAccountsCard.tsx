@@ -13,12 +13,38 @@ import { SearchInput } from "@/components/list/SearchInput"
 import { VirtualizedRows } from "@/components/list/VirtualizedRows"
 import { RefreshButton } from "@/components/ui/refresh-button"
 import { apiErrorMessage } from "@/lib/api"
+import { useCooldownExpiry } from "../hooks/useCooldownExpiry"
 import { useOpencodeAccounts, useOpencodeAccountsRealtime } from "../hooks/useOpencodeAccounts"
 import type { OpencodeAuthProviderDto } from "../types"
 import { AuthProviderRow } from "./AuthProviderRow"
 import { AddAccountDialog } from "./AddAccountDialog"
 
 const ROW_ESTIMATE = 60
+const SKELETON_ROWS = 4
+
+/** Skeleton com a estrutura do resultado: busca + "Só conectados" e as linhas dos providers. */
+function AccountsSkeleton() {
+    return (
+        <div className="space-y-3" data-slot="accounts-skeleton">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                <Skeleton className="h-9 w-full" />
+                <Skeleton className="h-5 w-32 shrink-0" />
+            </div>
+            <div className="rounded-md border">
+                {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+                    <div key={index} className="flex items-center gap-3 border-b px-3 py-3 last:border-b-0" style={{ height: ROW_ESTIMATE }}>
+                        <Skeleton className="h-4 w-4 shrink-0" />
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                            <Skeleton className="h-4 w-40" />
+                            <Skeleton className="h-3 w-24" />
+                        </div>
+                        <Skeleton className="h-5 w-28 shrink-0" />
+                    </div>
+                ))}
+            </div>
+        </div>
+    )
+}
 
 /**
  * Aba Contas do OpenCode: os providers do servidor com a conta em uso, para adicionar, selecionar,
@@ -33,6 +59,7 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
     const [adding, setAdding] = useState<OpencodeAuthProviderDto | null>(null)
 
     const rows = useMemo(() => accounts.data ?? [], [accounts.data])
+    const now = useCooldownExpiry(rows)
     const connectedCount = rows.filter((row) => row.connected).length
     const fuse = useMemo(() => new Fuse(rows, { keys: ["name", "id", "providers"], threshold: 0.35, ignoreLocation: true }), [rows])
     const searching = term.trim().length > 0
@@ -49,7 +76,7 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
                         Contas dos providers
                         {accounts.data ? <span className="ml-2 font-mono text-xs text-muted-foreground">{connectedCount} conectados</span> : null}
                     </CardTitle>
-                    <CardDescription>Adicione ou selecione a conta que cada provider usa no OpenCode, como em Providers no TUI. Chaves e tokens nunca são exibidos.</CardDescription>
+                    <CardDescription>Adicione contas, escolha as que entram na rotação do 429 (opencode-multiaccount) e arraste para definir a ordem. Chaves e tokens nunca são exibidos.</CardDescription>
                 </div>
                 <RefreshButton onClick={() => void accounts.refetch()} fetching={accounts.isFetching} disabled={dirty} />
             </CardHeader>
@@ -57,7 +84,7 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
                 {dirty ? (
                     <p className="text-sm text-muted-foreground">Salve as alterações da configuração para gerenciar as contas.</p>
                 ) : accounts.isLoading ? (
-                    <Skeleton className="h-40 w-full" />
+                    <AccountsSkeleton />
                 ) : accounts.isError ? (
                     <ErrorState title="Não foi possível listar os providers" description={apiErrorMessage(accounts.error, "Confira a configuração e teste a conexão.")} onRetry={() => void accounts.refetch()} />
                 ) : rows.length === 0 ? (
@@ -88,7 +115,7 @@ export function OpencodeAccountsCard({ dirty }: { dirty: boolean }) {
                                 rowKey={(row) => row.id}
                                 estimateSize={ROW_ESTIMATE}
                                 rowClassName="border-b last:border-b-0"
-                                renderRow={(row) => <AuthProviderRow row={row} expanded={expanded === row.id} onToggle={() => toggle(row.id)} onAdd={() => setAdding(row)} />}
+                                renderRow={(row) => <AuthProviderRow row={row} expanded={expanded === row.id} onToggle={() => toggle(row.id)} onAdd={() => setAdding(row)} now={now} />}
                             />
                         </div>
                     </>

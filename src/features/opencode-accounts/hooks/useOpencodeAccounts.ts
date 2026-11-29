@@ -47,9 +47,73 @@ function useInvalidate() {
 /** Marca `accountId` como a conta em uso do provider (resposta otimista). */
 export function withActiveAccount(rows: readonly OpencodeAuthProviderDto[], integrationId: string, accountId: string): OpencodeAuthProviderDto[] {
     return rows.map((row) =>
-        row.id !== integrationId ? row : { ...row, activeAccountId: accountId, accounts: row.accounts.map((account) => ({ ...account, active: account.id === accountId })) },
+        row.id !== integrationId
+            ? row
+            : {
+                  ...row,
+                  activeAccountId: accountId,
+                  accounts: row.accounts.map((account) => ({
+                      ...account,
+                      active: account.id === accountId,
+                      // Com a rotação, a ativa sempre está em uso e as demais mantêm a marcação; sem ela, só a ativa.
+                      inRotation: account.id === accountId || (row.rotation.available && account.inRotation),
+                  })),
+              },
     )
 }
+
+/** Contas do provider na ordem `order` (resposta otimista do arrastar); ids ausentes seguem no fim. */
+export function withAccountOrder(rows: readonly OpencodeAuthProviderDto[], integrationId: string, order: readonly string[]): OpencodeAuthProviderDto[] {
+    return rows.map((row) => {
+        if (row.id !== integrationId) return row
+        const position = new Map(order.map((id, index) => [id, index]))
+        const accounts = [...row.accounts].sort((a, b) => (position.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (position.get(b.id) ?? Number.MAX_SAFE_INTEGER))
+        return { ...row, accounts }
+    })
+}
+
+/** Marca ou desmarca a conta como em uso (resposta otimista). */
+export function withAccountSelection(rows: readonly OpencodeAuthProviderDto[], integrationId: string, accountId: string, selected: boolean): OpencodeAuthProviderDto[] {
+    return rows.map((row) => (row.id !== integrationId ? row : { ...row, accounts: row.accounts.map((account) => (account.id === accountId ? { ...account, inRotation: selected } : account)) }))
+}
+
+/** Mesma estrutura das outras mutações otimistas: aplica no cache, reverte com toast na falha. */
+function useOptimisticAccounts<Input>(options: { request: (input: Input) => Promise<unknown>; apply: (rows: readonly OpencodeAuthProviderDto[], input: Input) => OpencodeAuthProviderDto[]; errorMessage: string; success?: (input: Input) => string }) {
+    const queryClient = useQueryClient()
+    const invalidate = useInvalidate()
+    return useMutation({
+        mutationFn: options.request,
+        onMutate: async (input: Input) => {
+            await queryClient.cancelQueries({ queryKey: OPENCODE_ACCOUNTS_QUERY_KEY })
+            const previous = queryClient.getQueryData<OpencodeAuthProviderDto[]>(OPENCODE_ACCOUNTS_QUERY_KEY)
+            if (previous) queryClient.setQueryData(OPENCODE_ACCOUNTS_QUERY_KEY, options.apply(previous, input))
+            return { previous }
+        },
+        onError: (error, _input, context) => {
+            if (context?.previous) queryClient.setQueryData(OPENCODE_ACCOUNTS_QUERY_KEY, context.previous)
+            toast.error(apiErrorMessage(error, options.errorMessage))
+        },
+        onSuccess: (_data, input) => {
+            if (options.success) toast.success(options.success(input))
+        },
+        onSettled: invalidate,
+    })
+}
+
+export const useReorderOpencodeAccounts = () =>
+    useOptimisticAccounts<{ integrationId: string; order: string[] }>({
+        request: async ({ integrationId, order }) => unwrapApi((await api.put<ApiResponse<unknown>>(`${BASE}/${seg(integrationId)}/order`, { order })).data),
+        apply: (rows, { integrationId, order }) => withAccountOrder(rows, integrationId, order),
+        errorMessage: "Não foi possível salvar a ordem das contas",
+    })
+
+export const useToggleOpencodeAccount = () =>
+    useOptimisticAccounts<{ integrationId: string; accountId: string; selected: boolean }>({
+        request: async ({ accountId, selected }) => unwrapApi((await api.patch<ApiResponse<unknown>>(`${BASE}/credentials/${seg(accountId)}/selection`, { selected })).data),
+        apply: (rows, { integrationId, accountId, selected }) => withAccountSelection(rows, integrationId, accountId, selected),
+        errorMessage: "Não foi possível alterar a rotação",
+        success: ({ selected }) => (selected ? "Conta posta em uso" : "Conta tirada de uso"),
+    })
 
 export function useActivateOpencodeAccount() {
     const queryClient = useQueryClient()
@@ -66,7 +130,7 @@ export function useActivateOpencodeAccount() {
             if (context?.previous) queryClient.setQueryData(OPENCODE_ACCOUNTS_QUERY_KEY, context.previous)
             toast.error(apiErrorMessage(error, "Não foi possível selecionar a conta"))
         },
-        onSuccess: () => toast.success("Conta selecionada"),
+        onSuccess: () => toast.success("Conta ativada"),
         onSettled: invalidate,
     })
 }

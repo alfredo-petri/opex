@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { framerMotionMock } from "../../helpers/framer-motion"
 import type { OpencodeAuthProviderDto } from "@/features/opencode-accounts/types"
 
-const mocks = vi.hoisted(() => ({ accounts: vi.fn(), refetch: vi.fn(), activate: vi.fn(), remove: vi.fn() }))
+const NOW = Date.UTC(2026, 10, 28, 18, 0, 0)
+const mocks = vi.hoisted(() => ({ accounts: vi.fn(), refetch: vi.fn(), activate: vi.fn(), remove: vi.fn(), toggle: vi.fn(), reorder: vi.fn(), now: vi.fn() }))
 vi.mock("framer-motion", () => framerMotionMock())
 vi.mock("@/features/opencode-accounts/hooks/useOpencodeAccounts", () => {
     const idle = { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }
@@ -13,6 +14,8 @@ vi.mock("@/features/opencode-accounts/hooks/useOpencodeAccounts", () => {
         useOpencodeAccounts: mocks.accounts,
         useOpencodeAccountsRealtime: vi.fn(),
         useActivateOpencodeAccount: () => ({ ...idle, mutate: mocks.activate }),
+        useToggleOpencodeAccount: () => ({ ...idle, mutate: mocks.toggle }),
+        useReorderOpencodeAccounts: () => ({ ...idle, mutate: mocks.reorder }),
         useRemoveOpencodeAccount: () => ({ ...idle, mutate: mocks.remove }),
         useRenameOpencodeAccount: () => idle,
         useConnectOpencodeKey: () => idle,
@@ -24,6 +27,8 @@ vi.mock("@/features/opencode-accounts/hooks/useOpencodeAccounts", () => {
     }
 })
 
+vi.mock("@/features/opencode-accounts/hooks/useCooldownExpiry", () => ({ useCooldownExpiry: () => mocks.now() }))
+
 import { OpencodeAccountsCard } from "@/features/opencode-accounts/components/OpencodeAccountsCard"
 import { APP_SCROLL_CONTAINER_ID } from "@/hooks/usePageVirtualizer"
 
@@ -34,12 +39,23 @@ const anthropic: OpencodeAuthProviderDto = {
     methods: [{ kind: "key", id: "key", label: "Chave de API", fields: [] }],
     envNames: [],
     accounts: [
-        { id: "cred_a", label: "Pessoal", method: "key", active: true, needsAuth: null },
-        { id: "cred_b", label: "Trabalho", method: "oauth", active: false, needsAuth: null },
+        { id: "cred_a", label: "Pessoal", method: "key", active: true, needsAuth: null, inRotation: true, cooldown: null },
+        { id: "cred_b", label: "Trabalho", method: "oauth", active: false, needsAuth: null, inRotation: false, cooldown: null },
     ],
     envConnections: [],
     activeAccountId: "cred_a",
     connected: true,
+    rotation: { available: false, reason: "A rotação de contas precisa do plugin opencode-multiaccount ativo no OpenCode (versão 0.3.0 ou mais nova). Sem ele, vale só a conta ativa." },
+}
+/** Com o opencode-multiaccount: três contas, duas em uso (a ativa e uma em cooldown). */
+const rotating: OpencodeAuthProviderDto = {
+    ...anthropic,
+    rotation: { available: true, reason: null },
+    accounts: [
+        { id: "cred_c", label: "Reserva", method: "oauth", active: false, needsAuth: null, inRotation: true, cooldown: { until: NOW + 30 * 60_000, source: "reset-header" } },
+        { id: "cred_a", label: "Pessoal", method: "key", active: true, needsAuth: null, inRotation: true, cooldown: null },
+        { id: "cred_b", label: "Trabalho", method: "oauth", active: false, needsAuth: null, inRotation: false, cooldown: null },
+    ],
 }
 const zeta: OpencodeAuthProviderDto = { ...anthropic, id: "zeta", name: "Zeta AI", providers: [], accounts: [], activeAccountId: null, connected: false }
 
@@ -49,6 +65,7 @@ const inPage = (ui: React.ReactNode) => render(<main id={APP_SCROLL_CONTAINER_ID
 beforeEach(() => {
     vi.clearAllMocks()
     mocks.accounts.mockReturnValue(ready([anthropic, zeta]))
+    mocks.now.mockReturnValue(NOW)
 })
 afterEach(cleanup)
 
@@ -70,6 +87,41 @@ describe("aba Contas do OpenCode", () => {
         expect(screen.queryByRole("button", { name: "Usar a conta Pessoal" })).toBeNull()
         fireEvent.click(screen.getByRole("button", { name: "Usar a conta Trabalho" }))
         expect(mocks.activate).toHaveBeenCalledWith({ integrationId: "anthropic", accountId: "cred_b" })
+        // Sem o plugin: aviso, sem handle de arrastar e sem seleção múltipla.
+        expect(screen.getByText(/precisa do plugin opencode-multiaccount/)).toBeTruthy()
+        expect(screen.queryByRole("button", { name: /Arrastar a conta/ })).toBeNull()
+        expect(mocks.toggle).not.toHaveBeenCalled()
+    })
+
+    it("com a rotação: várias em uso, ativa destacada, cooldown com horário e handle de arrastar", () => {
+        mocks.accounts.mockReturnValue(ready([rotating]))
+        inPage(<OpencodeAccountsCard dirty={false} />)
+        expect(screen.getByText("+1 em uso")).toBeTruthy()
+        fireEvent.click(screen.getByRole("button", { name: /Anthropic/ }))
+        expect(screen.getAllByText("Em uso")).toHaveLength(2)
+        expect(screen.getAllByText("Ativa")).toHaveLength(1)
+        expect(screen.getByText(/Em cooldown até \d{2}:\d{2}/)).toBeTruthy()
+        expect(screen.getAllByRole("button", { name: /Arrastar a conta/ }).map((button) => button.getAttribute("aria-label"))).toEqual([
+            "Arrastar a conta Reserva",
+            "Arrastar a conta Pessoal",
+            "Arrastar a conta Trabalho",
+        ])
+        fireEvent.click(screen.getByRole("button", { name: "Pôr a conta Trabalho em uso" }))
+        expect(mocks.toggle).toHaveBeenCalledWith({ integrationId: "anthropic", accountId: "cred_b", selected: true })
+        fireEvent.click(screen.getByRole("button", { name: "Tirar a conta Reserva de uso" }))
+        expect(mocks.toggle).toHaveBeenCalledWith({ integrationId: "anthropic", accountId: "cred_c", selected: false })
+        // A ativa não sai da rotação pelo card.
+        expect(screen.queryByRole("button", { name: "Tirar a conta Pessoal de uso" })).toBeNull()
+        fireEvent.click(screen.getByRole("button", { name: "Usar a conta Trabalho agora" }))
+        expect(mocks.activate).toHaveBeenCalledWith({ integrationId: "anthropic", accountId: "cred_b" })
+    })
+
+    it("o selo de cooldown some quando o horário passa", () => {
+        mocks.accounts.mockReturnValue(ready([rotating]))
+        mocks.now.mockReturnValue(NOW + 31 * 60_000)
+        inPage(<OpencodeAccountsCard dirty={false} />)
+        fireEvent.click(screen.getByRole("button", { name: /Anthropic/ }))
+        expect(screen.queryByText(/Em cooldown até/)).toBeNull()
     })
 
     it("remover pede confirmação e avisa quando é a conta em uso", () => {
