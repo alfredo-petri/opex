@@ -24,12 +24,16 @@ services:
       NODE_ENV: production
       # Bind interno; NÃO é URL pública. Acesso externo = http://${SERVER_IP}:${PORT}.
       HOSTNAME: "0.0.0.0"
+      # URL pública para acesso externo = servidor IP + porta (nunca localhost); não usar `${NEXT_PUBLIC_APP_URL}` se puder ser localhost.
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://${SERVER_IP:-189.24.7.73}:${PORT:-5002}}
+      NEXT_PUBLIC_BASE_PATH: ${NEXT_PUBLIC_BASE_PATH:-}
       PORT: ${PORT:-5002}
       SERVER_IP: ${SERVER_IP:-189.24.7.73}
       # Prévia do Opex (OPE-147): a publicação da mesa injeta a marcação; vazio = Opex original.
       OPEX_PREVIEW: ${OPEX_PREVIEW:-}
       # URL pública da prévia para acesso externo = servidor IP + porta (nunca localhost).
-      OPEX_PREVIEW_URL: ${OPEX_PREVIEW_URL:-http://${SERVER_IP:-189.24.7.73}:${PORT:-5002}}
+      # NÃO usar `${OPEX_PREVIEW_URL}` injetado: pode vir como `http://localhost:PORT`. `opex_mesa.previa.url`/`NEXT_PUBLIC_APP_URL` = http://<IP>:<PORT>.
+      OPEX_PREVIEW_URL: http://${SERVER_IP:-189.24.7.73}:${PORT:-5002}
     networks:
       mongodb-network: {}
       soketi-network: {}
