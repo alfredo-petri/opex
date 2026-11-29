@@ -194,3 +194,8 @@ export function isAgentId(value: string): value is AgentId {
 export function agentSettingsHref(id: AgentId): string {
     return `/integracoes/ia?aba=${agentDef(id).settingsTab}`
 }
+
+/** Nome acessível do botão de configurações do agente na sidebar (OPE-229). */
+export function agentSettingsLabel(id: AgentId): string {
+    return id === "rotineiros" ? "Configurações dos agentes rotineiros" : `Configurações do agente ${agentDef(id).navLabel}`
+}

@@ -1,5 +1,5 @@
 import { Banknote, Blocks, Bot, Clock, CodeXml, Landmark, ListTodo, Network, Palette, Plug, Server, Settings } from "lucide-react"
-import { AGENT_CATALOG } from "@/features/agent-metrics/catalog"
+import { AGENT_CATALOG, agentSettingsHref, agentSettingsLabel } from "@/features/agent-metrics/catalog"
 import { isNavGroup, type NavBadgeKey, type NavGroupDef, type NavItemDef, type NavSectionDef } from "./types"
 
 /**
@@ -19,8 +19,15 @@ export const APP_NAV: readonly NavSectionDef[] = [
                 id: "agentes",
                 label: "Agentes",
                 icon: Bot,
-                // Todos os agentes configuráveis, na ordem do fluxo e sem a palavra "Agente" (OPE-122).
-                items: AGENT_CATALOG.map((agent) => ({ href: agent.href, label: agent.navLabel, title: agent.title, icon: agent.icon })),
+                // Todos os agentes configuráveis, na ordem do fluxo e sem a palavra "Agente" (OPE-122), cada um
+                // com o botão de configurações que abre a aba dele em `/integracoes/ia` (OPE-229).
+                items: AGENT_CATALOG.map((agent) => ({
+                    href: agent.href,
+                    label: agent.navLabel,
+                    title: agent.title,
+                    icon: agent.icon,
+                    settings: { href: agentSettingsHref(agent.id), label: agentSettingsLabel(agent.id) },
+                })),
             },
             {
                 kind: "group",

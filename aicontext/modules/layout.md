@@ -138,6 +138,24 @@ senha única (ver `modules/auth.md`): a tela `/login` fica **fora do shell**.
 
   Escolher um item ou mudar de rota fecha o painel. O gatilho fica ativo (fundo e barra primária)
   quando a rota atual é de um item do grupo (`navGroupActive`), e o link ativo tem `aria-current="page"`.
+
+  **Botão de configurações por item (OPE-229).** Item com `NavItemDef.settings` (`{ href, label }`) vira uma
+  linha com o link e, ao lado (irmão, nunca dentro do link), um botão de ícone `Settings`
+  (`SidebarPanelRowNavAction` de `sidebar/SidebarPanelRowAction.tsx`). Hoje só os itens de **Agentes** têm
+  `settings`, preenchido em `navigation.ts` pelo catálogo: `href` = `agentSettingsHref(id)`
+  (`/integracoes/ia?aba=<settingsTab>`) e `label` = `agentSettingsLabel(id)` ("Configurações do agente Opex"…,
+  "Configurações dos agentes rotineiros"). Itens de plugin no menu Agentes não têm aba e ficam sem o botão.
+  - O botão fica sempre visível, em tom discreto (igual às ações do submenu de Integrações), e é um
+    `<button>` nativo: Enter e Espaço ativam, `aria-label`/`title` com o rótulo e foco visível.
+  - O clique fecha o painel, chama `onNavigate` (fecha a gaveta do celular) e navega por
+    `navigateToIntegrationTab` (`src/features/integrations/tab-navigation.ts`): em outra página, `router.push(href)`;
+    já estando em `/integracoes/ia` (comparado com o `basePath` aplicado, `withBasePath`), pede a aba pelo próprio botão dela (`#integration-tab-<aba>`), ou seja, pelo
+    `requestTab` da lib — com alterações não salvas abre "Descartar alterações?" e mantém a aba, o rascunho e a
+    URL até confirmar. O clique no restante do item continua indo à página do agente.
+  - Tab alcança o botão de cada linha; as setas ↑/↓ continuam percorrendo só os links.
+  - As classes da linha com ação (`SIDEBAR_PANEL_ROW`, `SIDEBAR_PANEL_ROW_LINK`, `SIDEBAR_PANEL_ROW_ACTION` de
+    `sidebar-styles.ts`) são as mesmas do submenu de Integrações (`integrations-nav-layout.ts` as reexporta).
+    Item sem `settings` mantém o markup anterior.
   Na gaveta do celular (expandida, 240px), o painel abre por toque **abaixo do gatilho** (`side="bottom"`),
   porque à direita da gaveta não caberia em telas de 360–430px; a largura fica limitada ao espaço
   disponível (`--radix-popover-content-available-width`).
