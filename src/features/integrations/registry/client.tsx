@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { AlarmClock, Bot, Eye, Gauge, KeyRound, Puzzle, Rocket, ServerCog, Sparkles, SquareSlash } from "lucide-react"
+import { AlarmClock, Bot, Eye, Gauge, KeyRound, Puzzle, ServerCog, Sparkles, SquareSlash } from "lucide-react"
 import { defineIntegrationClient, IntegrationsProvider, type IntegrationClientAdapter, type IntegrationEditorFormProps, type IntegrationsRealtimeClient } from "@nandobfer/integracoes/react"
 import { aiClientAdapters, type AiHubTab, type AiProviderExtraTab } from "@nandobfer/integracoes/ia/react"
 import { cronsClient } from "@nandobfer/integracoes/crons/react"
@@ -14,8 +14,8 @@ import { withBasePath } from "@/lib/base-path"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { useRealtimeConnection } from "@/lib/pusher/useRealtimeConnection"
-import { AGENT_CATALOG } from "@/features/agent-metrics/catalog"
 import { AI_TAB_ALIASES, type AiTab } from "@/features/ai/constants"
+import { AI_EDITOR_TABS } from "@/features/ai/tabs"
 import { useAiFeatureRealtime } from "@/features/ai/hooks/useAi"
 import { OrcamentistaTab } from "@/features/ai/components/orcamentista/OrcamentistaTab"
 import { CatalogadorTab } from "@/features/ai/components/catalogador/CatalogadorTab"
@@ -52,8 +52,8 @@ import { integrationsRegistry } from "./definitions"
 
 type HubTabComponent = AiHubTab["component"]
 
-/** Componente de cada aba de agente (a ordem e os rótulos vêm do catálogo de agentes, como na sidebar). */
-const AGENT_TAB_COMPONENTS: Record<Exclude<AiTab, "provedores">, HubTabComponent> = {
+/** Componente de cada aba de agente do hub "Agentes" (a ordem e os rótulos vêm do catálogo de agentes, como na sidebar). */
+const AGENT_TAB_COMPONENTS: Record<AiTab, HubTabComponent> = {
     "agente-opex": OpexAgentTab,
     "agente-maddox": MaddoxAgentTab,
     "agente-secretario": SecretaryAgentTab,
@@ -69,16 +69,7 @@ const AGENT_TAB_COMPONENTS: Record<Exclude<AiTab, "provedores">, HubTabComponent
     "agente-bootstrap": ProjectBootstrapTab,
 }
 
-const AI_HUB_TABS: readonly AiHubTab[] = [
-    ...AGENT_CATALOG.map((agent) => ({
-        id: agent.settingsTab,
-        label: agent.navLabel,
-        icon: agent.icon,
-        component: AGENT_TAB_COMPONENTS[agent.settingsTab as Exclude<AiTab, "provedores">],
-    })),
-    // Agente de Bootstrap (OPE-215): só a aba, fora do catálogo de agentes (sem item na sidebar).
-    { id: "agente-bootstrap", label: "Bootstrap", icon: Rocket, component: AGENT_TAB_COMPONENTS["agente-bootstrap"] },
-]
+const AI_HUB_TABS: readonly AiHubTab[] = AI_EDITOR_TABS.map((tab) => ({ ...tab, component: AGENT_TAB_COMPONENTS[tab.id] }))
 
 const resource = (kind: "skill" | "agent" | "command" | "plugin" | "mcp"): AiProviderExtraTab["component"] =>
     function OpencodeResource({ dirty }) {

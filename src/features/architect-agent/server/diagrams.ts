@@ -125,7 +125,7 @@ async function loadWorkbench(id: string) {
 /** O arquiteto está ativo para a central e com o modelo disponível? (pedido manual e nova tentativa) */
 async function assertReady(centralId: string): Promise<void> {
     const { settings } = await loadArchitectSettings()
-    if (!settingsApply(settings, centralId)) throw new DomainError(409, 'O "Agente Arquiteto" está desativado para esta central. Ative-o em Integrações › Inteligência Artificial.', "ARCHITECT_DISABLED")
+    if (!settingsApply(settings, centralId)) throw new DomainError(409, 'O "Agente Arquiteto" está desativado para esta central. Ative-o em Integrações › Agentes.', "ARCHITECT_DISABLED")
     const availability = await architectAvailability(settings)
     if (!availability.available) throw new DomainError(409, availability.reason ?? 'O "Agente Arquiteto" está indisponível', "ARCHITECT_UNAVAILABLE")
 }

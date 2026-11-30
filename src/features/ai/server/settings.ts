@@ -1,15 +1,19 @@
 import type { ZodType } from "zod"
-import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
-import { AiFeatureSetting } from "@/lib/db/models/Ai"
 import { DomainError } from "@/lib/api/route"
 import { runAfterResponse } from "@/lib/after-response"
-import { listAiAgents, listAiModels, listAiSkills } from "@nandobfer/integracoes/modules/integrations/ia/ai/catalog"
+import { listAiSkills } from "@nandobfer/integracoes/modules/integrations/ia/ai/catalog"
 import { confirmAiProviderConnection } from "@nandobfer/integracoes/modules/integrations/ia/ai/connection"
 import { AiProviderError } from "@nandobfer/integracoes/modules/integrations/ia/ai/errors"
-import { getAiProvider, type AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
+import {
+    agentAvailability,
+    assertAgentCatalog,
+    loadAgentSettings,
+    normalizeProviderFields,
+    persistAgentSettings,
+    type AiProviderSettings,
+    type LoadedAgentSettings,
+} from "@nandobfer/integracoes/ia/agents/server"
 import { normalizeTaxonomy } from "@/features/tasks/tags"
-import { publishAppEvent } from "@/lib/pusher/channels"
-import { AI_AUDIT_ENTITY, AI_FEATURE_UPDATED_EVENT } from "../constants"
 import { resolveRefinementSkill } from "../refinement-skill"
 import { normalizeFallbacks, type ModelChoice } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/model-fallbacks"
 import {
@@ -44,95 +48,39 @@ const ESTIMATE_HOURS_FEATURE = "estimate-hours"
 const TASK_REFINEMENT_FEATURE = "task-refinement"
 const PLUGIN_VERSION_SUMMARY_FEATURE = "plugin-version-summary"
 
+/**
+ * Configuração das features e agentes de IA do Opex. Desde a OPE-230 o core (configuração salva em
+ * `ai_feature_settings`, disponibilidade, conferência do catálogo, auditoria `FeatureIA` e o evento
+ * `ai-feature-updated`) é da biblioteca (`@nandobfer/integracoes/ia/agents/server`); aqui ficam os schemas, os
+ * valores iniciais e as regras de cada feature do Opex.
+ */
+
 /** Campos de provedor comuns a toda feature de IA. */
-export type ProviderSettings = {
-    enabled: boolean
-    provider: AiProviderId | null
-    model: string | null
-    agent: string | null
-    variant: string | null
-    temperature: number | null
-    maxOutputTokens: number | null
-}
+export type ProviderSettings = AiProviderSettings
 
 /** Configuração salva (validada); inválida ou ausente cai nos valores iniciais. */
-export async function loadFeature<T>(feature: string, schema: ZodType<T>, defaults: T): Promise<{ settings: T; isDefault: boolean; updatedAt: Date | null }> {
-    await dbConnect()
-    const doc = await AiFeatureSetting.findOne({ feature }).lean()
-    if (!doc) return { settings: defaults, isDefault: true, updatedAt: null }
-    const parsed = schema.safeParse({ ...defaults, ...doc.settings })
-    return { settings: parsed.success ? parsed.data : defaults, isDefault: !parsed.success, updatedAt: doc.updatedAt ?? null }
+export function loadFeature<T>(feature: string, schema: ZodType<T>, defaults: T): Promise<LoadedAgentSettings<T>> {
+    return loadAgentSettings(feature, schema, defaults)
 }
 
 /** Pode ser usada agora? Sem `available`, `reason` explica (botão desabilitado com o motivo). */
-export async function availability(settings: Pick<ProviderSettings, "enabled" | "provider" | "model">, featureLabel: string): Promise<AiFeatureAvailability> {
-    if (!settings.enabled) return { available: false, reason: `${featureLabel} está desativada em Integrações › Inteligência Artificial` }
-    if (!settings.provider || !settings.model) return { available: false, reason: "Selecione o provedor e o modelo em Integrações › Inteligência Artificial" }
-    // Confirma na hora: o status gravado pode ser de uma verificação periódica que falhou de passagem.
-    const status = await confirmAiProviderConnection(settings.provider)
-    const name = getAiProvider(settings.provider).name
-    if (!status.configured) return { available: false, reason: `${name} não está configurado` }
-    if (!status.connected) return { available: false, reason: `${name} não está conectado${status.detail ? ` (${status.detail})` : ""}: o provedor não respondeu agora; o resultado fica em Integrações › Inteligência Artificial › ${name}` }
-    return { available: true, reason: null }
+export function availability(settings: Pick<ProviderSettings, "enabled" | "provider" | "model">, featureLabel: string): Promise<AiFeatureAvailability> {
+    return agentAvailability(settings, featureLabel)
 }
 
 /** Confere no provedor o modelo, a variante e o agente escolhidos e, no OpenCode, os modelos de fallback (OPE-181). */
-export async function assertCatalog(settings: ProviderSettings, fallbacks: readonly ModelChoice[] = []): Promise<void> {
-    if (!settings.provider || !settings.model) return
-    const provider = getAiProvider(settings.provider)
-    const status = await confirmAiProviderConnection(settings.provider)
-    if (!status.connected) {
-        if (settings.enabled) throw new DomainError(409, `${provider.name} não está conectado${status.detail ? ` (${status.detail})` : ""}: teste a conexão antes de ativar a feature`, "AI_PROVIDER_DISCONNECTED")
-        return
-    }
-    try {
-        const models = await listAiModels(settings.provider)
-        const model = models.find((item) => item.id === settings.model)
-        if (!model) throw new DomainError(400, `Modelo ${settings.model} não está disponível no ${provider.name}`, "AI_MODEL_NOT_FOUND")
-        if (settings.variant && !model.variants.includes(settings.variant)) throw new DomainError(400, `${provider.variantLabel} "${settings.variant}" não existe no modelo ${model.name}`, "AI_VARIANT_NOT_FOUND")
-        if (settings.provider === "opencode") {
-            for (const [index, choice] of fallbacks.entries()) {
-                const found = models.find((item) => item.id === choice.model)
-                if (!found) throw new DomainError(400, `Fallback ${index + 1}: modelo ${choice.model} não está disponível no ${provider.name}`, "AI_MODEL_NOT_FOUND")
-                if (choice.variant && !found.variants.includes(choice.variant)) throw new DomainError(400, `Fallback ${index + 1}: ${provider.variantLabel} "${choice.variant}" não existe no modelo ${found.name}`, "AI_VARIANT_NOT_FOUND")
-            }
-        }
-        if (provider.supportsAgent && settings.agent) {
-            const agents = await listAiAgents()
-            if (!agents.some((agent) => agent.id === settings.agent)) throw new DomainError(400, `Agente ${settings.agent} não existe no OpenCode`, "AI_AGENT_NOT_FOUND")
-        }
-    } catch (error) {
-        if (error instanceof AiProviderError) throw new DomainError(502, error.message, "AI_PROVIDER_ERROR")
-        throw error
-    }
+export function assertCatalog(settings: ProviderSettings, fallbacks: readonly ModelChoice[] = []): Promise<void> {
+    return assertAgentCatalog(settings, fallbacks)
 }
 
-/** Campos que não se aplicam ao provedor escolhido são gravados vazios. */
-function normalizeProvider<T extends ProviderSettings>(input: T): T {
-    const provider = input.provider ? getAiProvider(input.provider) : null
-    return {
-        ...input,
-        agent: provider?.supportsAgent ? input.agent || null : null,
-        variant: input.variant || null,
-        temperature: provider?.supportsSampling ? input.temperature : null,
-        maxOutputTokens: provider?.supportsSampling ? input.maxOutputTokens : null,
-    }
-}
+const normalizeProvider = normalizeProviderFields
 
 export function normalizeTaskSummarySettings(input: TaskSummarySettings): TaskSummarySettings {
     return normalizeProvider(input)
 }
-export async function persistFeature<T>(feature: string, next: T, actorId: string, before: { isDefault: boolean; settings: T }): Promise<void> {
-    await AiFeatureSetting.updateOne({ feature }, { $set: { settings: next, updatedAt: new Date(), updatedBy: actorId } }, { upsert: true })
-    await recordAudit({
-        userId: actorId,
-        entidade: AI_AUDIT_ENTITY,
-        entidadeId: feature,
-        acao: before.isDefault ? AcaoAuditoria.CRIAR : AcaoAuditoria.ATUALIZAR,
-        antes: before.isDefault ? undefined : (before.settings as Record<string, unknown>),
-        depois: next as Record<string, unknown>,
-    })
-    await publishAppEvent(AI_FEATURE_UPDATED_EVENT, { feature }).catch(() => undefined)
+
+export function persistFeature<T>(feature: string, next: T, actorId: string, before: { isDefault: boolean; settings: T }): Promise<void> {
+    return persistAgentSettings(feature, next, actorId, before)
 }
 
 // ── Resumos de tarefas ───────────────────────────────────────────────────────

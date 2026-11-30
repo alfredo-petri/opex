@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR' } }))
-vi.mock('@/lib/db/models/Ai', () => ({
+// OPE-230: a configuração das features é gravada pelo core de agentes da biblioteca (mesmo modelo e coleção).
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/models/AiFeatureSetting', () => ({
   AiFeatureSetting: {
     findOne: () => ({ lean: async () => mocks.doc }),
     updateOne: mocks.updateOne,
@@ -21,6 +22,7 @@ vi.mock('@/lib/db/models/Ai', () => ({
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/catalog', () => ({ getAiProviderStatuses: mocks.statuses, listAiModels: mocks.models, listAiAgents: mocks.agents }))
 // A conexão é confirmada na hora (OPE-91); aqui ela segue o status gravado do mock.
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/connection', () => ({ confirmAiProviderConnection: mocks.confirm }))
+vi.mock('@nandobfer/integracoes/modules/server/services', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), dbConnect: vi.fn(), recordAudit: mocks.recordAudit, publishAppEvent: mocks.publish }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
 
 import { DomainError } from '@/lib/api/route'

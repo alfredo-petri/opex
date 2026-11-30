@@ -9,8 +9,8 @@ import type { TaskBoardDto } from '@/features/tasks/board'
 import type { TaskDto } from '@/features/tasks/types'
 
 /**
- * Coluna Tarefas no celular (OPE-166, plano v2): abaixo de `lg` a busca fica à vista, filtros e quota abrem
- * em folhas de baixo, a linha mostra o motivo da espera e a coluna em texto e, ao voltar da mesa, a lista
+ * Coluna Tarefas no celular (OPE-166, plano v2): abaixo de `lg` a busca fica à vista, os filtros abrem
+ * numa folha de baixo (a quota saiu da coluna na OPE-228: fica só no "Servidor e quota"), a linha mostra o motivo da espera e a coluna em texto e, ao voltar da mesa, a lista
  * rola até a tarefa que estava aberta. Sem `matchMedia` (desktop) nada muda.
  */
 
@@ -104,7 +104,7 @@ beforeEach(() => {
 })
 
 describe('TasksPane no celular (OPE-166, plano v2)', () => {
-  it('a busca fica à vista sem expandir nada, e filtros e quota saem do topo', async () => {
+  it('a busca fica à vista sem expandir nada, e os filtros saem do topo', async () => {
     await renderPane()
     expect(screen.getByTestId('tasks-mobile-header')).toBeTruthy()
     expect(screen.getByRole('textbox', { name: 'Buscar tarefas' })).toBeTruthy()
@@ -137,11 +137,15 @@ describe('TasksPane no celular (OPE-166, plano v2)', () => {
     expect(screen.getByTestId('filter-chip-activeOnly')).toBeTruthy()
   })
 
-  it('o botão da quota abre a folha com o painel da quota', async () => {
+  it('OPE-228: o topo não tem mais o botão nem a folha da quota, só Filtros e Configurar, e a coluna não lê a quota', async () => {
     await renderPane()
-    fireEvent.click(screen.getByRole('button', { name: 'Quota do OpenCode' }))
-    const sheet = within(await screen.findByRole('dialog', { name: 'Quota do OpenCode' }))
-    expect(sheet.getByRole('region', { name: 'Quota do OpenCode' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Quota do OpenCode' })).toBeNull()
+    expect(screen.queryByTestId('dev-center-quota-button')).toBeNull()
+    // Linha do título (os chips dos filtros ficam numa linha à parte, abaixo da busca).
+    const header = within(screen.getByRole('heading', { name: /Tarefas/ }).parentElement!)
+    expect(header.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filtros (1 ativo)'])
+    expect(header.getByRole('link', { name: 'Configurar central selecionada' })).toBeTruthy()
+    expect(mocks.get.mock.calls.some(([url]) => String(url).includes('quota'))).toBe(false)
   })
 
   it('a linha mostra em texto o motivo da espera e o nome da coluna (no toque não há dica)', async () => {
@@ -170,11 +174,12 @@ describe('TasksPane no celular (OPE-166, plano v2)', () => {
 describe('TasksPane no desktop (OPE-166: nada muda em >= lg)', () => {
   beforeEach(() => mockCompact(false))
 
-  it('mantém os filtros recolhíveis e a quota no topo, sem o cabeçalho do celular nem textos extras na linha', async () => {
+  it('mantém os filtros recolhíveis, sem a quota (OPE-228), sem o cabeçalho do celular nem textos extras na linha', async () => {
     const { rerenderActive } = await renderPane(T2)
     expect(screen.queryByTestId('tasks-mobile-header')).toBeNull()
     expect(screen.getByRole('button', { name: 'Expandir filtros' })).toBeTruthy()
-    expect(screen.getByRole('region', { name: 'Quota do OpenCode' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Quota do OpenCode' })).toBeNull()
+    expect(mocks.get.mock.calls.some(([url]) => String(url).includes('quota'))).toBe(false)
     expect(screen.queryByTestId('task-waiting-reason')).toBeNull()
     expect(screen.queryByTestId('task-column-label')).toBeNull()
     rerenderActive(null)

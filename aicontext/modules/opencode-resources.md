@@ -1,6 +1,6 @@
 # Módulo: Serviço e recursos do OpenCode (OPE-95)
 
-Gerencia o servidor OpenCode pela página do provedor (`/integracoes/ia/opencode`) e pelo Agente Opex:
+Gerencia o servidor OpenCode pela página do provedor (`/integracoes/provedores-ia/opencode`) e pelo Agente Opex:
 a aba **Controles** cuida do serviço (status, logs, iniciar/parar/reiniciar/atualizar, backups) e as
 abas **Skills**, **Agentes**, **Comandos**, **Plugins** e **MCPs** cuidam dos recursos. Código em
 `src/features/opencode-service/` (serviço) e `src/features/opencode-resources/` (recursos).

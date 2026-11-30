@@ -3,28 +3,39 @@
 import type { AiProviderId } from "@nandobfer/integracoes/modules/integrations/ia/ai/providers"
 
 /**
- * Abas da página "Inteligência Artificial": Provedores (padrão, omitida da URL) e uma aba por agente,
- * na ordem do catálogo de agentes (`AGENT_CATALOG`, OPE-122), mais o Agente de Bootstrap no fim (OPE-215,
- * fora do catálogo: sem item na sidebar). Orçamentista e Catalogador fundem duas features cada (uma
- * seção por feature).
+ * Abas da página "Agentes" (`/integracoes/ia`, OPE-230): uma aba por agente, na ordem do catálogo de agentes
+ * (`AGENT_CATALOG`, OPE-122; a primeira é a padrão, omitida da URL), mais o Agente de Bootstrap no fim (OPE-215,
+ * fora do catálogo: sem item na sidebar). Orçamentista e Catalogador fundem duas features cada (uma seção por
+ * feature). Os provedores ficam em "Provedores de IA" (`/integracoes/provedores-ia`); `?aba=provedores` leva para lá.
  */
-export const AI_TABS = ["provedores", "agente-opex", "agente-maddox", "agente-secretario", "orcamentista", "catalogador", "refinar-tarefa", "desenvolvimento-agentico", "agente-arquiteto", "agente-adversario", "revisao-pr", "agente-mentor", "rotineiros", "agente-bootstrap"] as const
+export const AI_TABS = ["agente-opex", "agente-maddox", "agente-secretario", "orcamentista", "catalogador", "refinar-tarefa", "desenvolvimento-agentico", "agente-arquiteto", "agente-adversario", "revisao-pr", "agente-mentor", "rotineiros", "agente-bootstrap"] as const
 export type AiTab = (typeof AI_TABS)[number]
+
+/** Caminho de Integrações › Agentes (o hub `ai` da biblioteca). */
+export const AI_AGENTS_PAGE_PATH = "/integracoes/ia"
+/** Caminho de Integrações › Provedores de IA (`ai_providers`, OPE-230). */
+export const AI_PROVIDERS_PAGE_PATH = "/integracoes/provedores-ia"
+
+/** Link da aba de um agente em Integrações › Agentes. */
+export const agentTabHref = (tab: AiTab): string => `${AI_AGENTS_PAGE_PATH}?aba=${tab}`
+
+/** Página de um provedor de IA em Integrações › Provedores de IA (`opencode`, `gemini`, `custom-<slug>`...). */
+export const aiProviderPageHref = (provider: string): string => `${AI_PROVIDERS_PAGE_PATH}/${provider}`
 
 /**
  * Ids antigos de `?aba=` (abas fundidas ou removidas na OPE-122) → aba atual e a seção dentro dela.
- * Um id desconhecido continua abrindo Provedores.
+ * Um id desconhecido abre a primeira aba (Opex).
  */
 export const AI_TAB_ALIASES: Readonly<Record<string, { tab: AiTab; section?: string }>> = {
     orcamentos: { tab: "orcamentista", section: "budget-preview" },
     "estimar-prazos": { tab: "orcamentista", section: "estimate-hours" },
     "resumos-tarefas": { tab: "catalogador", section: "task-summary" },
     "tags-tarefas": { tab: "catalogador", section: "task-tags" },
-    "entender-tarefas": { tab: "provedores" },
+    "entender-tarefas": { tab: "agente-opex" },
 }
 
 /**
- * Abas da página de um provedor de IA (`/integracoes/ia/opencode`). `configuracao` é a padrão
+ * Abas da página de um provedor de IA (`/integracoes/provedores-ia/opencode`). `configuracao` é a padrão
  * (omitida da URL). Todos os provedores têm Consumo: o OpenCode por origem, o JEV por feature e os
  * provedores diretos (Gemini, Anthropic, OpenAI e DeepSeek) por recurso, só com tokens; o OpenCode Go
  * por recurso, com o custo (cobrado + cota da assinatura). `contas`
@@ -44,6 +55,7 @@ export const AI_PROVIDER_TAB_IDS: Record<AiProviderId, readonly AiProviderTab[]>
     "opencode-go": ["configuracao", "modelos", "consumo"],
     "command-code": ["configuracao", "modelos", "consumo"],
     jev: ["configuracao", "modelos", "consumo"],
+    "vercel-gateway": ["configuracao", "modelos", "consumo"],
 }
 
 /** Features do app que usam IA (uma configuração salva por feature). */
@@ -54,15 +66,13 @@ export const TASK_TAGS_CONSUMPTION_ORIGIN = "task-tags"
 export const AI_FEATURE_IDS = ["task-summary", "task-tags", "budget-preview", "estimate-hours", "task-refinement", "pr-review", "plugin-version-summary"] as const
 export type AiFeatureId = (typeof AI_FEATURE_IDS)[number]
 
-export const AI_AUDIT_ENTITY = "FeatureIA"
-
-/** Evento em `private-app` quando a configuração de uma feature muda. Payload: `{ feature }`. */
-export const AI_FEATURE_UPDATED_EVENT = "ai-feature-updated"
+/** Auditoria e evento (`private-app`, payload `{ feature }`) das configurações das features: do core de agentes da biblioteca (OPE-230). */
+export { AI_FEATURE_AUDIT_ENTITY as AI_AUDIT_ENTITY, AI_FEATURE_UPDATED_EVENT } from "@nandobfer/integracoes/ia/agents"
 
 // ── Memórias dos agentes ───────────────────────────────────────────────────────
 
 export const AI_MEMORY_AUDIT_ENTITY = "MemoriaAgente"
-/** Evento no canal da integração "Inteligência Artificial" quando as memórias de uma lista mudam. Payload: `{ agentId, centralId?, clientId? }`. */
+/** Evento no canal da integração "Agentes" (`ai`) quando as memórias de uma lista mudam. Payload: `{ agentId, centralId?, clientId? }`. */
 export const AI_MEMORIES_UPDATED_EVENT = "ai-memories-updated"
 
 // ── Resumos de tarefas ───────────────────────────────────────────────────────

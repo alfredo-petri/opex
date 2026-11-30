@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { Bot, CodeXml, GraduationCap, Landmark, Palette, Plug, Settings, Swords } from "lucide-react"
 import { activeNavHref, APP_NAV, APP_NAV_ITEMS, HOME_HREF, badgeLabel, flattenNav, formatBadge, isActiveHref, navGroupActive, pageTransitionKey, PERSISTENT_PAGE_HREFS } from "@/features/layout/navigation"
 import { isNavGroup } from "@/features/layout/types"
-import { AGENT_CATALOG } from "@/features/agent-metrics/catalog"
+import { AGENT_CATALOG, agentSettingsHref } from "@/features/agent-metrics/catalog"
+import { AI_TABS } from "@/features/ai/constants"
 import { AI_EDITOR_TABS } from "@/features/ai/tabs"
 
 describe("navegação em seções (padrão SideNavigation do DS Sipal)", () => {
@@ -180,15 +181,33 @@ describe("categoria Agentes (OPE-122)", () => {
         for (const item of agentes.items) expect(item.title).toMatch(/^Agentes? /)
     })
 
-    it("nome e ícone de cada item são os mesmos da aba de configuração em Integrações › Inteligência Artificial", () => {
+    it("nome e ícone de cada item são os mesmos da aba de configuração em Integrações › Agentes", () => {
         // O Agente de Bootstrap (OPE-215) tem só a aba, no fim, fora do catálogo (sem item na sidebar).
-        const tabs = AI_EDITOR_TABS.slice(1).filter((tab) => tab.id !== "agente-bootstrap")
+        const tabs = AI_EDITOR_TABS.filter((tab) => tab.id !== "agente-bootstrap")
         expect(AI_EDITOR_TABS.at(-1)!.id).toBe("agente-bootstrap")
         expect(tabs.map((tab) => tab.id)).toEqual(AGENT_CATALOG.map((agent) => agent.settingsTab))
         agentes.items.forEach((item, index) => {
             expect(item.label).toBe(tabs[index]!.label)
             expect(item.icon).toBe(tabs[index]!.icon)
         })
+    })
+
+    it("OPE-229: todo item tem o atalho de configurações para a aba do agente em /integracoes/ia, com nome acessível", () => {
+        agentes.items.forEach((item, index) => {
+            const agent = AGENT_CATALOG[index]!
+            expect(item.settings?.href, agent.id).toBe(agentSettingsHref(agent.id))
+            const url = new URL(item.settings!.href, "http://opex.local")
+            expect(url.pathname).toBe("/integracoes/ia")
+            expect(AI_TABS).toContain(url.searchParams.get("aba"))
+        })
+        expect(agentes.items.find((item) => item.href === "/agente-opex")?.settings?.label).toBe("Configurações do agente Opex")
+        expect(agentes.items.find((item) => item.href === "/agentes-rotineiros")?.settings?.label).toBe("Configurações dos agentes rotineiros")
+    })
+
+    it("OPE-229: Contábil, Configurações e os itens soltos não têm o atalho de configurações", () => {
+        const others = APP_NAV_ITEMS.filter((item) => !agentes.items.includes(item))
+        expect(others.length).toBeGreaterThan(0)
+        for (const item of others) expect(item.settings, item.href).toBeUndefined()
     })
 
     it("todo agente tem página em src/app/(app)", () => {

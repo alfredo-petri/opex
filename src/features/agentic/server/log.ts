@@ -3,7 +3,7 @@ import { loggerFor } from "@/lib/logger"
 import { centralLogScope } from "../constants"
 
 /**
- * Logs de uma central: vão para o terminal da página da central (integração "Inteligência Artificial",
+ * Logs de uma central: vão para o terminal da página da central (integração "Agentes",
  * sempre gravados, com `data.scope` da central) e para o Pino.
  */
 

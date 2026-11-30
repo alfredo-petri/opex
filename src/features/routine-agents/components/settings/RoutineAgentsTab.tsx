@@ -11,7 +11,7 @@ const DEFAULTS = { agente: "" }
 const SCHEMA: UrlFilterSchema<{ agente: string }> = { agente: urlFilterCodecs.string() }
 
 /**
- * Aba **Rotineiros** de Integrações › Inteligência Artificial (OPE-130): modelo do subagente de
+ * Aba **Rotineiros** de Integrações › Agentes (OPE-130): modelo do subagente de
  * provisionamento, lista dos agentes rotineiros e o editor (`?agente=<id>` ou `?agente=novo`, que a
  * página do agente usa no "Configurar"). Salva sozinha (cada ação grava na hora), com tempo real.
  */

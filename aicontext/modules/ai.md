@@ -1,11 +1,51 @@
-# Módulo: Inteligência Artificial (`/integracoes/ia`)
+# Módulo: IA — Provedores de IA (`/integracoes/provedores-ia`) e Agentes (`/integracoes/ia`)
 
 Chamadas a IA do app passam por uma camada única sobre a **Vercel AI SDK** (`ai` v7). Os provedores
 são integrações configuradas na tela (sem `.env`) e cada feature que usa IA escolhe provedor, modelo
-e opções na própria aba da página "Inteligência Artificial".
+e opções na própria aba da página "Agentes".
 
-**O que é biblioteca e o que é do Opex (OPE-212).** A camada de provedores inteira vem do subpath `/ia` de
-`@nandobfer/integracoes`: o hub `ai`, os 8 provedores, os provedores customizados, o chaveiro com rodízio
+## Provedores de IA × Agentes (OPE-230)
+
+Desde a OPE-230 (lib `@nandobfer/integracoes` **0.8.0**, correções da exclusão e da criação de customizado na 0.8.1 e na 0.8.2) a IA são **duas integrações**:
+
+- **Provedores de IA** (`ai_providers`, `/integracoes/provedores-ia`): lista dos provedores com status, Testar e
+  **Adicionar provedor customizado**; os 9 provedores fixos (os 8 de antes e o **Vercel AI Gateway**) e os
+  customizados são filhos (`parent: "ai_providers"`), com página em `/integracoes/provedores-ia/<provedor>`. As
+  rotinas de custo (`fx-ptax-daily`, `ai-subscription-days`, `opencode-go-usage-refresh`,
+  `command-code-usage-refresh`) ficam neste hub, **com os mesmos ids** (o estado `cron_job_states` é por `jobId`).
+- **Agentes** (`ai`, `/integracoes/ia`, antes "Inteligência Artificial"): só as abas dos agentes (a primeira, Opex, é a
+  padrão) e o atalho "Provedores de IA". O teste do hub confere a disponibilidade das features ligadas
+  (`src/features/ai/server/agents-hub.ts`, sobre `aiAgentsTester` da lib).
+
+Decisões do dono (30/11/2026, planejamento da OPE-230):
+
+- **D1 — Permissões:** a lib aceita `permissions` (view/edit) opcional nos dois hubs (para o Zaturno). O Opex não
+  injeta permissões (não há perfis no app do dono).
+- **D2 — Ids e URLs:** `ai` continua o id de Agentes em `/integracoes/ia` (`?aba=`/`?secao=` e deep links intactos);
+  os provedores **mantêm** os ids `ai_*`/`ai_custom_<slug>` (documentos, chaves, canais e consumo não mudam: só a
+  mãe e a página). `/integracoes/ia/<provedor>`, `/integracoes/provedores-ia/custom-<slug>` e `/integracoes/ia?aba=provedores`
+  redirecionam para a página nova, mantendo a query. Nada é recadastrado: a migração `seed-integrations-ope-230`
+  só cria `ai_providers` e `ai_vercel_gateway` com `$setOnInsert`.
+- **D3 — Seletores:** o Gateway e os customizados entram em todos os seletores que aceitam provedor de API (features
+  de texto, Agente Opex — `OPEX_PROVIDER_IDS` com `vercel-gateway` —, motor Opex dos rotineiros e provisionamento,
+  Secretário, Arquiteto com provedor direto, Mentor e as reservas desses). As mesas e os agentes só de sessão do
+  OpenCode (Desenvolvedor, Refinador, Revisor, Adversário, Maddox, Bootstrap) continuam só com o OpenCode.
+- **D4 — Excluir um customizado em uso:** a confirmação lista os usos e permite excluir; as configurações guardam o
+  valor e os seletores mostram "Provedor removido" (a feature fica indisponível até trocar). Os usos vêm de
+  `src/features/ai/server/custom-provider-usages.ts` (`configureIaServer({ customProviderUsages })`, rota
+  `GET /api/ai/custom-providers/[slug]/usages`): principal, subconfigurações (`main`, `title`, `media`, `analysis`,
+  `decision`...) e reservas em `ai_feature_settings`, agentes rotineiros (`opex`/`opencode`) e o modelo do
+  provisionamento; só rótulos e links, nunca valores.
+- **D5 — Core:** vão para a lib (`/ia/agents`, `/ia/agents/server`) o registro de agentes (`defineAiAgent`,
+  `createAiAgentRegistry`; os do Opex em `OPEX_AI_AGENTS`, `src/features/ai/tabs.ts`), as configurações das features
+  (`ai_feature_settings`, mesmo formato: `loadAgentSettings`/`persistAgentSettings`/`agentAvailability`/
+  `assertAgentCatalog`, usados por `src/features/ai/server/settings.ts`), a corrente genérica de fallback
+  (`runModelChain`/`modelChainOf`, base do `runWithFallback` e do `modelChain` da mesa) e o Gateway. **O runner de
+  sessões do OpenCode fica no Opex** (`opencode-run`, `opencode-events`, `opencode-background`): depende das
+  políticas da mesa (limite de provedor, segundo plano, reconexão por `activationId`) e é candidato a extração futura.
+
+**O que é biblioteca e o que é do Opex (OPE-212, OPE-230).** A camada de provedores inteira vem do subpath `/ia` de
+`@nandobfer/integracoes`: os hubs `ai_providers` e `ai`, os 9 provedores, os provedores customizados, o chaveiro com rodízio
 e plano de cobrança, as abas Configuração, Modelos e Consumo, os favoritos, os testadores, `prepareModel`
 e `streamAi`, os preços (DeepSeek, models.dev, Command Code, custo do Go), o billing, PTAX e models.dev e
 as rotinas `fx-ptax-daily`, `ai-subscription-days`, `opencode-go-usage-refresh` e `command-code-usage-refresh`.
@@ -22,17 +62,19 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
 
 ## Provedor customizado (OpenAI compatible, OPE-212)
 
-- **Criar**: botão **Adicionar provedor customizado** na aba Provedores do hub. O diálogo pede o nome e a
+- **Criar**: botão **Adicionar provedor customizado** na página "Provedores de IA" (`/integracoes/provedores-ia`). O diálogo pede o nome e a
   URL base (`https://.../v1`) e, opcionalmente, modelos cadastrados à mão (id, rótulo e preço por milhão
   de tokens de entrada e saída, em USD). O `slug` é gerado do nome e é único; podem existir vários.
 - **Dados**: o cadastro fica na coleção nova `ai_custom_providers` (`{ slug, name, baseUrl, manualModels }`);
   a configuração e o chaveiro, como os dos outros provedores, em `integration_configs` com o id
   `ai_custom_<slug>`. Excluir apaga o cadastro, a configuração e o chaveiro e **mantém o histórico de
   consumo** (rotulado com o nome gravado).
-- **Página** `/integracoes/ia/custom-<slug>` (filho dinâmico do hub): Configuração (URL, Chaves de API com
+- **Página** `/integracoes/provedores-ia/custom-<slug>` (filho dinâmico do hub `ai_providers`; o caminho antigo
+  `/integracoes/provedores-ia/custom-<slug>` redireciona): Configuração (URL, Chaves de API com
   rodízio e principal), Modelos (os de `GET {baseUrl}/models` mais os manuais; manual com o mesmo id
   sobrepõe rótulo e preço), Consumo (custo pelo preço do modelo manual; sem preço, só os tokens), teste,
-  debug e auditoria (entidade `ProvedorIACustomizado`). Editar e excluir pedem confirmação.
+  debug e auditoria (entidade `ProvedorIACustomizado`). Editar e excluir pedem confirmação; a exclusão lista onde o
+  provedor é usado e permite excluir (D4).
 - **Teste**: `GET {baseUrl}/models` com cada chave em uso. 404 avisa (amarelo) e segue com a lista manual.
 - **Geração**: `@ai-sdk/openai-compatible`, pelo `prepareModel` (o provedor `custom-<slug>`), com failover
   entre as chaves em uso como os demais.
@@ -63,6 +105,7 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
 | OpenCode Go | `ai_opencode_go` | `@ai-sdk/openai-compatible` (+ `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google`, conforme o modelo) | Chaves `oc_sk_…` da assinatura Go (chaveiro, várias em uso com rodízio e uma principal; OPE-156); gateway fixo `https://opencode.ai/inference/go` |
 | Command Code | `ai_command_code` | `@ai-sdk/openai-compatible` (+ `@ai-sdk/openai` Responses e `@ai-sdk/anthropic`, conforme o modelo) | Chaves do Studio do Command Code (a mesma da CLI; chaveiro, várias em uso com rodízio e uma principal); Provider API fixa `https://api.commandcode.ai/provider/v1` (OPE-190) |
 | JEV | `ai_jev` | — (HTTP TypeSafe) | Chaves de API da TypeSafe (chaveiro, várias em uso com rodízio e uma principal); URL fixa `https://api.typesafe.ai` |
+| Vercel AI Gateway | `ai_vercel_gateway` | `@ai-sdk/gateway` (4.0.108, o mesmo `@ai-sdk/provider` do `ai`) | Chaves de API do AI Gateway (chaveiro, várias em uso com rodízio e uma principal); OPE-230 |
 
 - Metadados puros (tela e servidor): `@nandobfer/integracoes/modules/integrations/ia/ai/providers` (`AI_PROVIDERS`, `AiModelDto`...).
 - **OpenCode** (`@nandobfer/integracoes/modules/integrations/ia/ai/opencode`): autenticação Basic `opencode:<senha>` em toda rota.
@@ -88,6 +131,11 @@ vai para o Engramind; `src/lib/integrations/runtime.ts`).
   (exceto `-chat`).
 - **DeepSeek** (`@nandobfer/integracoes/modules/integrations/ia/ai/deepseek`): `GET /models` (`Bearer`). Variantes `low`/`medium`/`high`
   em todos, exceto o alias `deepseek-chat` (sem raciocínio).
+- **Vercel AI Gateway** (`@nandobfer/integracoes/modules/integrations/ia/ai/vercel-gateway`, OPE-230, formato do Zaturno):
+  `createGateway` com o fetch do rodízio de chaves; modelos `dono/modelo` agrupados pelo dono; a chave é conferida
+  pelos créditos (`/v1/credits`); o custo é o **informado** pelo Gateway em cada passo (`providerMetadata`), por isso a
+  aba Consumo mostra a coluna Custo, e a aba Configuração tem o card de créditos (soma das chaves). Entra nos seletores
+  de texto e no Agente Opex (D3).
 - **OpenCode Go** (`@nandobfer/integracoes/modules/integrations/ia/ai/opencode-go`, OPE-154): inferência pela API do gateway do plano
   Go com a chave da assinatura, **sem sessão do OpenCode no host** e sem agente (provedor `opencode-go`,
   separado do `opencode` de sessão). Detalhes na seção "OpenCode Go" abaixo.
@@ -406,7 +454,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   sessão do OpenCode no host. Gera texto e serve de modelo ao Agente Opex e ao motor Opex dos
   rotineiros (aceita as ferramentas do app); **não** é oferecido como sessão de agente
   (`supportsAgent: false`) nem nas features exclusivas do OpenCode de sessão.
-- **Integração** `ai_opencode_go` (filha de `ai`, `/integracoes/ia/opencode-go`): só o segredo
+- **Integração** `ai_opencode_go` (filha de `ai_providers`, `/integracoes/provedores-ia/opencode-go`): só o segredo
   `apiKey` (sem `env`), gerenciado pelo chaveiro desde a OPE-156 (card **Chaves de API**, várias em uso
   com rodízio desde a OPE-179; ver "Chaves de API"); abas Configuração, Modelos e Consumo. Listagem de
   modelos, conferência da chave e geração usam as **chaves em uso** com rodízio e troca em falha
@@ -475,7 +523,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
 - **Fora da mesa do desenvolvimento agêntico** (decisão do dono no planejamento de 24/11/2026): planejador,
   implementação, build, PR e fork rodam só em sessão do OpenCode no host. Para a mesa usar o Command Code, ele teria
   de ser configurado como provedor dentro do OpenCode do host (a chave sairia do Opex); fica para outra tarefa.
-- **Integração** `ai_command_code` (filha de `ai`, `/integracoes/ia/command-code`): só o segredo `apiKey` no
+- **Integração** `ai_command_code` (filha de `ai_providers`, `/integracoes/provedores-ia/command-code`): só o segredo `apiKey` no
   chaveiro (`keyRing: true`, sem `env`); abas Configuração, Modelos e Consumo. Fora do Engramind
   (`AI_API_KEY_ENGRAMIND_PROVIDERS`).
 - **Endpoints** (`@nandobfer/integracoes/modules/integrations/ia/ai/endpoints`): base `https://api.commandcode.ai/provider/v1` com `POST
@@ -501,14 +549,18 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
 - **Rodízio**: como os demais (`requireAiProviderKeyOrder`, `createKeyFailoverFetch` com `applyKey` forçando o
   Bearer); `PreparedModel.apiKeyId` = a chave que respondeu.
 
-## Página `/integracoes/ia`
+## Páginas `/integracoes/provedores-ia` e `/integracoes/ia`
 
-- `ai` é o hub do catálogo ("Inteligência Artificial"); `ai_opencode`, `ai_gemini`, `ai_anthropic`,
-  `ai_openai`, `ai_deepseek`, `ai_opencode_go` e `ai_jev` são **filhas** (`parent: "ai"`): ficam fora da lista de
-  `/integracoes` e têm rotas próprias (`/integracoes/ia` em `app/(app)/integracoes/ia/page.tsx`;
-  `/integracoes/ia/<provedor>` em `ia/[provider]/page.tsx`, provedor desconhecido = 404; `/integracoes/<id>` redireciona). O voltar da página do provedor leva ao hub.
-- Abas (`?aba=`, `AiEditorForm`): **Provedores** (lista com status, "Não configurado", Testar e
-  link para a página; sem card Geral: não há ambiente nem modo debug) e **uma aba por agente**, na ordem do fluxo de
+- `ai_providers` ("Provedores de IA") e `ai` ("Agentes") são os hubs (OPE-230); `ai_opencode`, `ai_gemini`,
+  `ai_anthropic`, `ai_openai`, `ai_deepseek`, `ai_opencode_go`, `ai_command_code`, `ai_jev`, `ai_vercel_gateway` e os
+  `ai_custom_<slug>` são **filhas** de `ai_providers`: ficam fora da lista de `/integracoes` e têm página em
+  `/integracoes/provedores-ia/<provedor>`. Tudo é atendido pela página catch-all
+  `app/(app)/integracoes/[[...slug]]/page.tsx` (registro da central: provedor desconhecido = 404; `/integracoes/<id>`
+  e os caminhos legados redirecionam, mantendo a query). O voltar da página do provedor leva a "Provedores de IA".
+- "Provedores de IA": lista com status, "Não configurado", Testar, link para a página e **Adicionar provedor
+  customizado** (sem card Geral).
+- "Agentes" (`?aba=`, `AiEditorForm`): **uma aba por agente** (a primeira, Opex, é a padrão) e o atalho "Provedores de
+  IA"; `?aba=provedores` leva a `/integracoes/provedores-ia`. As abas seguem a ordem do fluxo de
   trabalho e com o nome **sem a palavra "Agente"** — a mesma ordem, os mesmos nomes e os mesmos ícones
   da categoria **Agentes** da sidebar, todos do catálogo `AGENT_CATALOG`
   (`src/features/agent-metrics/catalog.ts`; lista das abas em `src/features/ai/tabs.ts`, OPE-122):
@@ -544,7 +596,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
 - **Links antigos** (`AI_TAB_ALIASES`, `useIntegrationTab(..., aliases)`): `?aba=orcamentos` e
   `?aba=estimar-prazos` abrem **Orçamentista**; `?aba=resumos-tarefas` e `?aba=tags-tarefas` abrem
   **Catalogador** — a URL vira a canônica com `?secao=<feature>` e a página rola até a seção;
-  `?aba=entender-tarefas` (feature removida) e qualquer id desconhecido abrem **Provedores**, sem erro.
+  `?aba=entender-tarefas` (feature removida) e qualquer id desconhecido abrem a primeira aba (**Opex**), sem erro.
 - Página do provedor (`AiProviderEditorForm`, `?aba=`): abas **Configuração** (campos, segredos,
   o card **Chaves de API** nos provedores por API key e ações de salvar), **Controles** (só OpenCode: serviço, logs e backups — `modules/opencode-resources.md`),
   **Modelos** (card Modelos disponíveis: somente leitura, busca fuse.js, lista
@@ -554,7 +606,8 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   origem, JEV por feature e Gemini, Anthropic, OpenAI, DeepSeek, OpenCode Go e Command Code por recurso). Trocar de aba com
   alterações pede descarte.
 - **Seletor de provedor** das features de texto (`ProviderModelCard`, `OptionTabs` que quebra linha):
-  OpenCode, Gemini, Anthropic, OpenAI, DeepSeek, OpenCode Go e Command Code (mais o JEV em Tags e Estimar prazos); só os
+  OpenCode, Gemini, Anthropic, OpenAI, DeepSeek, OpenCode Go, Command Code, Vercel AI Gateway e os customizados (mais o
+  JEV em Tags e Estimar prazos); um customizado excluído aparece como "Provedor removido" (D4); só os
   conectados podem ser escolhidos. Agente Refinador, Agente Revisor e Agente Desenvolvedor são
   exclusivos do OpenCode.
 - **Campos de modelo compartilhados** (`@nandobfer/integracoes/modules/integrations/ia/features/ai/components/ModelFields`):
@@ -562,7 +615,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   mostrado mesmo fora da lista e erro ao listar) e `VariantSelectField` ("Padrão do modelo" ou uma
   variante). Usados por `ProviderModelCard`, `OpexModelCard` (Agente Opex) e `MentorModelFields`
   (Agente Mentor): mudança no seletor de modelo se faz só ali.
-- Em `/integracoes/ia/jev`, o card **Consumo do JEV** mostra tokens totais, entrada/saída conhecidos,
+- Em `/integracoes/provedores-ia/jev`, o card **Consumo do JEV** mostra tokens totais, entrada/saída conhecidos,
   custo acumulado USD (4–9 casas decimais), chamadas e falhas de requisição. Abaixo dos cards há uma
   **tabela por recurso** (feature de IA que consumiu o JEV: "Tags de tarefas", "Estimar prazos"…)
   com chamadas, entrada, saída, total e custo, mais a linha **Total** — as colunas seguem a tabela do
@@ -575,15 +628,15 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   Agregação no servidor, cache TanStack Query e atualização Pusher (inclusive ao reassinar após
   reconexão); ação Atualizar disponível sem tempo real. Métricas desconhecidas são sinalizadas,
   somas parciais não são apresentadas como medição completa. A tela informa a retenção de 90 dias.
-- Em `/integracoes/ia/opencode`, a aba **Consumo** mostra o card **Consumo do OpenCode**: uma
+- Em `/integracoes/provedores-ia/opencode`, a aba **Consumo** mostra o card **Consumo do OpenCode**: uma
   **tabela por origem** (cada feature de IA, refinamento e mesa de desenvolvimento) com chamadas,
   tokens de entrada/saída/total e custo em USD, mais a linha **Total**. Mesmo filtro de período do
   JEV (`usageFrom`/`usageTo`, padrão Último mês). Métricas ausentes aparecem como `—` (nunca zero).
   O painel informa desde quando há medição e que o uso anterior não é somado (ver "Medição de
   consumo"). O card é o `ProviderUsageCard`, compartilhado com os provedores diretos
   (`useUsageRange` + `useProviderUsage` + `UsageRefreshButton`).
-- Em `/integracoes/ia/gemini`, `/integracoes/ia/anthropic`, `/integracoes/ia/openai` e
-  `/integracoes/ia/deepseek`, a aba **Consumo** usa o mesmo `ProviderUsageCard`: uma **tabela por
+- Em `/integracoes/provedores-ia/gemini`, `/integracoes/provedores-ia/anthropic`, `/integracoes/provedores-ia/openai` e
+  `/integracoes/provedores-ia/deepseek`, a aba **Consumo** usa o mesmo `ProviderUsageCard`: uma **tabela por
   recurso** (feature de IA ou agente que consumiu o provedor, ex.: "Agente Opex", "Resumos de
   tarefas", "Orçamentos") com chamadas, entrada, saída e total, mais a linha **Total**. Essas APIs
   não informam custo por requisição (`costUsd` fica `null`), então a coluna **Custo (USD) não
@@ -592,7 +645,7 @@ Quanto a chamada custaria paga por uso, em US$ por 1M de tokens; desconhecido é
   conhecidos e entram no aviso ("N sem tokens de entrada/saída"), nunca como medição completa.
   Mesmo filtro de período, agregado no servidor em `GET /api/ai/providers/[provider]/usage` (só os
   quatro provedores diretos; OpenCode e JEV têm rotas próprias). O painel informa desde quando há
-  medição do provedor. Em `/integracoes/ia/opencode-go` o card é o mesmo, mas **com a coluna Custo
+  medição do provedor. Em `/integracoes/provedores-ia/opencode-go` o card é o mesmo, mas **com a coluna Custo
   (USD)**: o Go informa o custo de cada resposta (cota + Extra Usage, ver "OpenCode Go"); a rota
   também atende `opencode-go`. Desde a OPE-156 o painel do Go também tem o filtro de chave.
 - **Aba Consumo do OpenCode Go** (OPE-167, `OpencodeGoUsageTab`): a barra de filtros (período + chave,
@@ -878,7 +931,7 @@ com "Gerar novamente" (`POST /api/services/[id]/ai`).
   da sessão longa e do sistema de perguntas), como "Estimar prazos". Ativar exige modelo; modelo,
   variante e agente são conferidos no catálogo do OpenCode.
 - A aba mostra um card **Diretório da sessão**: as sessões são criadas no diretório da **central de
-  desenvolvimento do projeto da tarefa** (Integrações › Inteligência Artificial › Agente Desenvolvedor),
+  desenvolvimento do projeto da tarefa** (Integrações › Agentes › Agente Desenvolvedor),
   nunca no diretório da integração OpenCode; lista as centrais com seus diretórios.
 - Regras ao salvar iguais às demais features. Auditoria `FeatureIA` e evento `ai-feature-updated`.
 - **Entrada** (`src/features/refinement/prompt.ts`, puro): a tarefa inteira em Markdown

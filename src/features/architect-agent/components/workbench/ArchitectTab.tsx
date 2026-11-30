@@ -39,7 +39,7 @@ const emptyReason = (workbench: ArchitectWorkbench) =>
         ? "Gere o diagrama de arquitetura do plano. A análise e a implementação seguem normalmente enquanto o agente desenha."
         : workbench.architect?.applies
           ? "A mesa ainda não tem plano: o diagrama é gerado quando o plano fica pronto."
-          : "O Agente Arquiteto está desativado para esta central (Integrações › Inteligência Artificial › Agente Arquiteto)."
+          : "O Agente Arquiteto está desativado para esta central (Integrações › Agentes › Agente Arquiteto)."
 
 export function ArchitectTab({ workbench }: { workbench: ArchitectWorkbench }) {
     const query = useWorkbenchDiagrams(workbench.id)

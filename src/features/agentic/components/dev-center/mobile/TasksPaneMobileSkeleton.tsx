@@ -6,7 +6,7 @@ import { TASKS_MOBILE_HEADER_CLASS, TASKS_MOBILE_ICON_BUTTON_CLASS, TASKS_MOBILE
 
 /**
  * Carregamento da coluna Tarefas no celular (`< lg`, OPE-166), no formato do `TasksMobileHeader` (mesmas
- * classes e a mesma sangria até a borda da tela do `TasksPane`): título com os três botões de 40 px, a busca e
+ * classes e a mesma sangria até a borda da tela do `TasksPane`): título com os dois botões (Filtros e Configurar) de 40 px, a busca e
  * as linhas da lista. Escondido a partir de `lg`.
  */
 export function TasksPaneMobileSkeleton() {
@@ -17,7 +17,6 @@ export function TasksPaneMobileSkeleton() {
                     <span className="flex-1">
                         <Skeleton className="h-4 w-20" />
                     </span>
-                    <Skeleton className={TASKS_MOBILE_ICON_BUTTON_CLASS} />
                     <Skeleton className={TASKS_MOBILE_ICON_BUTTON_CLASS} />
                     <Skeleton className={TASKS_MOBILE_ICON_BUTTON_CLASS} />
                 </div>

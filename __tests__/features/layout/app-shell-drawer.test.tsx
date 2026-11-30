@@ -87,7 +87,7 @@ describe("AppShell — gaveta do menu e atalho (padrão Shell do DS Sipal)", () 
     it("OPE-161: fecha quando a rota muda por um link fora dos itens do menu (atalho de um painel do rodapé)", () => {
         const footer = () => (
             <li>
-                <Link href="/integracoes/ia/opencode" data-testid="footer-shortcut">
+                <Link href="/integracoes/provedores-ia/opencode" data-testid="footer-shortcut">
                     Configurar OpenCode no host
                 </Link>
             </li>
@@ -98,7 +98,7 @@ describe("AppShell — gaveta do menu e atalho (padrão Shell do DS Sipal)", () 
         fireEvent.click(screen.getByTestId("footer-shortcut"))
         expect(screen.getByRole("dialog", { name: "Menu principal" })).toBeTruthy()
 
-        nav.pathname = "/integracoes/ia/opencode"
+        nav.pathname = "/integracoes/provedores-ia/opencode"
         rerender(shell(footer))
         expect(screen.queryByRole("dialog")).toBeNull()
         expect(screen.getByRole("button", { name: "Abrir menu" }).getAttribute("aria-expanded")).toBe("false")

@@ -300,7 +300,7 @@ sem pedido explícito.
 - **Ferramentas do Agente Opex** (`src/features/opex-agent/server/tools/`) chamam a **função de
   serviço real** do app (nunca HTTP). Ferramenta de exclusão, arquivamento, gravação de integração ou
   usuário/senha/token de cliente é `destructive` (por padrão pede Confirmar/Cancelar no chat; o dono
-  pode trocar a confirmação ferramenta a ferramenta em Integrações › Inteligência Artificial › Agente Opex,
+  pode trocar a confirmação ferramenta a ferramenta em Integrações › Agentes › Agente Opex,
   e a tela avisa a destrutiva sem confirmação); segredos
   nunca vão para o modelo, os cards ou o histórico (`redact`). Ver `aicontext/modules/opex-agent.md`.
 
@@ -397,9 +397,9 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
 - Utilitários de estilo: `clsx` + `tailwind-merge` (`cn()`), `class-variance-authority`
 - Logging: Pino
 - IA: Vercel AI SDK (`ai` v7) com `ai-sdk-provider-opencode-sdk` (OpenCode 2.x) `@ai-sdk/google`
-  (Gemini), `@ai-sdk/anthropic`, `@ai-sdk/openai`, `@ai-sdk/deepseek` e `@ai-sdk/openai-compatible`
-  (OpenCode Go e Command Code), sempre por `streamAi` (`@nandobfer/integracoes/modules/integrations/ia/ai/stream`); provedores configurados em
-  Integrações › Inteligência Artificial (`aicontext/modules/ai.md`); cliente MCP do Agente Opex com
+  (Gemini), `@ai-sdk/anthropic`, `@ai-sdk/openai`, `@ai-sdk/deepseek`, `@ai-sdk/openai-compatible`
+  (OpenCode Go e Command Code) e `@ai-sdk/gateway` (Vercel AI Gateway, OPE-230), sempre por `streamAi` (`@nandobfer/integracoes/modules/integrations/ia/ai/stream`); provedores configurados em
+  Integrações › Provedores de IA, com os agentes em Integrações › Agentes (`aicontext/modules/ai.md`); cliente MCP do Agente Opex com
   `@ai-sdk/mcp` (importada sob demanda; `aicontext/modules/opex-agent.md`, "MCPs")
 - Testes: Vitest 5 + React Testing Library, DOM com happy-dom (jsdom só como exceção); CI com
   4 shards paralelos (`.github/workflows/ci-cd.yml`) e `maxWorkers: "100%"`

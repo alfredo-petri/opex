@@ -55,7 +55,7 @@ export async function projectBootstrapBlockers(): Promise<BootstrapBlocker[]> {
     else if (!settings.agent.model) blockers.push({ message: "O Agente de Bootstrap está sem modelo.", href: PROJECT_BOOTSTRAP_SETTINGS_HREF, action: "Escolher o modelo" })
     else {
         const agent = await projectBootstrapAgentAvailability(settings)
-        if (!agent.available) blockers.push({ message: agent.reason ?? "O OpenCode não está conectado.", href: "/integracoes/ia/opencode", action: "Abrir o OpenCode" })
+        if (!agent.available) blockers.push({ message: agent.reason ?? "O OpenCode não está conectado.", href: "/integracoes/provedores-ia/opencode", action: "Abrir o OpenCode" })
     }
     const github = await getIntegrationConfig("github").catch(() => null)
     if (!github?.token) blockers.push({ message: "O token do GitHub não está configurado.", href: "/integracoes/github", action: "Configurar o GitHub" })

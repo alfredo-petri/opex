@@ -32,12 +32,14 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   - `server.ts`: as partes de servidor (`OPEX_SERVER_ADAPTERS`); `client.tsx`: as partes de cliente
     (`OPEX_CLIENT_ADAPTERS`) e o `OpexIntegrationsProvider` (montado no `app/layout.tsx`);
   - `config-map.ts`: `IntegrationConfigMap` (valores resolvidos tipados por id).
-- **Comuns da biblioteca**: Pusher, API interna, Crons, GitHub, Inteligência Artificial (hub, 8 provedores,
-  provedores customizados, PTAX e models.dev), SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.7.3` desde a OPE-223). **Do Opex**
+- **Comuns da biblioteca**: Pusher, API interna, Crons, GitHub, Provedores de IA (`ai_providers`: 9 provedores com o
+  Vercel AI Gateway, provedores customizados, PTAX e models.dev) e Agentes (`ai`, só as abas dos agentes do app; OPE-230),
+  SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.8.2` desde a OPE-230). **Do Opex**
   (`src/features/integrations/adapters/`): Clientes (`orcamentos`), Builder Machine, Engramind, Evolution API e Google Drive (em
   desenvolvimento); e as **extensões** das comuns: rotas do GitHub (vínculos, mapeamento, sincronização),
   tokens e escopos da API interna, todas as rotinas do Opex nos Crons (abas **Jobs** e **Observações** do
-  Agente Opex) e as abas de agentes e do OpenCode na IA.
+  Agente Opex) e as abas de agentes (hub Agentes, declarados no core de agentes da lib por `OPEX_AI_AGENTS`) e as do OpenCode
+  (Provedores de IA).
 - **Runtime** (`src/lib/integrations/runtime.ts`, só servidor): `createIntegrationsServer` com banco
   (`dbConnect`), cofre (`INTEGRATIONS_ENCRYPTION_KEY`, `src/lib/crypto/secretBox.ts`), auditoria
   (`recordAudit`), Pino, Pusher (`publishAppEvent`), o dono como ator, `after()` do Next e a guarda da
@@ -66,8 +68,10 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
 - **Página catch-all** `src/app/(app)/integracoes/[[...slug]]/page.tsx`: `integrationsRegistry.match(slug)`
   resolve a lista, a página de cada integração (`/integracoes/<id>` ou o caminho próprio), as páginas
   próprias dos adaptadores (`ia/centrais/:id`, `clientes/:clientId`), os caminhos legados
-  (`/integracoes/orcamentos` → `/integracoes/clientes`) e o redirecionamento de `/integracoes/<id>` de quem
-  tem caminho próprio; o resto é 404. `/integracoes/ia/custom-<slug>` é resolvido no navegador.
+  (`/integracoes/orcamentos` → `/integracoes/clientes`; desde a OPE-230 `/integracoes/ia/<provedor>` e
+  `/integracoes/ia/custom-<slug>` → `/integracoes/provedores-ia/...`, mantendo a query) e o redirecionamento de
+  `/integracoes/<id>` de quem tem caminho próprio; o resto é 404. `/integracoes/provedores-ia/custom-<slug>` é
+  resolvido no navegador.
 - **Dados**: mesmas coleções (`integration_configs`, `integration_statuses`, `integration_logs`,
   `integration_cron_jobs`, `api_tokens` e as de IA), mesmos campos, cifra e ids, mesmos canais e eventos
   Pusher. A única coleção nova é `ai_custom_providers`. Os modelos vêm de `@nandobfer/integracoes/mongoose`.
@@ -243,8 +247,8 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
 - **Abas** (`components/tabs/`: `IntegrationTabs` + `useIntegrationTab`, copiados do Orquestrador
   WhatsApp do CRM): aba ativa na URL (`?aba=`, padrão omitida), troca animada (`tabMotionProps`) e
   "Descartar alterações?" ao sair de uma aba com mudanças. Usadas pelo GitHub (`GithubEditorForm`:
-  Geral, Vínculos, Mapeamento, Sincronização), Inteligência Artificial (`AiEditorForm`:
-  Provedores e uma aba por agente, na ordem do catálogo de agentes — ver `modules/ai.md`), página de
+  Geral, Vínculos, Mapeamento, Sincronização), Agentes (`AiEditorForm`:
+  uma aba por agente, na ordem do catálogo de agentes — ver `modules/ai.md`), página de
   cada provedor (`AiProviderEditorForm`: Configuração, Modelos e Consumo — ver `modules/ai.md`),
   Crons (`CronsEditorForm`: Geral, Rotinas e Jobs), Engramind (`EngramindEditorForm`: Sobre, Conexão,
   Configurações, Provedores, Identidades, Operação e Variáveis de ambiente — ver `modules/engramind.md`) e a página da central de desenvolvimento
@@ -270,7 +274,7 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   - **SMTP**: `transporter.verify()`; sem host configurado falha avisando que os envios estão em
     modo simulado.
   - **Storage S3**: `HeadBucket` no bucket configurado (exige endpoint e credenciais).
-  - **OpenCode / Gemini / Inteligência Artificial**: ver `modules/ai.md`.
+  - **Provedores de IA / Agentes** (OpenCode, Gemini, Vercel AI Gateway...): ver `modules/ai.md`.
   - **Clientes**: sem serviço externo — só conta os clientes cadastrados (ver
     `modules/orcamentos.md`).
 - `warnResult(mensagem)` (`testers/types.ts`) grava status amarelo ("Disponível com restrição").

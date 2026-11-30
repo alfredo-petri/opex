@@ -8,7 +8,7 @@ export const ADVERSARIAL_AI_TAB = "agente-adversario" as const
 
 /** Página com as rodadas (filtros) e as memórias do agente. */
 export const ADVERSARIAL_PAGE_HREF = "/agente-adversario"
-/** Configuração do agente em Integrações › Inteligência Artificial. */
+/** Configuração do agente em Integrações › Agentes. */
 export const ADVERSARIAL_SETTINGS_HREF = `/integracoes/ia?aba=${ADVERSARIAL_AI_TAB}`
 
 /**

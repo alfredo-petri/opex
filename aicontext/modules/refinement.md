@@ -55,7 +55,7 @@ ou agir num lado reflete no outro em tempo real (`refinement-updated` e `agentic
   Continuar, Reconectar, Recomeçar, Encerrar) são compartilhados com a barra da mesa
   (`useRefinementControls`, `RefinementDialogs`).
 
-## Configuração (Integrações › Inteligência Artificial › aba "Agente Refinador")
+## Configuração (Integrações › Agentes › aba "Agente Refinador")
 
 - `ai_feature_settings` (`feature: "task-refinement"`), schema `taskRefinementSettingsSchema`:
   ativa, **modelo** e **agente** do OpenCode, variante, **origem das instruções**, instruções de texto,

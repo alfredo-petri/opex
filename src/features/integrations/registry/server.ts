@@ -19,7 +19,8 @@ export const OPEX_SERVER_ADAPTERS: readonly IntegrationServerAdapter[] = [
     internalApiAdapter,
     cronsAdapter,
     githubAdapter,
-    ...aiServerAdapters(),
+    // OPE-230: o teste do hub "Agentes" confere a disponibilidade das features ligadas (sob demanda: importa as features).
+    ...aiServerAdapters({ agentsTester: async (context) => (await import("@/features/ai/server/agents-hub")).testAgentsHub(context) }),
     orcamentosAdapter,
     smtpServer(),
     storageS3Server(),

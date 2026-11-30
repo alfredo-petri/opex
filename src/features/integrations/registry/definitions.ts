@@ -121,7 +121,10 @@ const googleDrive = defineIntegration({
     secretFields: [],
 })
 
-const [aiHub, ...aiChildren] = aiIntegrations({
+// OPE-230: "Provedores de IA" (`ai_providers`) com os provedores e "Agentes" (`ai`, o mesmo id de sempre) com as abas
+// dos agentes do Opex. Os provedores mantêm os ids `ai_*` (sem recadastro); o Opex não injeta permissões (D1).
+const { providersHub: aiProvidersHub, agentsHub: aiAgentsHub, providers: aiProviders } = aiIntegrations({
+    agentsHub: { description: "Agentes e features do Opex que usam IA (resumos, tags, orçamentos, refinamento, revisão de PR, mesas...): provedor, modelo e reservas de cada um" },
     opencode: {
         sessionsDirectoryPlaceholder: "/home/usuario/opex-ia",
         publicFields: [
@@ -182,8 +185,9 @@ export const OPEX_INTEGRATIONS: readonly IntegrationDefinition[] = [
             { key: "commentOnCreate", label: "Comentar na issue ao criar a tarefa", description: "Ao criar uma tarefa, comenta na issue com o código dela", kind: "boolean", defaultValue: true },
         ],
     }),
-    aiHub!,
-    ...aiChildren,
+    aiProvidersHub,
+    aiAgentsHub,
+    ...aiProviders,
     opexIntegrations[0]!,
     smtpIntegration({ fromPlaceholder: "Opex <nao-responda@exemplo.com>" }),
     storageS3Integration(),
@@ -200,6 +204,7 @@ export const INTEGRATION_IDS = [
     "internal_api",
     "crons",
     "github",
+    "ai_providers",
     "ai",
     "ai_opencode",
     "ai_gemini",
@@ -209,6 +214,7 @@ export const INTEGRATION_IDS = [
     "ai_opencode_go",
     "ai_command_code",
     "ai_jev",
+    "ai_vercel_gateway",
     "orcamentos",
     "smtp",
     "storage_s3",
@@ -249,7 +255,7 @@ export const INTEGRATIONS: readonly IntegrationDefinition[] = OPEX_INTEGRATIONS.
 /** Integrações exibidas na lista como "Em desenvolvimento" (sem configuração nem ações). */
 export const IN_DEVELOPMENT_INTEGRATIONS: readonly IntegrationDefinition[] = integrationsRegistry.inDevelopment()
 
-/** Integração com caminho próprio (ex.: `/integracoes/ia/gemini`, `/integracoes/clientes`). */
+/** Integração com caminho próprio (ex.: `/integracoes/provedores-ia/gemini`, `/integracoes/clientes`). */
 export const hasCustomIntegrationPath = (id: string): boolean => Boolean(getIntegrationDef(id)?.path)
 
 /** Integrações com um campo de chaveiro (`keyRing`): os provedores de IA por API key. */

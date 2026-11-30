@@ -56,7 +56,7 @@ const card = () => (
 
 beforeEach(() => {
     vi.clearAllMocks()
-    window.history.replaceState(null, "", "/integracoes/ia/gemini?aba=consumo")
+    window.history.replaceState(null, "", "/integracoes/provedores-ia/gemini?aba=consumo")
     mocks.usage.mockReturnValue({ data: summary, isLoading: false, isError: false, isFetching: false, refetch: mocks.refetch })
 })
 afterEach(cleanup)
@@ -102,7 +102,7 @@ describe("ProviderUsageCard", () => {
     })
 
     it("bloqueia período inválido sem consultar", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/gemini?aba=consumo&usageFrom=inválido")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/gemini?aba=consumo&usageFrom=inválido")
         render(card())
         expect(mocks.usage).toHaveBeenLastCalledWith("gemini", null)
         expect(screen.getByText("Período inválido")).toBeTruthy()
@@ -111,26 +111,26 @@ describe("ProviderUsageCard", () => {
 
     it("filtro Chave de API (OPE-155): na URL, recorta a consulta; id inexistente volta para Todas", () => {
         const period = DATE_PRESET.month.getRange()
-        window.history.replaceState(null, "", "/integracoes/ia/gemini?aba=consumo&usageKey=key_bbbbbbbbbbbbbbbbbb")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/gemini?aba=consumo&usageKey=key_bbbbbbbbbbbbbbbbbb")
         render(card())
         expect(screen.getByRole("combobox", { name: "Chave de API" }).textContent).toContain("Empresa")
         expect(mocks.usage).toHaveBeenLastCalledWith("gemini", { ...usageRangeQuery(period.startDate, period.endDate), apiKey: "key_bbbbbbbbbbbbbbbbbb" })
         cleanup()
 
-        window.history.replaceState(null, "", "/integracoes/ia/gemini?aba=consumo&usageKey=none")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/gemini?aba=consumo&usageKey=none")
         render(card())
         expect(screen.getByRole("combobox", { name: "Chave de API" }).textContent).toContain("Sem chave identificada")
         expect(mocks.usage).toHaveBeenLastCalledWith("gemini", { ...usageRangeQuery(period.startDate, period.endDate), apiKey: "none" })
         cleanup()
 
-        window.history.replaceState(null, "", "/integracoes/ia/gemini?aba=consumo&usageKey=key_cccccccccccccccccc")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/gemini?aba=consumo&usageKey=key_cccccccccccccccccc")
         render(card())
         expect(screen.getByRole("combobox", { name: "Chave de API" }).textContent).toContain("Todas as chaves")
         expect(mocks.usage).toHaveBeenLastCalledWith("gemini", usageRangeQuery(period.startDate, period.endDate))
     })
 
     it("sem keyFilter (OpenCode) não mostra o filtro de chave e ignora usageKey na URL", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/opencode?aba=consumo&usageKey=none")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/opencode?aba=consumo&usageKey=none")
         render(<ProviderUsageCard provider="opencode" title="Consumo" description="d" firstColumnLabel="Origem" emptyTitle="vazio" />)
         expect(screen.queryByRole("combobox", { name: "Chave de API" })).toBeNull()
         const period = DATE_PRESET.month.getRange()

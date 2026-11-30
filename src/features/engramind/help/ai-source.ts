@@ -1,6 +1,6 @@
 /** Textos dos tooltips da "IA do Opex" (aba Provedores). */
 export const AI_SOURCE_HELP = {
-    card: "Usa os provedores de IA já configurados no Opex (Integrações › Inteligência Artificial) no Redator e no embedding do Engramind. O Opex copia a chave para o Engramind (cifrada lá com a SECRETS_KEY) e a reenvia sozinho quando ela muda no Opex. Escolher o provedor já define o endereço da API: não há URL para preencher.",
+    card: "Usa os provedores de IA já configurados no Opex (Integrações › Provedores de IA) no Redator e no embedding do Engramind. O Opex copia a chave para o Engramind (cifrada lá com a SECRETS_KEY) e a reenvia sozinho quando ela muda no Opex. Escolher o provedor já define o endereço da API: não há URL para preencher.",
     redatorProvider: "Provedor do LLM do Redator. Só os provedores conectados no Opex podem ser escolhidos. Gemini e Anthropic usam a URL oficial; OpenAI e DeepSeek vão como OpenAI-compatível com a URL oficial de cada um.",
     redatorModel: "Modelo de chat que dá título às memórias e, com redator.rewrite_text, revisa o texto. A lista vem do provedor, com a chave do Opex.",
     temperature: "Temperatura enviada ao LLM (Redator e consolidação), de 0 a 2. Vazia não envia o campo e usa o padrão do modelo — obrigatório nos modelos que recusam temperature (ex.: família 5.5 da Anthropic responde 400 \"temperature is deprecated\").",

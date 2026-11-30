@@ -4,6 +4,7 @@ import type { KeyboardEvent, MutableRefObject, PointerEvent, ReactNode, RefObjec
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import { AnimatePresence, motion } from "framer-motion"
 import { cn } from "@/lib/utils"
+import { SIDEBAR_FOCUS_RING } from "./sidebar-styles"
 
 /** Distância do painel até o gatilho (barra recolhida e gaveta) e margem mínima até a borda da janela (px). */
 export const NAV_GROUP_PANEL_OFFSET = 12
@@ -12,6 +13,12 @@ export const NAV_GROUP_PANEL_COLLISION_PADDING = 12
 
 /** Itens percorridos pelas setas e focados ao abrir por clique/teclado (padrão: os links do painel). */
 export const SIDEBAR_PANEL_FOCUS_SELECTOR = "a[href]"
+
+/** Altura do painel limitada ao espaço visível que o Radix calcula (já sem o `collisionPadding`), OPE-228. */
+export const SIDEBAR_PANEL_MAX_HEIGHT_CLASS = "max-h-[var(--radix-popover-content-available-height)]"
+
+/** Única área rolável do painel (abaixo do título): a roda/gesto no fim não rola a página por baixo. */
+export const SIDEBAR_PANEL_SCROLL_CLASS = "min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-md"
 
 /** Setas ↑/↓ (e Home/End) percorrem os itens focáveis do painel (`selector`). */
 function moveFocus(event: KeyboardEvent<HTMLElement>, selector: string) {
@@ -59,8 +66,9 @@ interface SidebarHoverPanelProps {
 
 /**
  * Moldura dos painéis do menu (grupos e submenus de item): portal do Radix Popover ancorado ao
- * gatilho e limitado à janela, animado com Framer Motion, com título em caixa-alta e navegação por
- * setas entre os links. Deve ficar dentro do `Popover.Root` do gatilho.
+ * gatilho e limitado à janela (largura e altura; o conteúdo maior rola dentro do painel, abaixo do
+ * título fixo, e a área rolável é focável para PageUp/PageDown), animado com Framer Motion, com título em
+ * caixa-alta e navegação por setas entre os links. Deve ficar dentro do `Popover.Root` do gatilho.
  */
 export function SidebarHoverPanel({ open, label, collapsed, reduceMotion, openedByHover, panelHandlers, widthClassName = "w-56", testId, id, returnFocusRef, focusSelector = SIDEBAR_PANEL_FOCUS_SELECTOR, side, align = "start", children }: SidebarHoverPanelProps) {
     const toRight = (side ?? (collapsed ? "right" : "bottom")) === "right"
@@ -101,7 +109,8 @@ export function SidebarHoverPanel({ open, label, collapsed, reduceMotion, opened
                             transition={{ duration: reduceMotion ? 0 : 0.18, ease: "easeOut" }}
                             style={{ transformOrigin: "var(--radix-popover-content-transform-origin)" }}
                             className={cn(
-                                "z-50 max-w-[var(--radix-popover-content-available-width)] rounded-lg border border-sidebar-border bg-popover p-1.5 text-popover-foreground shadow-2xl shadow-primary/10",
+                                "z-50 flex max-w-[var(--radix-popover-content-available-width)] flex-col rounded-lg border border-sidebar-border bg-popover p-1.5 text-popover-foreground shadow-2xl shadow-primary/10",
+                                SIDEBAR_PANEL_MAX_HEIGHT_CLASS,
                                 widthClassName,
                             )}
                             onKeyDown={(event) => moveFocus(event, focusSelector)}
@@ -109,8 +118,10 @@ export function SidebarHoverPanel({ open, label, collapsed, reduceMotion, opened
                             id={id}
                             {...panelHandlers}
                         >
-                            <p className="px-2.5 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground">{label}</p>
-                            {children}
+                            <p className="shrink-0 px-2.5 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground">{label}</p>
+                            <div className={cn(SIDEBAR_PANEL_SCROLL_CLASS, SIDEBAR_FOCUS_RING)} tabIndex={0} data-testid={`${testId}-scroll`}>
+                                {children}
+                            </div>
                         </motion.div>
                     </PopoverPrimitive.Content>
                 </PopoverPrimitive.Portal>

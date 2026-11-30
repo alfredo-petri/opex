@@ -262,7 +262,7 @@ export const AGENTIC_UPDATED_EVENT = "agentic-updated"
 /** Origem do consumo de IA das mesas e forks (`ai_consumption_logs`). */
 export const AGENTIC_CONSUMPTION_ORIGIN = "agentic"
 
-/** Escopo dos logs de uma central na integração "Inteligência Artificial" (`data.scope`). */
+/** Escopo dos logs de uma central na integração "Agentes" (`data.scope`). */
 export const centralLogScope = (centralId: string) => `agentic:${centralId}`
 
 /** Seções da tarefa enviadas ao planejamento. */

@@ -59,8 +59,8 @@ describe('remoção de "Entender tarefas"', () => {
 })
 
 describe('link antigo da aba', () => {
-  it('?aba=entender-tarefas é o único resto e abre Provedores', async () => {
+  it('?aba=entender-tarefas é o único resto e abre a primeira aba de Agentes (OPE-230: sem a aba Provedores)', async () => {
     const { AI_TAB_ALIASES } = await import('@/features/ai/constants')
-    expect(AI_TAB_ALIASES['entender-tarefas']).toEqual({ tab: 'provedores' })
+    expect(AI_TAB_ALIASES['entender-tarefas']).toEqual({ tab: 'agente-opex' })
   })
 })

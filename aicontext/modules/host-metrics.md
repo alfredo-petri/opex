@@ -74,10 +74,17 @@ recursos do PC (Builder Machine), histórico/minigráfico, Prometheus/node_expor
   (`visibleQuotaLevel`, ver `modules/opencode-quota.md`); cor = token da barra (`bg-success`,
   `bg-warning`, `bg-destructive`) ou `bg-muted-foreground` sem dado confiável. Ficam vivas com o painel
   fechado (relógio de 5 s para o "desatualizado").
-- **Painel**: `HostMetricsPanel` em cima e o próprio `OpencodeQuotaPanel` embaixo (mesma query, cache,
-  preferência e evento de `/desenvolvimento`), com o atalho "Configurar OpenCode no host"
-  (`/integracoes/ia/opencode`, OPE-161); ao navegar, a troca de rota fecha o painel e, no celular,
+- **Painel**: `HostMetricsPanel` em cima e o `OpencodeQuotaPanel` embaixo (o único lugar da quota desde a
+  OPE-228; mesma query, cache, preferência e evento das bolinhas), com o atalho "Configurar OpenCode no host"
+  (`/integracoes/provedores-ia/opencode`, OPE-161); ao navegar, a troca de rota fecha o painel e, no celular,
   também a gaveta do menu (`AppShell`).
+- **Altura e rolagem** (OPE-228, na moldura `SidebarHoverPanel`): o painel tem altura máxima igual ao
+  espaço visível que o Radix calcula (`--radix-popover-content-available-height`, já sem a margem de 12 px),
+  na barra lateral e no cabeçalho do celular. O título fica fixo e os blocos Servidor e Quota rolam juntos
+  numa única área (`SIDEBAR_PANEL_SCROLL_CLASS`: `overflow-y-auto` + `overscroll-contain`, sem rolagem dupla),
+  então rolar no fim não rola a página por baixo. Rolar com o painel aberto por hover não o fecha (a área
+  fica dentro do elemento que conta a presença do cursor). A área é focável (`tabIndex=0`, anel do tema)
+  para rolar com PageUp/PageDown/Espaço; Tab e setas continuam nos botões e links.
 - **Bloco Servidor** (`HostMetricsPanel`): cabeçalho "Servidor", "Atualizado às HH:mm:ss", selo
   "Desatualizado" (`StaleBadge`) e botão "Atualizar" (`RefreshIconButton`); linhas `UsageBar` (pela
   `UsageBars` compartilhada com os Ambientes, OPE-211) na ordem CPU (só %), RAM, Swap ("Sem swap" sem swap) e Disco, com "usado / total" em texto pequeno. Falha sem

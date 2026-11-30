@@ -23,7 +23,7 @@ Página `/agente-desenvolvedor` (categoria **Agentes** da sidebar, OPE-122): Vis
 mesas concluídas (regressão, bloqueio, lições, one shot, conflito, CI, tempo por etapa — fatos gravados
 em `agent_metric_events` pelo `workflow.ts`), Histórico das mesas e Memórias — ver `modules/agent-metrics.md`.
 
-## Configuração (Integrações › Inteligência Artificial › aba "Agente Desenvolvedor", ícone `</>` `CodeXml`)
+## Configuração (Integrações › Agentes › aba "Agente Desenvolvedor", ícone `</>` `CodeXml`)
 
 - Configuração geral em `ai_feature_settings` (`feature: "agentic-dev"`,
   `agenticSettingsSchema`): **ativa**, o **agente padrão** (agente, modelo `provedor/modelo`,
@@ -472,8 +472,8 @@ Opex) e a mesa só conclui depois de removê-lo. Pipeline: `preview-backup.ts` (
   escolhida; o × volta para "Todos os projetos"), **Só mesas ativas**, **Colunas** (só quando restringe;
   nenhuma marcada = "Colunas: nenhuma"; o × volta para todas), **Estado** e **Busca**; o × remove só
   aquele filtro sem expandir. Clicar em qualquer ponto da linha do título (título ou resumo) ou no
-  chevron expande e recolhe (altura animada com Framer Motion; mesmo `toggle` de `useFiltersCollapse`). Abaixo dela fica o painel **Quota do OpenCode** (`OpencodeQuotaPanel`,
-  ver `modules/opencode-quota.md`). Expandida, a área mostra os filtros: a
+  chevron expande e recolhe (altura animada com Framer Motion; mesmo `toggle` de `useFiltersCollapse`). A coluna não tem o painel **Quota do OpenCode**: desde a OPE-228
+  ele fica só no item "Servidor e quota" da barra lateral (ver `modules/opencode-quota.md`). Expandida, a área mostra os filtros: a
   chave **"Só mesas ativas"** (`Switch`, `ActiveWorkbenchSwitch`, linha inteira — o primeiro filtro); o
   **seletor da central** (`SearchPicker`/`CentralPicker`) ocupando a **linha inteira** — o gatilho
   mostra o **repositório do GitHub** (`GithubRepoLabel` — avatar + `owner/repo` + cadeado) e a lista
@@ -629,17 +629,14 @@ muda: só a apresentação.
   `components/dev-center/pane-classes.ts`, que também compõe `WORKBENCH_CARD_CLASS`; o `max-lg:w-auto` dela
   anula o `w-full` da coluna, senão a margem negativa só deslocaria o painel). O skeleton do celular usa a
   mesma classe e as classes do topo (`mobile/header-classes.ts`).
-- **Topo** (`mobile/TasksMobileHeader`): "Tarefas N" com três botões de 40 px — **Quota do OpenCode**
-  (bolinha da pior faixa, a mesma da barra lateral, `StatusDot`), **Filtros** (selo com o número de filtros
-  fora do padrão) e **Configurar central**; abaixo, a **busca sempre à vista**; e, só quando há filtro fora
+- **Topo** (`mobile/TasksMobileHeader`): "Tarefas N" com dois botões de 40 px — **Filtros** (selo com o
+  número de filtros fora do padrão) e **Configurar central** (sem botão nem folha da quota desde a OPE-228:
+  a quota fica no "Servidor e quota" do cabeçalho do app); abaixo, a **busca sempre à vista**; e, só quando há filtro fora
   do padrão, os **chips** removíveis numa linha que rola na horizontal. A busca não vira chip nem conta no
   selo (tem campo próprio; `mobileFilterChips` em `dev-center-mobile.ts`).
 - **Folha "Filtros"**: os mesmos componentes do desktop (**Só mesas ativas**, **Central**, **Colunas**,
   **Estado da mesa**) e, no pé, **Ver N tarefas**, que fecha a folha. Sem "Limpar filtros" (igual ao
   desktop; o estado vazio da lista tem o seu).
-- **Folha "Quota do OpenCode"** (`mobile/QuotaSheetButton`): o mesmo `OpencodeQuotaPanel`, com a mesma
-  preferência salva; a quota sai do topo e a altura fica para a lista. O atalho de configuração do painel
-  leva para fora de `/desenvolvimento`, o que desmonta a central e a folha junto.
 - **Linha da tarefa** (`TaskRow` com `compact`): no toque não há dica, então o **motivo da espera** aparece
   em texto abaixo do código e o **nome da coluna** entra na linha do projeto ("Opex · Em andamento").
 - **Voltar da mesa**: a coluna fica escondida enquanto a mesa está aberta e perde a rolagem; ao reaparecer,

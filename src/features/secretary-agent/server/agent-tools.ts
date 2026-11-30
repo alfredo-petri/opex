@@ -117,7 +117,7 @@ export async function secretaryModelOptions(role: SecretaryModelRole, provider?:
 async function loadCatalog(provider: AiProviderId): Promise<AiModelDto[]> {
     const name = getAiProvider(provider).name
     const status = (await getAiProviderStatuses()).find((item) => item.id === provider)
-    if (!status?.configured) throw new DomainError(409, `${name} não está configurado: cadastre a chave em Integrações › Inteligência Artificial › ${name} antes de escolher um modelo dele.`, "AI_PROVIDER_NOT_CONFIGURED")
+    if (!status?.configured) throw new DomainError(409, `${name} não está configurado: cadastre a chave em Integrações › Provedores de IA › ${name} antes de escolher um modelo dele.`, "AI_PROVIDER_NOT_CONFIGURED")
     try {
         return await listAiModels(provider)
     } catch (error) {

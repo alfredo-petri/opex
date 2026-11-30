@@ -9,6 +9,9 @@ com **Visão geral** (KPIs e gráficos), **Histórico** (agentes novos), as abas
 `AGENT_CATALOG` é a fonte única da sidebar (`APP_NAV`, grupo `agentes`), das abas de
 `/integracoes/ia` (`src/features/ai/tabs.ts`, depois de Provedores) e do cabeçalho das páginas. A ordem
 segue o fluxo de trabalho; `navLabel` (sidebar e aba) não leva "Agente", `title` (cabeçalho) leva.
+`agentSettingsHref(id)` (`/integracoes/ia?aba=<settingsTab>`) serve o "Configurar" do cabeçalho e, com
+`agentSettingsLabel(id)` (nome acessível), o botão de configurações de cada item de Agentes na sidebar (OPE-229,
+ver `modules/layout.md`).
 
 | Agente | Página | Aba de configuração | Filtros | Abas da página |
 |---|---|---|---|---|

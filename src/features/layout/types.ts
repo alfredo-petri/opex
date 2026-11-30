@@ -19,6 +19,11 @@ export interface NavItemDef {
     badge?: NavBadgeKey
     /** O item também abre um painel ao passar o mouse (o clique continua navegando para `href`). */
     panel?: NavPanelKey
+    /**
+     * Atalho de configurações ao lado do item no painel do grupo (botão com engrenagem, OPE-229):
+     * destino (ex.: a aba do agente em `/integracoes/ia`) e nome acessível do botão.
+     */
+    settings?: { href: string; label: string }
 }
 
 /**

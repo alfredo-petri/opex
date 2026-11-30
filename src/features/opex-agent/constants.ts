@@ -10,10 +10,11 @@ export const OPEX_AI_TAB = "agente-opex" as const
 
 /**
  * Provedores do agente: só os que aceitam ferramentas definidas pelo app (o OpenCode de sessão não
- * aceita; o OpenCode Go e o Command Code são só inferência por API e aceitam), mais os provedores
- * customizados OpenAI compatible (`custom-<slug>`, Chat Completions com ferramentas).
+ * aceita; o OpenCode Go, o Command Code e o Vercel AI Gateway são só inferência por API e aceitam), mais os
+ * provedores customizados OpenAI compatible (`custom-<slug>`, Chat Completions com ferramentas). O Gateway entrou na
+ * OPE-230 (decisão D3 do dono, 30/11/2026: vale em todo seletor que já aceita provedor de API).
  */
-export const OPEX_PROVIDER_IDS = ["gemini", "anthropic", "openai", "deepseek", "opencode-go", "command-code"] as const
+export const OPEX_PROVIDER_IDS = ["gemini", "anthropic", "openai", "deepseek", "opencode-go", "command-code", "vercel-gateway"] as const
 export type OpexProviderId = (typeof OPEX_PROVIDER_IDS)[number] | AiCustomProviderId
 
 export function isOpexProviderId(value: string): value is OpexProviderId {

@@ -15,28 +15,28 @@ import type { FeatureSectionProps } from "@/features/ai/components/shared/featur
 afterEach(cleanup)
 beforeEach(() => vi.clearAllMocks())
 
-describe('abas de Integrações › Inteligência Artificial (OPE-122)', () => {
-  it('Provedores primeiro e depois os agentes, na ordem do fluxo e sem "Agente"', () => {
-    expect(AI_EDITOR_TABS.map((tab) => tab.label)).toEqual(['Provedores', 'Opex', 'Maddox', 'Secretário', 'Orçamentista', 'Catalogador', 'Refinador', 'Desenvolvedor', 'Arquiteto', 'Adversário', 'Revisor', 'Mentor', 'Rotineiros', 'Bootstrap'])
+describe('abas de Integrações › Agentes (OPE-122, OPE-230)', () => {
+  it('só os agentes, na ordem do fluxo e sem "Agente": a aba Provedores saiu (os provedores têm integração própria)', () => {
+    expect(AI_EDITOR_TABS.map((tab) => tab.label)).toEqual(['Opex', 'Maddox', 'Secretário', 'Orçamentista', 'Catalogador', 'Refinador', 'Desenvolvedor', 'Arquiteto', 'Adversário', 'Revisor', 'Mentor', 'Rotineiros', 'Bootstrap'])
     expect(AI_EDITOR_TABS.map((tab) => tab.id)).toEqual([...AI_TABS])
   })
 
-  it('links antigos abrem a aba nova; Entender tarefas e desconhecido abrem Provedores', () => {
-    const tab = (value: string) => parseTab(`?aba=${value}`, AI_TABS, 'provedores', 'aba', AI_TAB_ALIASES)
+  it('links antigos abrem a aba nova; Entender tarefas e desconhecido abrem a primeira aba (Opex)', () => {
+    const tab = (value: string) => parseTab(`?aba=${value}`, AI_TABS, 'agente-opex', 'aba', AI_TAB_ALIASES)
     expect(tab('orcamentos')).toBe('orcamentista')
     expect(tab('estimar-prazos')).toBe('orcamentista')
     expect(tab('resumos-tarefas')).toBe('catalogador')
     expect(tab('tags-tarefas')).toBe('catalogador')
-    expect(tab('entender-tarefas')).toBe('provedores')
-    expect(tab('qualquer-coisa')).toBe('provedores')
+    expect(tab('entender-tarefas')).toBe('agente-opex')
+    expect(tab('qualquer-coisa')).toBe('agente-opex')
     expect(tab('revisao-pr')).toBe('revisao-pr')
   })
 
   it('o link antigo vira a URL canônica com a seção a destacar', () => {
     const location = { pathname: '/integracoes/ia', search: '?aba=estimar-prazos&x=1', hash: '' }
-    expect(canonicalAliasUrl(location, AI_TAB_ALIASES, 'provedores')).toBe('/integracoes/ia?aba=orcamentista&x=1&secao=estimate-hours')
-    expect(canonicalAliasUrl({ ...location, search: '?aba=entender-tarefas' }, AI_TAB_ALIASES, 'provedores')).toBe('/integracoes/ia')
-    expect(canonicalAliasUrl({ ...location, search: '?aba=orcamentista' }, AI_TAB_ALIASES, 'provedores')).toBeNull()
+    expect(canonicalAliasUrl(location, AI_TAB_ALIASES, 'agente-opex')).toBe('/integracoes/ia?aba=orcamentista&x=1&secao=estimate-hours')
+    expect(canonicalAliasUrl({ ...location, search: '?aba=entender-tarefas' }, AI_TAB_ALIASES, 'agente-opex')).toBe('/integracoes/ia')
+    expect(canonicalAliasUrl({ ...location, search: '?aba=orcamentista' }, AI_TAB_ALIASES, 'agente-opex')).toBeNull()
   })
 })
 

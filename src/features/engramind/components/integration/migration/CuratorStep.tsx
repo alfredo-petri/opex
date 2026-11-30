@@ -42,7 +42,7 @@ export function CuratorStep({ state }: { state: MemoryMigrationDto }) {
                         models={models}
                         disabled={busy}
                         hint="OpenCode e Jev não aparecem: o curador roda pelos provedores do Opex."
-                        emptyText="Nenhum provedor conectado: configure Gemini, Anthropic, OpenAI ou DeepSeek em Integrações › Inteligência Artificial."
+                        emptyText="Nenhum provedor conectado: configure Gemini, Anthropic, OpenAI ou DeepSeek em Integrações › Provedores de IA."
                         onProviderChange={(next) => {
                             setProvider(next as CuratorProvider)
                             setModel(null)

@@ -7,7 +7,7 @@ interface AgentPageHeaderProps {
     icon: LucideIcon
     title: string
     description: string
-    /** Atalho "Configurar" (aba do agente em Integrações › Inteligência Artificial). */
+    /** Atalho "Configurar" (aba do agente em Integrações › Agentes). */
     settingsHref?: string
     /** "Configurar" sem navegar (ex.: abre o editor na própria página); vence o `settingsHref`. */
     onSettings?: () => void

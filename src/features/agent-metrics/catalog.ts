@@ -1,10 +1,10 @@
 import { Bot, Calculator, CodeXml, GitPullRequest, GraduationCap, MessagesSquare, Orbit, Repeat, Swords, Tags, Wand2, type LucideIcon } from "lucide-react"
-import type { AiTab } from "@/features/ai/constants"
+import { agentTabHref, type AiTab } from "@/features/ai/constants"
 import { ARCHITECT_ICON } from "@/features/architect-agent/components/icons"
 
 /**
  * Catálogo dos agentes de IA do Opex (módulo puro, OPE-122). Fonte única da categoria **Agentes** da
- * sidebar, das abas de Integrações › Inteligência Artificial (depois de Provedores) e do cabeçalho
+ * sidebar, das abas de Integrações › Agentes (OPE-230) e do cabeçalho
  * da página de cada agente. A ordem segue o fluxo de trabalho. `navLabel` (sidebar e aba) não leva a
  * palavra "Agente"; o título da página leva.
  */
@@ -190,7 +190,12 @@ export function isAgentId(value: string): value is AgentId {
     return BY_ID.has(value as AgentId)
 }
 
-/** Atalho "Configurar": aba do agente em Integrações › Inteligência Artificial. */
+/** Atalho "Configurar": aba do agente em Integrações › Agentes. */
 export function agentSettingsHref(id: AgentId): string {
-    return `/integracoes/ia?aba=${agentDef(id).settingsTab}`
+    return agentTabHref(agentDef(id).settingsTab)
+}
+
+/** Nome acessível do botão de configurações do agente na sidebar (OPE-229). */
+export function agentSettingsLabel(id: AgentId): string {
+    return id === "rotineiros" ? "Configurações dos agentes rotineiros" : `Configurações do agente ${agentDef(id).navLabel}`
 }

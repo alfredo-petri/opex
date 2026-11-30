@@ -3,6 +3,7 @@ import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import { REFINEMENT_IN_PROGRESS_REASON } from "@/features/refinement/constants"
 import { normalizeColor } from "@/lib/colors"
 import { defaultPreviewHost, isLoopbackHost } from "./preview-host"
+import { modelChainOf } from "@nandobfer/integracoes/ia/agents"
 import { centralConfigSchema, DEFAULT_AGENTIC_CI, defaultCentralConfig, type AgentConfig, type AgenticCi, type AgenticColumns, type AgenticPorts, type AgenticSettings, type CentralConfig } from "./schemas"
 
 import type { ModelChoiceDto, ModelSourceDto, WorkbenchKind, WorkbenchModelsDto } from "./types"
@@ -34,12 +35,10 @@ export function resolveAgent(settings: AgenticSettings, central: Pick<CentralCon
  * modelo padrão do agente) seguido dos fallbacks, sem repetidos. O agente é o mesmo em todos.
  */
 export function modelChain(agent: AgentConfig): AgentConfig[] {
-    const chain: AgentConfig[] = [{ agent: agent.agent, model: agent.model, variant: agent.variant }]
-    for (const item of agent.fallbacks ?? []) {
-        if (chain.some((entry) => entry.model === item.model && (entry.variant ?? null) === (item.variant ?? null))) continue
-        chain.push({ agent: agent.agent, model: item.model, variant: item.variant ?? null })
-    }
-    return chain
+    return modelChainOf<AgentConfig>(
+        { agent: agent.agent, model: agent.model, variant: agent.variant },
+        (agent.fallbacks ?? []).map((item) => ({ agent: agent.agent, model: item.model, variant: item.variant ?? null })),
+    )
 }
 
 /** Modelo/variante trocados na mesa ou no fork (o agente continua o da etapa ou do Mode). */
