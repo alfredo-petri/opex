@@ -101,6 +101,11 @@ configureIaServer({
         const { syncEngramindProviderKey } = await import("@/features/engramind/server/ai-source")
         await syncEngramindProviderKey(integrationId as Parameters<typeof syncEngramindProviderKey>[0])
     },
+    // OPE-230 (D4): a exclusão de um provedor customizado lista onde ele é usado no Opex.
+    async customProviderUsages(providerId) {
+        const { customProviderUsages } = await import("@/features/ai/server/custom-provider-usages")
+        return customProviderUsages(providerId)
+    },
 })
 
 export type ResolvedIntegration<Id extends IntegrationId = IntegrationId> = LibResolvedIntegration<IntegrationConfigMap[Id]> & { id: Id }

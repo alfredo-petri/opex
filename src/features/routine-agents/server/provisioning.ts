@@ -34,7 +34,7 @@ import { AcaoAuditoria, auditAgent, loadAgentDoc, messageOf, publishAgentUpdated
 export type ProvisionMode = "create" | "retry" | "reprovision" | "identity"
 
 
-const NO_MODEL_MESSAGE = "Configure o modelo do provisionamento (Integrações › Inteligência Artificial › Rotineiros)"
+const NO_MODEL_MESSAGE = "Configure o modelo do provisionamento (Integrações › Agentes › Rotineiros)"
 
 /** Dispara o provisionamento em segundo plano (deduplicado por agente). Nunca rejeita. */
 export function startProvisioning(agentId: string, mode: ProvisionMode, actorId: string): Promise<void> {
@@ -74,7 +74,7 @@ export async function routineEngramindTargets(actorId: string, warnings: string[
 
 /** Teto da chamada ao subagente: provedor que aceita a conexão e para de responder não prende o provisionamento. */
 export const PLANNER_TIMEOUT_MS = 3 * 60_000
-export const PLANNER_TIMEOUT_MESSAGE = `O modelo do provisionamento não respondeu em ${PLANNER_TIMEOUT_MS / 60_000} min. Confira o provedor em Integrações › Inteligência Artificial › Rotineiros (ou troque o modelo) e use "Tentar de novo".`
+export const PLANNER_TIMEOUT_MESSAGE = `O modelo do provisionamento não respondeu em ${PLANNER_TIMEOUT_MS / 60_000} min. Confira o provedor em Integrações › Agentes › Rotineiros (ou troque o modelo) e use "Tentar de novo".`
 
 /** Texto completo do subagente (uma chamada, resposta JSON), com teto de tempo que aborta a chamada. */
 async function askPlanner(doc: RoutineAgentDoc, prompt: string, instructions: string): Promise<string> {

@@ -41,7 +41,7 @@ describe('projectBootstrapBlockers', () => {
 
     it('OpenCode desconectado', async () => {
         mocks.available = { available: false, reason: 'O OpenCode não respondeu.' }
-        expect(await projectBootstrapBlockers()).toEqual([{ message: 'O OpenCode não respondeu.', href: '/integracoes/ia/opencode', action: 'Abrir o OpenCode' }])
+        expect(await projectBootstrapBlockers()).toEqual([{ message: 'O OpenCode não respondeu.', href: '/integracoes/provedores-ia/opencode', action: 'Abrir o OpenCode' }])
     })
 
     it('token do GitHub ausente (ou a integração sem configuração)', async () => {

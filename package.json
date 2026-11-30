@@ -13,6 +13,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.82",
     "@ai-sdk/deepseek": "^3.0.67",
+    "@ai-sdk/gateway": "4.0.108",
     "@ai-sdk/google": "^4.0.92",
     "@ai-sdk/mcp": "2.0.71",
     "@ai-sdk/openai": "^4.0.96",
@@ -29,7 +30,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@engramind/client": "^0.13.1",
     "@hookform/resolvers": "^5.2.2",
-    "@nandobfer/integracoes": "github:nandobfer/integracoes#v0.7.3",
+    "@nandobfer/integracoes": "github:nandobfer/integracoes#v0.8.0",
     "@opencode/client": "2.4.2",
     "@radix-ui/react-accordion": "^1.2.12",
     "@radix-ui/react-alert-dialog": "^1.1.15",

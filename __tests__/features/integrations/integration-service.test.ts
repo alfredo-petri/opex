@@ -80,10 +80,11 @@ describe('listIntegrations', () => {
   it('lista todas as integrações do catálogo, sem flags de permissão', async () => {
     mocks.loadStoredIntegration.mockResolvedValue(null)
     const items = await listIntegrations()
-    expect(items.map((item) => item.id)).toEqual(['pusher', 'internal_api', 'crons', 'github', 'ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'orcamentos', 'smtp', 'storage_s3', 'builder_machine', 'engramind', 'evolution-api', 'fx_ptax', 'models_dev', 'gotenberg'])
+    expect(items.map((item) => item.id)).toEqual(['pusher', 'internal_api', 'crons', 'github', 'ai_providers', 'ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway', 'orcamentos', 'smtp', 'storage_s3', 'builder_machine', 'engramind', 'evolution-api', 'fx_ptax', 'models_dev', 'gotenberg'])
     // Builder Machine aparece sempre (mesmo desativada), para poder ser ativada.
-    // Inteligência Artificial são filhos do hub "Inteligência Artificial" (fora da lista principal na tela).
-    expect(items.filter((item) => item.parent === 'ai').map((item) => item.id)).toEqual(['ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev'])
+    // Provedores de IA são filhos do hub "Provedores de IA" (OPE-230; fora da lista principal na tela); "Agentes" não tem filhos.
+    expect(items.filter((item) => item.parent === 'ai_providers').map((item) => item.id)).toEqual(['ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway'])
+    expect(items.filter((item) => item.parent === 'ai')).toEqual([])
     expect(items.find((item) => item.id === 'ai_gemini')?.configured).toBe(false)
     for (const item of items) {
       expect(item).not.toHaveProperty('canEdit')

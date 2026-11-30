@@ -1,3 +1,4 @@
+import { runModelChain } from "@nandobfer/integracoes/ia/agents"
 import type { TurnResult } from "@/lib/ai/opencode-run"
 import { modelChain } from "../logic"
 import type { AgentConfig } from "../schemas"
@@ -10,6 +11,9 @@ import { describeModel } from "./models"
  * runner desiste das novas tentativas do OpenCode (`TurnRequest.providerLimit`) e devolve `limited`.
  * Parar, conexão perdida, reconexão e erros da etapa não trocam de modelo. O fallback vale só para
  * este turno (o próximo começa pelo principal). Limite sem próximo modelo: falha com o motivo claro.
+ *
+ * A corrente é a genérica da biblioteca (`runModelChain`, OPE-230); aqui ficam só as regras do turno do OpenCode
+ * (o que é falha do modelo, o texto da retomada, a soma de custo e duração e a mensagem do limite).
  */
 
 export interface FallbackSwitch {
@@ -46,22 +50,21 @@ export function fallbackNotice(change: FallbackSwitch): string {
 }
 
 export async function runWithFallback(agent: AgentConfig, text: string, run: (agent: AgentConfig, text: string) => Promise<TurnResult>, options: FallbackOptions): Promise<TurnResult> {
-    const chain = modelChain(agent)
-    const attempts = options.attach ? chain.slice(0, 1) : chain
     const resume = options.resumeText ?? fallbackResumeText
-    let costUsd = 0
-    let durationMs = 0
     let prompt = text
-    for (let index = 0; ; index++) {
-        const result = await run(attempts[index], prompt)
-        costUsd += result.costUsd
-        durationMs += result.durationMs
-        const next = attempts[index + 1]
-        if (result.outcome === "failed" && result.failure === "model" && result.limited && !next && !options.signal.aborted)
-            return { ...result, message: limitStopMessage(result.message ?? "Limite de uso do provedor", attempts.length), costUsd, durationMs }
-        if (result.outcome !== "failed" || result.failure !== "model" || !next || options.signal.aborted) return { ...result, costUsd, durationMs }
-        const reason = result.message ?? "erro do provedor"
-        await options.onSwitch?.({ from: attempts[index], to: next, index: index + 1, total: attempts.length - 1, reason })
-        prompt = resume(reason, text)
-    }
+    const outcome = await runModelChain(modelChain(agent), (choice) => run(choice, prompt), {
+        signal: options.signal,
+        attachOnly: options.attach,
+        shouldFallback: (result) => result.outcome === "failed" && result.failure === "model",
+        reason: (result) => result.message,
+        async onSwitch(change) {
+            await options.onSwitch?.(change)
+            prompt = resume(change.reason, text)
+        },
+    })
+    const costUsd = outcome.results.reduce((total, item) => total + item.costUsd, 0)
+    const durationMs = outcome.results.reduce((total, item) => total + item.durationMs, 0)
+    const { result } = outcome
+    if (outcome.exhausted && result.limited) return { ...result, message: limitStopMessage(result.message ?? "Limite de uso do provedor", outcome.results.length), costUsd, durationMs }
+    return { ...result, costUsd, durationMs }
 }

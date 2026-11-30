@@ -55,4 +55,7 @@ registerMigrations(
     { name: "project-bootstrap-catalog", run: () => seedProjectBootstrapCatalog() },
     // OPE-215: trava única de um bootstrap aberto por repositório.
     { name: "ensure-project-bootstrap-indexes", run: () => ensureProjectBootstrapIndexes() },
+    // OPE-230: cria os documentos dos hubs/provedores novos ("Provedores de IA" e Vercel AI Gateway) com `$setOnInsert`;
+    // nenhum documento existente muda (os provedores mantêm os ids `ai_*`, só trocam de mãe no registro).
+    { name: "seed-integrations-ope-230", run: () => seedIntegrationsFromEnv() },
 )

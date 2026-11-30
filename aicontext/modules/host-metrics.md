@@ -76,7 +76,7 @@ recursos do PC (Builder Machine), histórico/minigráfico, Prometheus/node_expor
   fechado (relógio de 5 s para o "desatualizado").
 - **Painel**: `HostMetricsPanel` em cima e o `OpencodeQuotaPanel` embaixo (o único lugar da quota desde a
   OPE-228; mesma query, cache, preferência e evento das bolinhas), com o atalho "Configurar OpenCode no host"
-  (`/integracoes/ia/opencode`, OPE-161); ao navegar, a troca de rota fecha o painel e, no celular,
+  (`/integracoes/provedores-ia/opencode`, OPE-161); ao navegar, a troca de rota fecha o painel e, no celular,
   também a gaveta do menu (`AppShell`).
 - **Altura e rolagem** (OPE-228, na moldura `SidebarHoverPanel`): o painel tem altura máxima igual ao
   espaço visível que o Radix calcula (`--radix-popover-content-available-height`, já sem a margem de 12 px),

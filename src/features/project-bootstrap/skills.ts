@@ -29,8 +29,8 @@ export function resolveSkills(hostSkills: readonly HostSkill[], wanted: readonly
 
 export const missingSkillsMessage = (missing: readonly string[]) =>
     missing.length === 1
-        ? `A skill "${missing[0]}" não está instalada no OpenCode do host: instale-a em Integrações › Inteligência Artificial › OpenCode › Skills ou tire-a da seleção do Agente de Bootstrap.`
-        : `As skills ${missing.map((name) => `"${name}"`).join(", ")} não estão instaladas no OpenCode do host: instale-as em Integrações › Inteligência Artificial › OpenCode › Skills ou tire-as da seleção do Agente de Bootstrap.`
+        ? `A skill "${missing[0]}" não está instalada no OpenCode do host: instale-a em Integrações › Provedores de IA › OpenCode › Skills ou tire-a da seleção do Agente de Bootstrap.`
+        : `As skills ${missing.map((name) => `"${name}"`).join(", ")} não estão instaladas no OpenCode do host: instale-as em Integrações › Provedores de IA › OpenCode › Skills ou tire-as da seleção do Agente de Bootstrap.`
 
 /**
  * Skills da sessão pelo modo do bootstrap: sem ambiente, as que só valem com ambiente saem (não são exigidas,

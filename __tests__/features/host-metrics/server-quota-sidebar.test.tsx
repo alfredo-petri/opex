@@ -144,7 +144,7 @@ describe('ServerQuotaSidebarItem (OPE-145)', () => {
       expect(found).toBeTruthy()
       return found!
     })
-    expect(link.getAttribute('href')).toBe('/integracoes/ia/opencode')
+    expect(link.getAttribute('href')).toBe('/integracoes/provedores-ia/opencode')
     expect(link.getAttribute('aria-label')).toBe('Configurar OpenCode no host')
   })
 

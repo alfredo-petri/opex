@@ -21,8 +21,8 @@ const key = (id: string, value: string) => ({ id, name: id, secret: encryptSecre
 const stored = (overrides: Partial<StoredIntegration>): StoredIntegration => ({ integrationId: 'ai_gemini', environment: 'externo', debugMode: false, publicValues: {}, secretValues: {}, ...overrides })
 
 describe('chaveiro das integrações de IA', () => {
-  it('vale para Gemini, Anthropic, OpenAI, DeepSeek, OpenCode Go (OPE-156) e JEV; nunca para o OpenCode no host', () => {
-    expect([...KEY_RING_INTEGRATION_IDS].sort()).toEqual(['ai_anthropic', 'ai_command_code', 'ai_deepseek', 'ai_gemini', 'ai_jev', 'ai_openai', 'ai_opencode_go'])
+  it('vale para Gemini, Anthropic, OpenAI, DeepSeek, OpenCode Go (OPE-156), JEV e Vercel AI Gateway (OPE-230); nunca para o OpenCode no host', () => {
+    expect([...KEY_RING_INTEGRATION_IDS].sort()).toEqual(['ai_anthropic', 'ai_command_code', 'ai_deepseek', 'ai_gemini', 'ai_jev', 'ai_openai', 'ai_opencode_go', 'ai_vercel_gateway'])
     expect(KEY_RING_INTEGRATION_IDS).not.toContain('ai_opencode')
   })
 

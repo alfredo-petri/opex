@@ -14,6 +14,9 @@ importers:
       '@ai-sdk/deepseek':
         specifier: ^3.0.67
         version: 3.0.67(zod@4.6.5)
+      '@ai-sdk/gateway':
+        specifier: 4.0.108
+        version: 4.0.108(zod@4.6.5)
       '@ai-sdk/google':
         specifier: ^4.0.92
         version: 4.0.92(zod@4.6.5)
@@ -63,8 +66,8 @@ importers:
         specifier: ^5.2.2
         version: 5.9.1(@standard-schema/spec@1.1.0)(react-hook-form@7.89.0(@types/react@19.3.0)(react@19.2.3))(zod@4.6.5)
       '@nandobfer/integracoes':
-        specifier: github:nandobfer/integracoes#v0.7.3
-        version: https://codeload.github.com/nandobfer/integracoes/tar.gz/03f1bb7af1bfd52c9cae04bea54042322b7448a0(6c11d0bf2cde0e6d082b15a1d0393937)
+        specifier: github:nandobfer/integracoes#v0.8.0
+        version: https://codeload.github.com/nandobfer/integracoes/tar.gz/581956df4af7c3ccdd63d4206576b940d63ec106(dca61455e8f187d3e4c6d2288bb349f7)
       '@opencode/client':
         specifier: 2.4.2
         version: 2.4.2
@@ -1284,13 +1287,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/03f1bb7af1bfd52c9cae04bea54042322b7448a0':
-    resolution: {gitHosted: true, tarball: https://codeload.github.com/nandobfer/integracoes/tar.gz/03f1bb7af1bfd52c9cae04bea54042322b7448a0}
-    version: 0.7.3
+  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/581956df4af7c3ccdd63d4206576b940d63ec106':
+    resolution: {gitHosted: true, integrity: sha512-/jjFpv2GjNudwCgxEfTOaq8p9lWZTzri90pZaydLhkqeG3ePwc2aKyxpk53ii5AMorMTcu0z2i3OaSq+PB4Edg==, tarball: https://codeload.github.com/nandobfer/integracoes/tar.gz/581956df4af7c3ccdd63d4206576b940d63ec106}
+    version: 0.8.0
     engines: {node: '>=20'}
     peerDependencies:
       '@ai-sdk/anthropic': '>=4.0.82'
       '@ai-sdk/deepseek': '>=3.0.67'
+      '@ai-sdk/gateway': '>=4.0.108'
       '@ai-sdk/google': '>=4.0.92'
       '@ai-sdk/openai': '>=4.0.96'
       '@ai-sdk/openai-compatible': '>=3.0.71'
@@ -1331,6 +1335,8 @@ packages:
       '@ai-sdk/anthropic':
         optional: true
       '@ai-sdk/deepseek':
+        optional: true
+      '@ai-sdk/gateway':
         optional: true
       '@ai-sdk/google':
         optional: true
@@ -6989,7 +6995,7 @@ snapshots:
   '@msgpackr-extract/msgpackr-extract-win32-x64@3.0.4':
     optional: true
 
-  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/03f1bb7af1bfd52c9cae04bea54042322b7448a0(6c11d0bf2cde0e6d082b15a1d0393937)':
+  '@nandobfer/integracoes@https://codeload.github.com/nandobfer/integracoes/tar.gz/581956df4af7c3ccdd63d4206576b940d63ec106(dca61455e8f187d3e4c6d2288bb349f7)':
     dependencies:
       class-variance-authority: 0.7.1
       clsx: 2.1.1
@@ -7000,6 +7006,7 @@ snapshots:
     optionalDependencies:
       '@ai-sdk/anthropic': 4.0.82(zod@4.6.5)
       '@ai-sdk/deepseek': 3.0.67(zod@4.6.5)
+      '@ai-sdk/gateway': 4.0.108(zod@4.6.5)
       '@ai-sdk/google': 4.0.92(zod@4.6.5)
       '@ai-sdk/openai': 4.0.96(zod@4.6.5)
       '@ai-sdk/openai-compatible': 3.0.71(zod@4.6.5)

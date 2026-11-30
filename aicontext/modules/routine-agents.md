@@ -39,7 +39,7 @@ modelos em `src/lib/db/models/RoutineAgent.ts` (`routine_agents`, `routine_runs`
 | D22 (OPE-143) | O dono **remove** um canal extra pelo card Provisionamento: cancela só a assinatura do agente no Engramind (canal e memórias intactos) e **bloqueia** o canal naquele agente. O provisionamento nunca assina nem cria um bloqueado. Reversível (assinar de novo ou desbloquear). Ver "Canais extras e bloqueados". |
 | D17 | Configuração do Indexador ajustada nesta tarefa: gatilho a cada **30 min**, lote de até 5, e as seções "Ordem do trabalho", "Receita 1", "Onde gravar" e "Idempotência" reescritas (catálogo primeiro, todas as páginas, chave fixa, pulados numa entrada `catalogo-pulados`). |
 
-## Configuração (Integrações › Inteligência Artificial › aba "Rotineiros")
+## Configuração (Integrações › Agentes › aba "Rotineiros")
 
 - **Subagente de provisionamento** (`RoutineProvisioningModelCard`, `GET/PUT /api/routine-agents/settings`):
   provedor, modelo, variante e agente do OpenCode, com **"Salvar modelo"** e **"Desfazer"** (ativos só

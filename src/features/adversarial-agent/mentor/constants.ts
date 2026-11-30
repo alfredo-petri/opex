@@ -13,7 +13,7 @@ export const MENTOR_AI_TAB = "agente-mentor" as const
 
 /** Página com as execuções do Mentor (filtros). */
 export const MENTOR_PAGE_HREF = "/agente-mentor"
-/** Configuração do Mentor em Integrações › Inteligência Artificial. */
+/** Configuração do Mentor em Integrações › Agentes. */
 export const MENTOR_SETTINGS_HREF = `/integracoes/ia?aba=${MENTOR_AI_TAB}`
 
 /**

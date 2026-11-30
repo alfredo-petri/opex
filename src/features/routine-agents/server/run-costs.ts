@@ -122,7 +122,7 @@ export function toCostDto(totals: CostTotals): RoutineCostDto {
     }
 }
 
-const PROVIDER_LABELS: Record<string, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", deepseek: "DeepSeek", "opencode-go": "OpenCode Go", "command-code": "Command Code" }
+const PROVIDER_LABELS: Record<string, string> = { gemini: "Gemini", anthropic: "Anthropic", openai: "OpenAI", deepseek: "DeepSeek", "opencode-go": "OpenCode Go", "command-code": "Command Code", "vercel-gateway": "Vercel AI Gateway" }
 
 /** Divisão do custo por uma dimensão, do maior custo efetivo (ou de tabela) para o menor. */
 export function breakdownBy(steps: readonly RunStepCost[], keyOf: (step: RunStepCost) => { key: string; label: string }): RoutineCostBreakdownRow[] {

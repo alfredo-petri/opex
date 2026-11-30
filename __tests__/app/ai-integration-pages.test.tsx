@@ -19,7 +19,7 @@ vi.mock("@/features/integrations/components/IntegrationsCentralPage", () => ({
 import IntegracoesPage from "@/app/(app)/integracoes/[[...slug]]/page"
 import { hasCustomIntegrationPath, INTEGRATION_IDS, integrationPath, integrationsRegistry } from "@/features/integrations/registry/definitions"
 
-const open = async (slug?: string[]) => render(await IntegracoesPage({ params: Promise.resolve(slug ? { slug } : {}) }))
+const open = async (slug?: string[], query: Record<string, string> = {}) => render(await IntegracoesPage({ params: Promise.resolve(slug ? { slug } : {}), searchParams: Promise.resolve(query) }))
 
 afterEach(() => {
     cleanup()
@@ -28,8 +28,8 @@ afterEach(() => {
 
 /**
  * A página catch-all `/integracoes/[[...slug]]` atende a central inteira pelo registro do Opex:
- * lista, página de cada integração, provedores de IA, páginas próprias (centrais, clientes) e os
- * caminhos legados.
+ * lista, página de cada integração, provedores de IA (em `provedores-ia/<provedor>` desde a OPE-230), páginas
+ * próprias (centrais, clientes) e os caminhos legados.
  */
 describe("página catch-all das integrações", () => {
     it("toda integração com rota própria é atendida pelo registro (sem página estática)", () => {
@@ -53,10 +53,24 @@ describe("página catch-all das integrações", () => {
         ["opencode-go", "ai_opencode_go"],
         ["command-code", "ai_command_code"],
         ["jev", "ai_jev"],
-    ])("/integracoes/ia/%s abre a integração %s", async (provider, id) => {
-        expect(integrationsRegistry.match(["ia", provider])).toEqual({ kind: "integration", id, rest: [] })
-        await open(["ia", provider])
-        expect(screen.getByTestId("central").textContent).toBe(`ia/${provider}`)
+        ["vercel-gateway", "ai_vercel_gateway"],
+    ])("/integracoes/provedores-ia/%s abre a integração %s; o caminho antigo /integracoes/ia/%s redireciona", async (provider, id) => {
+        expect(integrationsRegistry.match(["provedores-ia", provider])).toEqual({ kind: "integration", id, rest: [] })
+        await open(["provedores-ia", provider])
+        expect(screen.getByTestId("central").textContent).toBe(`provedores-ia/${provider}`)
+        await expect(open(["ia", provider])).rejects.toThrow(`NEXT_REDIRECT /integracoes/provedores-ia/${provider}`)
+    })
+
+    it("OPE-230 (D2): Agentes continua em /integracoes/ia e Provedores de IA abre em /integracoes/provedores-ia", async () => {
+        expect(integrationsRegistry.match(["ia"])).toEqual({ kind: "integration", id: "ai", rest: [] })
+        expect(integrationsRegistry.match(["provedores-ia"])).toEqual({ kind: "integration", id: "ai_providers", rest: [] })
+        await open(["ia"], { aba: "agente-opex", secao: "mcps" })
+        expect(screen.getByTestId("central").textContent).toBe("ia")
+    })
+
+    it("OPE-230 (D2): customizado e abas no caminho antigo redirecionam mantendo a query", async () => {
+        await expect(open(["ia", "custom-groq"])).rejects.toThrow("NEXT_REDIRECT /integracoes/provedores-ia/custom-groq")
+        await expect(open(["ia", "opencode"], { aba: "consumo" })).rejects.toThrow("NEXT_REDIRECT /integracoes/provedores-ia/opencode?aba=consumo")
     })
 
     it("páginas próprias abaixo de uma integração (centrais, clientes) seguem para a central", async () => {
@@ -69,7 +83,7 @@ describe("página catch-all das integrações", () => {
     it("caminho legado e id com caminho próprio redirecionam", async () => {
         await expect(open(["orcamentos"])).rejects.toThrow("NEXT_REDIRECT /integracoes/clientes")
         await expect(open(["orcamentos", "c1"])).rejects.toThrow("NEXT_REDIRECT /integracoes/clientes/c1")
-        await expect(open(["ai_gemini"])).rejects.toThrow("NEXT_REDIRECT /integracoes/ia/gemini")
+        await expect(open(["ai_gemini"])).rejects.toThrow("NEXT_REDIRECT /integracoes/provedores-ia/gemini")
     })
 
     it("caminho desconhecido cai no 404", async () => {

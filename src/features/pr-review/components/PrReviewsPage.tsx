@@ -70,7 +70,7 @@ function ReviewsTab({ available, onRequest }: { available: boolean; onRequest: (
 /**
  * Agente Revisor (`/agente-revisor`): **Visão geral** (métricas, primeira aba, OPE-122) e **Revisões**
  * (PRs das centrais, mais recentes primeiro, filtros na URL, rolagem infinita e tempo real; ações Ver,
- * Revisar de novo, Parar e Revisar PR). A configuração fica em Integrações › Inteligência Artificial › Revisor.
+ * Revisar de novo, Parar e Revisar PR). A configuração fica em Integrações › Agentes › Revisor.
  */
 export function PrReviewsPage() {
     usePrReviewRealtime()

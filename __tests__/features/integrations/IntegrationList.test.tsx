@@ -79,15 +79,22 @@ describe("IntegrationList", () => {
         expect(mocks.debugDialog).toHaveBeenLastCalledWith("pusher")
     })
 
-    it("provedores de IA (integrações-filhas) ficam fora da lista; o hub aparece e abre /integracoes/ia", () => {
+    it("OPE-230: provedores de IA (integrações-filhas) ficam fora da lista; Provedores de IA e Agentes aparecem, sem Inteligência Artificial", () => {
         mocks.useIntegrations.mockReturnValue({
-            data: [item({ id: "ai", name: "Inteligência Artificial" }), item({ id: "ai_opencode", name: "OpenCode", parent: "ai" }), item({ id: "ai_gemini", name: "Gemini", parent: "ai" })],
+            data: [
+                item({ id: "ai_providers", name: "Provedores de IA" }),
+                item({ id: "ai", name: "Agentes" }),
+                item({ id: "ai_opencode", name: "OpenCode", parent: "ai_providers" }),
+                item({ id: "ai_gemini", name: "Gemini", parent: "ai_providers" }),
+            ],
             isLoading: false,
         })
         render(<IntegrationList />)
         expect(screen.queryByText("OpenCode")).toBeNull()
         expect(screen.queryByText("Gemini")).toBeNull()
-        expect(within(screen.getByText("Inteligência Artificial").closest("li")!).getByText("Inteligência Artificial").closest("a")!.getAttribute("href")).toBe("/integracoes/ia")
+        expect(screen.queryByText("Inteligência Artificial")).toBeNull()
+        expect(screen.getByText("Provedores de IA").closest("a")!.getAttribute("href")).toBe("/integracoes/provedores-ia")
+        expect(screen.getByText("Agentes").closest("a")!.getAttribute("href")).toBe("/integracoes/ia")
     })
 
     it("Google Drive aparece como Em desenvolvimento (fonte de tarefas do Google Sheets), sem ações nem link", () => {
@@ -113,7 +120,7 @@ describe("IntegrationList — filtros da biblioteca", () => {
     const list = [
         item({}),
         item({ id: "engramind", name: "Engramind", description: "Memórias", source: "app" }),
-        item({ id: "ai", name: "Inteligência Artificial", description: "Provedores de IA" }),
+        item({ id: "ai_providers", name: "Provedores de IA", description: "Gemini, Anthropic, OpenAI e outros" }),
     ]
 
     it("mostra o cartão Filtros na lista principal", () => {
@@ -125,10 +132,10 @@ describe("IntegrationList — filtros da biblioteca", () => {
     })
 
     it("a busca da URL ignora acentos e recorta a lista", () => {
-        window.history.replaceState(null, "", "/integracoes?busca=inteligencia")
+        window.history.replaceState(null, "", "/integracoes?busca=provedores")
         mocks.useIntegrations.mockReturnValue({ data: list, isLoading: false })
         render(<IntegrationList />)
-        expect(screen.getByText("Inteligência Artificial")).toBeTruthy()
+        expect(screen.getByText("Provedores de IA")).toBeTruthy()
         expect(screen.queryByText("Pusher")).toBeNull()
         expect(screen.queryByText("Engramind")).toBeNull()
     })
@@ -154,12 +161,12 @@ describe("IntegrationList — filtros da biblioteca", () => {
     })
 
     it("a lista das filhas (parentId) não tem filtros", () => {
-        window.history.replaceState(null, "", "/integracoes/ia?busca=zzzzqqqq")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia?busca=zzzzqqqq")
         mocks.useIntegrations.mockReturnValue({
-            data: [item({ id: "ai", name: "Inteligência Artificial" }), item({ id: "ai_gemini", name: "Gemini", parent: "ai" })],
+            data: [item({ id: "ai_providers", name: "Provedores de IA" }), item({ id: "ai_gemini", name: "Gemini", parent: "ai_providers" })],
             isLoading: false,
         })
-        render(<IntegrationList parentId="ai" />)
+        render(<IntegrationList parentId="ai_providers" />)
         expect(screen.queryByText("Filtros")).toBeNull()
         expect(screen.getByText("Gemini")).toBeTruthy()
     })

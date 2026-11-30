@@ -43,7 +43,7 @@ const summary = {
 
 beforeEach(() => {
     vi.clearAllMocks()
-    window.history.replaceState(null, "", "/integracoes/ia/opencode")
+    window.history.replaceState(null, "", "/integracoes/provedores-ia/opencode")
     mocks.usage.mockReturnValue({ data: summary, isLoading: false, isError: false, isFetching: false, refetch: mocks.refetch })
 })
 afterEach(cleanup)
@@ -76,7 +76,7 @@ describe("Consumo do OpenCode", () => {
     })
 
     it("bloqueia período inválido", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/opencode?usageFrom=inválido")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/opencode?usageFrom=inválido")
         render(<OpencodeUsageCard />)
         expect(mocks.usage).toHaveBeenLastCalledWith("opencode", null)
         expect(screen.getByText("Período inválido")).toBeTruthy()

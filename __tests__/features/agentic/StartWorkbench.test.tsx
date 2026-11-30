@@ -385,7 +385,7 @@ describe('StartWorkbench · Refinar tarefa (OPE-137)', () => {
   })
 
   it('Agente Refinador indisponível bloqueia só o Refinar', () => {
-    mocks.refinement.mockReturnValue(refinementState(null, { available: false, reason: 'Ative o Agente Refinador em Integrações › Inteligência Artificial' }))
+    mocks.refinement.mockReturnValue(refinementState(null, { available: false, reason: 'Ative o Agente Refinador em Integrações › Agentes' }))
     renderStart()
     expect(refineButton().getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(refineButton())

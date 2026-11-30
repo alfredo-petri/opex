@@ -121,7 +121,7 @@ async function putSecret(section: AiSourceSection, apiKey: string): Promise<void
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 function keyMissingError(provider: OpexKeyProvider): DomainError {
-    return new DomainError(409, `Configure a chave do ${OPEX_KEY_PROVIDER_NAMES[provider]} em Integrações › Inteligência Artificial`, "ENGRAMIND_AI_KEY_MISSING")
+    return new DomainError(409, `Configure a chave do ${OPEX_KEY_PROVIDER_NAMES[provider]} em Integrações › Provedores de IA`, "ENGRAMIND_AI_KEY_MISSING")
 }
 
 /**

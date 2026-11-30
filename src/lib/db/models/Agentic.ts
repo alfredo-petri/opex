@@ -1,7 +1,7 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
 
 /**
- * Desenvolvimento agêntico (Integrações › Inteligência Artificial › Agente Desenvolvedor):
+ * Desenvolvimento agêntico (Integrações › Agentes › Agente Desenvolvedor):
  * - `agentic_centrals`: uma central por projeto (repositório vinculado), com o diretório das sessões e a
  *   configuração (validada pelo schema Zod `centralConfigSchema`);
  * - `agentic_workbenches`: uma mesa de trabalho por tarefa (etapa, sessão do OpenCode, worktree,

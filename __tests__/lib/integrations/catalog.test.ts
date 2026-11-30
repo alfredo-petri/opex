@@ -5,7 +5,7 @@ import { IN_DEVELOPMENT_INTEGRATIONS, INTEGRATIONS, INTEGRATIONS_BASE_PATH, INTE
 
 describe('catálogo de integrações', () => {
   it('traz exatamente as integrações ativas', () => {
-    const ids = ['pusher', 'internal_api', 'crons', 'github', 'ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'orcamentos', 'smtp', 'storage_s3', 'builder_machine', 'engramind', 'evolution-api', 'fx_ptax', 'models_dev', 'gotenberg']
+    const ids = ['pusher', 'internal_api', 'crons', 'github', 'ai_providers', 'ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway', 'orcamentos', 'smtp', 'storage_s3', 'builder_machine', 'engramind', 'evolution-api', 'fx_ptax', 'models_dev', 'gotenberg']
     expect([...INTEGRATION_IDS]).toEqual(ids)
     expect(INTEGRATIONS.map((def) => def.id)).toEqual(ids)
     expect(isIntegrationId('pusher')).toBe(true)
@@ -102,29 +102,32 @@ describe('catálogo de integrações', () => {
     expect(def.publicFields.find((field) => field.key === 'commentOnCreate')?.defaultValue).toBe(true)
   })
 
-  it('Inteligência Artificial: hub com rotas próprias e provedores filhos, sem .env', () => {
-    expect(getIntegrationDef('ai').name).toBe('Inteligência Artificial')
+  it('OPE-230: Provedores de IA (hub com os provedores filhos) e Agentes (`ai`, sem provedores), sem .env', () => {
+    expect(getIntegrationDef('ai').name).toBe('Agentes')
     expect(integrationPath('ai')).toBe('/integracoes/ia')
-    expect(integrationPath('ai_opencode')).toBe('/integracoes/ia/opencode')
-    expect(integrationPath('ai_gemini')).toBe('/integracoes/ia/gemini')
-    expect(integrationPath('ai_anthropic')).toBe('/integracoes/ia/anthropic')
-    expect(integrationPath('ai_openai')).toBe('/integracoes/ia/openai')
-    expect(integrationPath('ai_deepseek')).toBe('/integracoes/ia/deepseek')
-    expect(integrationPath('ai_opencode_go')).toBe('/integracoes/ia/opencode-go')
-    expect(integrationPath('ai_jev')).toBe('/integracoes/ia/jev')
+    expect(getIntegrationDef('ai_providers').name).toBe('Provedores de IA')
+    expect(integrationPath('ai_providers')).toBe('/integracoes/provedores-ia')
+    expect(integrationPath('ai_opencode')).toBe('/integracoes/provedores-ia/opencode')
+    expect(integrationPath('ai_gemini')).toBe('/integracoes/provedores-ia/gemini')
+    expect(integrationPath('ai_anthropic')).toBe('/integracoes/provedores-ia/anthropic')
+    expect(integrationPath('ai_openai')).toBe('/integracoes/provedores-ia/openai')
+    expect(integrationPath('ai_deepseek')).toBe('/integracoes/provedores-ia/deepseek')
+    expect(integrationPath('ai_opencode_go')).toBe('/integracoes/provedores-ia/opencode-go')
+    expect(integrationPath('ai_jev')).toBe('/integracoes/provedores-ia/jev')
     expect(hasCustomIntegrationPath('ai_opencode')).toBe(true)
     expect(hasCustomIntegrationPath('github')).toBe(false)
     expect(INTEGRATIONS.filter((def) => def.parent).map((def) => [def.id, def.parent])).toEqual([
-      ['ai_opencode', 'ai'],
-      ['ai_gemini', 'ai'],
-      ['ai_anthropic', 'ai'],
-      ['ai_openai', 'ai'],
-      ['ai_deepseek', 'ai'],
-      ['ai_opencode_go', 'ai'],
-      ['ai_command_code', 'ai'],
-      ['ai_jev', 'ai'],
+      ['ai_opencode', 'ai_providers'],
+      ['ai_gemini', 'ai_providers'],
+      ['ai_anthropic', 'ai_providers'],
+      ['ai_openai', 'ai_providers'],
+      ['ai_deepseek', 'ai_providers'],
+      ['ai_opencode_go', 'ai_providers'],
+      ['ai_command_code', 'ai_providers'],
+      ['ai_jev', 'ai_providers'],
+      ['ai_vercel_gateway', 'ai_providers'],
     ])
-    for (const id of ['ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev'] as const) {
+    for (const id of ['ai_providers', 'ai', 'ai_opencode', 'ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_jev', 'ai_vercel_gateway'] as const) {
       const def = getIntegrationDef(id)
       expect([...def.publicFields, ...def.secretFields].every((field) => !field.env)).toBe(true)
     }
@@ -137,7 +140,7 @@ describe('catálogo de integrações', () => {
       ['opencodeBin', false],
       ['sshHostFingerprint', false],
     ])
-    for (const id of ['ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code'] as const) {
+    for (const id of ['ai_gemini', 'ai_anthropic', 'ai_openai', 'ai_deepseek', 'ai_opencode_go', 'ai_command_code', 'ai_vercel_gateway'] as const) {
       expect(getIntegrationDef(id).secretFields).toEqual([expect.objectContaining({ key: 'apiKey', required: true })])
     }
     expect(getIntegrationDef('ai_jev').secretFields).toEqual([expect.objectContaining({ key: 'apiKey', required: true })])
@@ -146,7 +149,7 @@ describe('catálogo de integrações', () => {
     expect(getIntegrationDef('ai_opencode_go')).toMatchObject({ name: 'OpenCode Go', source: 'library', publicFields: [] })
     // Command Code (OPE-190): só a chave do Studio no chaveiro, sem campo público (a URL da Provider API é fixa).
     expect(getIntegrationDef('ai_command_code')).toMatchObject({ name: 'Command Code', source: 'library', publicFields: [], secretFields: [expect.objectContaining({ key: 'apiKey', keyRing: true })] })
-    expect(integrationPath('ai_command_code')).toBe('/integracoes/ia/command-code')
+    expect(integrationPath('ai_command_code')).toBe('/integracoes/provedores-ia/command-code')
   })
 
   it('SMTP e Storage S3: campos, defaults e sem .env', () => {

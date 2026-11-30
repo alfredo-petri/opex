@@ -70,7 +70,7 @@ export async function retryMentorLearning(runId: string, actorId: string): Promi
     const siblings = (await MentorRun.find({ workbenchId: run.workbenchId, kind: "learning", completedAt: run.completedAt }).select({ kind: 1, completedAt: 1, attempt: 1, status: 1 }).lean()) as unknown as IMentorRun[]
     if (!retryableRunIds(siblings).has(runId)) throw new DomainError(409, "Só a tentativa mais recente que falhou, sem outra em andamento, pode ser repetida", "MENTOR_RUN_NOT_RETRYABLE")
     const settings = await mentorSettingsFor(run.centralId)
-    if (!settings) throw new DomainError(409, "O Agente Mentor não aprende nesta central: ative-o (com Aprender ao concluir) em Integrações › Inteligência Artificial › Agente Mentor", "MENTOR_DISABLED")
+    if (!settings) throw new DomainError(409, "O Agente Mentor não aprende nesta central: ative-o (com Aprender ao concluir) em Integrações › Agentes › Agente Mentor", "MENTOR_DISABLED")
     const targets = await targetsFor(settings)
     if (!targets.length) throw new DomainError(409, "Nenhum destino do Mentor vale agora: ligue uma lista do desenvolvedor ou ative o Agente Adversário", "MENTOR_NO_TARGETS")
     const { loadCentral, repoForProject } = await import("@/features/agentic/server/centrals")

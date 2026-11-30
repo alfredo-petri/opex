@@ -10,7 +10,7 @@ import { modelFavoritesMock } from '../../helpers/model-favorites'
 
 /**
  * Aba "Agente Mentor" montada inteira, com a configuração salva (decisor e redator com provedor,
- * modelo e variante), depois de salvar e dentro da página Inteligência Artificial (AiEditorForm, num <form>):
+ * modelo e variante), depois de salvar e dentro da página Agentes (AiEditorForm, num <form>):
  * cobre crash de render e o bug do Radix Select que apaga o valor salvo ao carregar (MT-3).
  */
 
@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('framer-motion', () => framerMotionMock())
+// O hub "Agentes" leva `?aba=provedores` para Provedores de IA pelo roteador (OPE-230).
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), usePathname: () => '/integracoes/ia', useSearchParams: () => new URLSearchParams() }))
 vi.mock("@nandobfer/integracoes/modules/integrations/ia/features/ai/hooks/useAiModelFavorites", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => modelFavoritesMock())(importOriginal)) as Record<string, unknown>), }))
 vi.mock("@/features/ai/hooks/useAi", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), ...((await (() => ({
   AI_QUERY_KEY: 'ai',
@@ -194,9 +196,9 @@ describe('aba Agente Mentor com a configuração salva', () => {
   })
 })
 
-describe('página Inteligência Artificial (AiEditorForm)', () => {
+describe('página Agentes (AiEditorForm)', () => {
   const page = () => (
-    <AiEditorForm def={{} as never} data={{} as never} draft={{} as never} setDraft={vi.fn()} dirty={false} pending={false} onSave={vi.fn(async () => true)} onUndo={vi.fn()} readOnly={false} capabilities={FULL_CAPABILITIES} />
+    <AiEditorForm def={{ name: "Agentes" } as never} data={{} as never} draft={{} as never} setDraft={vi.fn()} dirty={false} pending={false} onSave={vi.fn(async () => true)} onUndo={vi.fn()} readOnly={false} capabilities={FULL_CAPABILITIES} />
   )
 
   it('?aba=agente-mentor monta a aba com a configuração salva, logo depois do Revisor (OPE-122) e antes dos Rotineiros (OPE-130)', () => {
@@ -213,7 +215,7 @@ describe('página Inteligência Artificial (AiEditorForm)', () => {
   it('a aba do desenvolvimento agêntico se chama "Desenvolvedor" (sem "Agente") e usa o ícone </> (code-xml)', () => {
     window.history.replaceState(null, '', '/integracoes/ia?aba=agente-mentor')
     render(page())
-    expect(screen.getByRole('tablist', { name: 'Seções de Inteligência Artificial' })).toBeTruthy()
+    expect(screen.getByRole('tablist', { name: 'Seções de Agentes' })).toBeTruthy()
     const tab = screen.getByRole('tab', { name: /^Desenvolvedor/ })
     expect(tab.querySelector('svg')?.getAttribute('class')).toContain('lucide-code-xml')
     expect(screen.queryByRole('tab', { name: /Desenvolvimento agêntico/ })).toBeNull()

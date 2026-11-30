@@ -90,7 +90,7 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
 - **Cabeçalho** (OPE-161), da esquerda para a direita: título, selo "Desatualizado" (quando há),
   "Atualizar" (`RefreshIconButton`), **atalho de configuração** e a seta. O atalho é um link
   (`next/link`, ícone `Settings`, `aria-label`/`title` "Configurar OpenCode no host",
-  `data-testid="opencode-quota-config"`) para `OPENCODE_SETTINGS_HREF` (`/integracoes/ia/opencode`,
+  `data-testid="opencode-quota-config"`) para `OPENCODE_SETTINGS_HREF` (`/integracoes/provedores-ia/opencode`,
   aba padrão Configuração), com o mesmo tamanho e anel de foco da seta. É um irmão dos botões de
   recolher: clicar nele navega sem recolher o card nem pedir a quota.
 - **Janela-resumo** (`summaryWindows`): uma por conta do provedor, na ordem do snapshot — a primeira
@@ -139,7 +139,7 @@ OpenCode, já calculou: o percentual usado de cada janela (5h, semanal, mensal�
 
 Segunda fonte, **independente do plugin**: o consumo da assinatura OpenCode Go lido direto da API do
 Console com as chaves do chaveiro `ai_opencode_go` (uma chave do filtro, ou a soma das chaves em uso em
-"Todas as chaves", OPE-180). Aparece em `/integracoes/ia/opencode-go?aba=consumo`
+"Todas as chaves", OPE-180). Aparece em `/integracoes/provedores-ia/opencode-go?aba=consumo`
 (card **Assinatura OpenCode Go**, acima do consumo do Opex), não no painel de `/desenvolvimento`. O
 número é da **assinatura inteira**: inclui OpenCode no host ou no desktop, não só o Opex.
 
@@ -329,7 +329,7 @@ Extraído do OpenCode Go para o Command Code usar o mesmo card e o mesmo gráfic
 ## Assinatura Command Code (API da CLI `/alpha`, OPE-190)
 
 Consumo da assinatura Command Code lido com as chaves do chaveiro `ai_command_code`, em
-`/integracoes/ia/command-code?aba=consumo` (card **Assinatura Command Code**, acima do consumo do Opex). O número é da
+`/integracoes/provedores-ia/command-code?aba=consumo` (card **Assinatura Command Code**, acima do consumo do Opex). O número é da
 **conta inteira** (CLI, outros clientes e o Opex).
 
 ### Fonte (não documentada; decisão do dono no planejamento de 24/11/2026)

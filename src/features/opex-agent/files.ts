@@ -26,6 +26,8 @@ const PROVIDER_KINDS: Record<OpexProviderId, ReadonlySet<OpexFileKind>> = {
     // Por modelo: os tipos aceitos vêm do catálogo do gateway (`modelFileKinds`); sem catálogo, só texto.
     "opencode-go": new Set(),
     "command-code": new Set(),
+    // Vercel AI Gateway (OPE-230): o catálogo não informa os tipos de entrada por modelo; os arquivos vão como referência.
+    "vercel-gateway": new Set(),
 }
 
 /**

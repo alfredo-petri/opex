@@ -19,7 +19,7 @@ import { QuotaPanelBody } from "./QuotaPanelBody"
  * do cabeçalho do celular (OPE-228; mesma query, preferência e evento das bolinhas). Expandido, todos
  * os provedores (cada um recolhível); recolhido, a primeira janela de cada provedor expandido.
  * Atualiza pelo tempo real. O cabeçalho tem Atualizar, o atalho para a configuração do OpenCode no
- * host (`/integracoes/ia/opencode`) e a seta de recolher.
+ * host (`/integracoes/provedores-ia/opencode`) e a seta de recolher.
  */
 export function OpencodeQuotaPanel() {
     const query = useOpencodeQuota()

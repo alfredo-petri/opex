@@ -1,11 +1,11 @@
 /**
- * Custo do Agente Secretário (puro). O OpenCode Go e o Command Code informam o custo de cada passo; para os
+ * Custo do Agente Secretário (puro). O OpenCode Go, o Command Code e o Vercel AI Gateway (OPE-230) informam o custo de cada passo; para os
  * demais provedores o custo é ESTIMADO pela tabela de preços da aba Geral (US$ por 1M de tokens), decisão
  * do dono na OPE-192.
  */
 
 /** Provedores que devolvem o custo real em US$ (não precisam de preço na tabela). */
-export const COST_REPORTING_PROVIDERS: readonly string[] = ["opencode-go", "command-code"]
+export const COST_REPORTING_PROVIDERS: readonly string[] = ["opencode-go", "command-code", "vercel-gateway"]
 
 export interface TokenPrice {
     inputPerMTok: number
