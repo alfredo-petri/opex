@@ -34,7 +34,7 @@ dono. Valores que antes viviam no `.env` são persistidos no MongoDB.
   - `config-map.ts`: `IntegrationConfigMap` (valores resolvidos tipados por id).
 - **Comuns da biblioteca**: Pusher, API interna, Crons, GitHub, Provedores de IA (`ai_providers`: 9 provedores com o
   Vercel AI Gateway, provedores customizados, PTAX e models.dev) e Agentes (`ai`, só as abas dos agentes do app; OPE-230),
-  SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.8.0` desde a OPE-230). **Do Opex**
+  SMTP, Storage S3 e Gotenberg (PDF) (OPE-217; lib `v0.8.1` desde a OPE-230). **Do Opex**
   (`src/features/integrations/adapters/`): Clientes (`orcamentos`), Builder Machine, Engramind, Evolution API e Google Drive (em
   desenvolvimento); e as **extensões** das comuns: rotas do GitHub (vínculos, mapeamento, sincronização),
   tokens e escopos da API interna, todas as rotinas do Opex nos Crons (abas **Jobs** e **Observações** do

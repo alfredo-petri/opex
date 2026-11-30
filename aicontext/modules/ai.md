@@ -6,7 +6,7 @@ e opções na própria aba da página "Agentes".
 
 ## Provedores de IA × Agentes (OPE-230)
 
-Desde a OPE-230 (lib `@nandobfer/integracoes` **0.8.0**) a IA são **duas integrações**:
+Desde a OPE-230 (lib `@nandobfer/integracoes` **0.8.0**, correções da exclusão e da criação de customizado na 0.8.1) a IA são **duas integrações**:
 
 - **Provedores de IA** (`ai_providers`, `/integracoes/provedores-ia`): lista dos provedores com status, Testar e
   **Adicionar provedor customizado**; os 9 provedores fixos (os 8 de antes e o **Vercel AI Gateway**) e os
