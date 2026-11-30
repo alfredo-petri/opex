@@ -67,7 +67,7 @@ function renderForm(id: IntegrationId) {
 
 beforeEach(() => {
     vi.clearAllMocks()
-    window.history.replaceState(null, "", "/integracoes/ia/opencode")
+    window.history.replaceState(null, "", "/integracoes/provedores-ia/opencode")
 })
 afterEach(cleanup)
 
@@ -89,7 +89,7 @@ describe("AiProviderEditorForm", () => {
     })
 
     it("JEV tem Consumo e usa o painel do JEV", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/jev")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/jev")
         renderForm("ai_jev")
         fireEvent.click(screen.getByRole("tab", { name: "Consumo" }))
         expect(screen.getByTestId("jev-usage")).toBeTruthy()
@@ -122,14 +122,14 @@ describe("AiProviderEditorForm", () => {
             expect(screen.getByTestId(`api-keys-${provider}`)).toBeTruthy()
             expect(screen.queryByText("API key")).toBeNull()
         }
-        window.history.replaceState(null, "", "/integracoes/ia/opencode")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/opencode")
         cleanup()
         renderForm("ai_opencode")
         expect(screen.queryByTestId(/api-keys-/)).toBeNull()
     })
 
     it("OpenCode Go: Configuração, Modelos e Consumo com a coluna de custo (cota + Extra Usage), sem abas do OpenCode de sessão", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/opencode-go")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/opencode-go")
         renderForm("ai_opencode_go")
         expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Configuração", "Modelos", "Consumo"])
         fireEvent.click(screen.getByRole("tab", { name: "Consumo" }))
@@ -145,7 +145,7 @@ describe("AiProviderEditorForm", () => {
     })
 
     it("OpenCode Go (OPE-156): Configuração mostra Chaves de API, sem a chave oc_sk_… em Campos privados", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/opencode-go")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/opencode-go")
         renderForm("ai_opencode_go")
         expect(screen.getByTestId("api-keys-opencode-go")).toBeTruthy()
         expect(screen.queryByText("Chave do OpenCode Go")).toBeNull()

@@ -60,7 +60,7 @@ function AiPage() {
     )
     return (
         <main>
-            <IntegrationTabs tabs={TABS} active={tab} onSelect={requestTab} pendingTab={pendingTab} onConfirmDiscard={confirmDiscard} onCancelDiscard={cancelDiscard} label="Seções de Inteligência Artificial">
+            <IntegrationTabs tabs={TABS} active={tab} onSelect={requestTab} pendingTab={pendingTab} onConfirmDiscard={confirmDiscard} onCancelDiscard={cancelDiscard} label="Seções de Agentes">
                 <textarea aria-label={`Instruções ${tab}`} value={draft} onChange={(event) => setDraft(event.target.value)} />
             </IntegrationTabs>
         </main>

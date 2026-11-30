@@ -101,7 +101,7 @@ São rotas internas (exigem a sessão do login) e ficam fora da OpenAPI pública
 - `ColorPaletteField` (feature) liga o `ColorPicker` ao `useColorPalette`. **É ele que as telas
   usam**: `CentralColorField` (cor do projeto da central, com `allowNone` "Sem cor (neutra)"),
   `ColumnFormDialog` (cor da coluna do quadro) e o `MaddoxColorField` (**Cor do agente** do Agente
-  Maddox em Integrações › Inteligência Artificial › Agente Maddox, com `allowNone` "Primária (padrão)"
+  Maddox em Integrações › Agentes › Agente Maddox, com `allowNone` "Primária (padrão)"
   e a prévia do ícone — `modules/maddox-agent.md`). O seletor substituiu a paleta fixa de 10 cores
   (`ColumnColorPicker`, removido).
 

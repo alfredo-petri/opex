@@ -47,7 +47,7 @@ const TABS: AgentPageTab[] = [{ value: "execucoes", label: "Execuções", render
 /**
  * Agente Mentor (`/agente-mentor`): **Visão geral** (métricas, primeira aba, OPE-122) e **Execuções**
  * (mais recentes primeiro; "Decidir" abre a sugestão para aprovar ou descartar). Tempo real. A
- * configuração fica em Integrações › Inteligência Artificial › Mentor.
+ * configuração fica em Integrações › Agentes › Mentor.
  */
 export function MentorRunsPage() {
     useMentorRealtime()

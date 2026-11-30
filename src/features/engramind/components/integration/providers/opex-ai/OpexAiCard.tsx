@@ -17,7 +17,7 @@ export function OpexAiCard() {
     const query = useOpexAiSource()
     const statuses = useAiProviderStatuses()
     return (
-        <Section title="IA do Opex" info={AI_SOURCE_HELP.card} description="Escolha provedor e modelo como em Inteligência Artificial: a chave sai do Opex e a URL vem do provedor.">
+        <Section title="IA do Opex" info={AI_SOURCE_HELP.card} description="Escolha provedor e modelo como em Agentes: a chave sai do Opex e a URL vem do provedor.">
             {query.isLoading || statuses.isLoading ? (
                 <OpexAiCardSkeleton />
             ) : query.error || !query.data ? (

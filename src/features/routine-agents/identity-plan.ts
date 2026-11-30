@@ -6,7 +6,7 @@ import { routineNameKey } from "./slug"
  * Identidade gerada pelo subagente de provisionamento (OPE-130, decisão D8, módulo PURO): quando o
  * dono deixa o **nome** e/ou o **objetivo** vazios, o subagente os gera a partir do que foi preenchido.
  *
- * O nome segue o padrão dos agentes de Integrações › Inteligência Artificial: só o **papel** (como o
+ * O nome segue o padrão dos agentes de Integrações › Agentes: só o **papel** (como o
  * `navLabel` "Desenvolvedor", "Arquiteto", "Adversário"), sem a palavra "Agente" — as telas mostram
  * "Agente <nome>" (`routineAgentTitle`). Validação restritiva: resposta fora do formato é recusada com o
  * motivo (o provisionamento tenta uma vez de novo e depois fica "com erro").

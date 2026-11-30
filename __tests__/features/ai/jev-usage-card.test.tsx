@@ -38,7 +38,7 @@ const summary = {
 
 beforeEach(() => {
     vi.clearAllMocks()
-    window.history.replaceState(null, "", "/integracoes/ia/jev")
+    window.history.replaceState(null, "", "/integracoes/provedores-ia/jev")
     mocks.usage.mockReturnValue({ data: summary, isLoading: false, isError: false, isFetching: false, refetch: mocks.refetch })
 })
 afterEach(cleanup)
@@ -56,7 +56,7 @@ describe("Consumo do JEV", () => {
     })
 
     it("troca o período na URL e refaz a consulta, preservando outros filtros", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/jev?aba=config")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/jev?aba=config")
         render(<JevUsageCard />)
         fireEvent.click(screen.getByRole("button", { name: "Selecionar período personalizado" }))
         expect(new URLSearchParams(window.location.search).get("usageFrom")).toBe("2026-10-05")
@@ -99,7 +99,7 @@ describe("Consumo do JEV", () => {
         const { unmount } = render(<JevUsageCard />)
         expect(screen.getByRole("note").textContent).toContain("Totais parciais: 2 registro(s)")
         unmount()
-        window.history.replaceState(null, "", "/integracoes/ia/jev?usageFrom=inválido")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/jev?usageFrom=inválido")
         render(<JevUsageCard />)
         expect(mocks.usage).toHaveBeenLastCalledWith(null)
         expect(screen.getByText("Período inválido")).toBeTruthy()
@@ -107,7 +107,7 @@ describe("Consumo do JEV", () => {
     })
 
     it("filtro Chave de API (OPE-155): cards, tabela e Total vêm da consulta recortada pela chave", () => {
-        window.history.replaceState(null, "", "/integracoes/ia/jev?aba=consumo&usageKey=key_aaaaaaaaaaaaaaaaaa")
+        window.history.replaceState(null, "", "/integracoes/provedores-ia/jev?aba=consumo&usageKey=key_aaaaaaaaaaaaaaaaaa")
         render(<JevUsageCard />)
         expect(screen.getByRole("combobox", { name: "Chave de API" }).textContent).toContain("Pessoal (em uso)")
         const call = mocks.usage.mock.calls.at(-1)![0] as Record<string, unknown>

@@ -79,7 +79,7 @@ describe('BootstrapSkillsCard', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Tirar a skill bootstrap-aicontext' }))
         expect(container.querySelector('[data-missing="true"]')).toBeNull()
         expect(onSubmit).not.toHaveBeenCalled()
-        expect(screen.getByRole('link', { name: /Gerenciar as skills do OpenCode/ }).getAttribute('href')).toBe('/integracoes/ia/opencode?aba=skills')
+        expect(screen.getByRole('link', { name: /Gerenciar as skills do OpenCode/ }).getAttribute('href')).toBe('/integracoes/provedores-ia/opencode?aba=skills')
     })
 })
 

@@ -23,7 +23,7 @@ Página `/agente-desenvolvedor` (categoria **Agentes** da sidebar, OPE-122): Vis
 mesas concluídas (regressão, bloqueio, lições, one shot, conflito, CI, tempo por etapa — fatos gravados
 em `agent_metric_events` pelo `workflow.ts`), Histórico das mesas e Memórias — ver `modules/agent-metrics.md`.
 
-## Configuração (Integrações › Inteligência Artificial › aba "Agente Desenvolvedor", ícone `</>` `CodeXml`)
+## Configuração (Integrações › Agentes › aba "Agente Desenvolvedor", ícone `</>` `CodeXml`)
 
 - Configuração geral em `ai_feature_settings` (`feature: "agentic-dev"`,
   `agenticSettingsSchema`): **ativa**, o **agente padrão** (agente, modelo `provedor/modelo`,

@@ -205,7 +205,7 @@ export async function callSelfMemoryTool(name: string, args: Record<string, unkn
         // Mesas e revisões não têm chat para Confirmar/Cancelar: com a confirmação ligada, a ação é recusada.
         // (No Maddox, a sessão do OpenCode já pediu a confirmação antes de chegar aqui.)
         if (context.consumer !== "maddox" && selfMemoryToolConfirms(name, policy.overrides)) {
-            throw new SessionRefusal(`${name} pede a confirmação do dono e aqui não há chat para confirmar: edite a memória com update_my_memory em vez de inativar/excluir. O dono pode liberar em Integrações › Inteligência Artificial › Agente Opex › Ferramentas.`)
+            throw new SessionRefusal(`${name} pede a confirmação do dono e aqui não há chat para confirmar: edite a memória com update_my_memory em vez de inativar/excluir. O dono pode liberar em Integrações › Agentes › Agente Opex › Ferramentas.`)
         }
         const output = await tool.execute(tool.input.parse(args), { sessionId: "", actorId: context.actorId })
         log.info({ tool: name, consumer: context.consumer, durationMs: Date.now() - startedAt, ok: true }, "[ai] memória própria do agente")

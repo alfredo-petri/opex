@@ -40,7 +40,7 @@ export async function loadMaddoxSettings(): Promise<{ settings: MaddoxAgentSetti
 
 /** Disponível = ativo + OpenCode conectado + modelo escolhido. */
 export async function maddoxAvailability(settings: MaddoxAgentSettings): Promise<AiFeatureAvailability> {
-    if (settings.enabled && !settings.main.model) return { available: false, reason: "Selecione o modelo do Agente Maddox em Integrações › Inteligência Artificial › Agente Maddox" }
+    if (settings.enabled && !settings.main.model) return { available: false, reason: "Selecione o modelo do Agente Maddox em Integrações › Agentes › Agente Maddox" }
     return availability({ enabled: settings.enabled, provider: "opencode", model: settings.main.model }, '"Agente Maddox"')
 }
 

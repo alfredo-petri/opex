@@ -29,6 +29,9 @@ describe('autorização dos canais privados', () => {
     expect(await isChannelAuthorized('private-integration-crons', ADMIN)).toBe(true)
     expect(await isChannelAuthorized('private-integration-smtp', ADMIN)).toBe(true)
     expect(await isChannelAuthorized('private-integration-storage_s3', ADMIN)).toBe(true)
+    // OPE-230: hub "Provedores de IA" e o Vercel AI Gateway vêm do registro, sem regra própria.
+    expect(await isChannelAuthorized('private-integration-ai_providers', ADMIN)).toBe(true)
+    expect(await isChannelAuthorized('private-integration-ai_vercel_gateway', ADMIN)).toBe(true)
     expect(await isChannelAuthorized('private-integration-inexistente', ADMIN)).toBe(false)
     expect(await isChannelAuthorized('private-integration-pusher', CLIENT('c1'))).toBe(false)
   })

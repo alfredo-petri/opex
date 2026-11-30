@@ -86,7 +86,7 @@ export function UniverseLayoutForm({ saved, isDefault, onDirtyChange, onSaved }:
         <div className="flex flex-col gap-6">
             <Section
                 title="Visualização dos universos"
-                description="Como as memórias se distribuem em volta do agente ou do canal: vale para a rede em /engramind, os universos de Inteligência Artificial e a aba Memórias dos agentes rotineiros."
+                description="Como as memórias se distribuem em volta do agente ou do canal: vale para a rede em /engramind, os universos de Agentes e a aba Memórias dos agentes rotineiros."
                 actions={
                     <>
                         <Button type="button" variant="outline" onClick={() => setImporting(true)}>

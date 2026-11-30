@@ -64,7 +64,7 @@ export function RedatorSourceSection({ state, providers, disabled }: { state: Ai
                 disabled={disabled}
                 info={AI_SOURCE_HELP.redatorProvider}
                 hint="O OpenCode não aparece: o Engramind chama o provedor direto."
-                emptyText="Nenhum provedor conectado: configure Gemini, Anthropic, OpenAI ou DeepSeek em Integrações › Inteligência Artificial."
+                emptyText="Nenhum provedor conectado: configure Gemini, Anthropic, OpenAI ou DeepSeek em Integrações › Provedores de IA."
                 onProviderChange={(next) => {
                     form.setValue("provider", next as RedatorSourceProvider, { shouldDirty: true, shouldValidate: true })
                     form.setValue("model", "", { shouldDirty: true, shouldValidate: true })

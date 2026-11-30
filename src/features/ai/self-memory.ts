@@ -38,7 +38,7 @@ export const isSelfMemoryReadTool = (name: string) => (SELF_MEMORY_READ_TOOL_NAM
 /**
  * Metadados das ferramentas "Memória própria" (mesmos nomes em todos os agentes). Inativar e excluir são
  * `destructive`: pedem Confirmar/Cancelar no chat pelo padrão, e o dono troca a confirmação ferramenta a
- * ferramenta em Integrações › Inteligência Artificial › Agente Opex (a mesma política vale no Maddox e nas
+ * ferramenta em Integrações › Agentes › Agente Opex (a mesma política vale no Maddox e nas
  * mesas/revisões, onde não há chat: com a confirmação ligada, a chamada é recusada).
  */
 export const SELF_MEMORY_TOOL_METAS: Record<SelfMemoryToolName, { label: string; description: string; risk: "read" | "write" | "destructive" }> = {

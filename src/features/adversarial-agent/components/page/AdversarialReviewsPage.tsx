@@ -52,7 +52,7 @@ const TABS: AgentPageTab[] = [
 /**
  * Agente Adversário (`/agente-adversario`): **Visão geral** (métricas, primeira aba, OPE-122), **Revisões**
  * (rodadas das mesas, mais recentes primeiro, com filtros) e **Memórias** (lista `adversarial`). A aba
- * fica na URL (`?aba=memorias`). A configuração fica em Integrações › Inteligência Artificial › Adversário.
+ * fica na URL (`?aba=memorias`). A configuração fica em Integrações › Agentes › Adversário.
  */
 export function AdversarialReviewsPage() {
     useAdversarialRealtime()

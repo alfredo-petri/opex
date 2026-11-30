@@ -41,7 +41,7 @@ export async function generateVersionChangeSummary(pluginId: string, versionId: 
     const { availabilityOfPluginVersionSummary, loadPluginVersionSummarySettings } = await import("@/features/ai/server/settings")
     const { settings } = await loadPluginVersionSummarySettings()
     const availability = await availabilityOfPluginVersionSummary(settings)
-    if (!availability.available || !settings.provider || !settings.model) throw new DomainError(409, availability.reason ?? 'Configure "Descritivo de versão de plugin" em Integrações › Inteligência Artificial', "AI_FEATURE_UNAVAILABLE")
+    if (!availability.available || !settings.provider || !settings.model) throw new DomainError(409, availability.reason ?? 'Configure "Descritivo de versão de plugin" em Integrações › Agentes', "AI_FEATURE_UNAVAILABLE")
 
     await dbConnect()
     const plugin = await Plugin.findOne({ pluginId }).lean()

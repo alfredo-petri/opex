@@ -52,7 +52,7 @@ const integration = (overrides: Partial<IntegrationListItemDto>): IntegrationLis
 
 const LIST = [
     integration({ id: "github", name: "GitHub", health: { status: "error" } }),
-    integration({ id: "ai", name: "Inteligência Artificial", health: { status: "warn" } }),
+    integration({ id: "ai", name: "Agentes", health: { status: "warn" } }),
     integration({ id: "gemini", name: "Gemini", parent: "ai" }),
     integration({ id: "pusher", name: "Pusher", health: { status: "unknown" } }),
 ]

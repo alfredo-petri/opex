@@ -17,7 +17,7 @@ export const projectBootstrapNewPath = (repo: string) => `${PROJECT_BOOTSTRAP_NE
 export const DEFAULT_PROJECT_BOOTSTRAP_SKILLS = ["bootstrap-agents-md", "bootstrap-aicontext", "bootstrap-docker"] as const
 /** Das skills padrão, as que só valem quando o bootstrap cria ambiente e container Docker. */
 export const DEFAULT_PROJECT_BOOTSTRAP_ENVIRONMENT_SKILLS = ["bootstrap-docker"] as const
-export const OPENCODE_SKILLS_HREF = "/integracoes/ia/opencode?aba=skills"
+export const OPENCODE_SKILLS_HREF = "/integracoes/provedores-ia/opencode?aba=skills"
 
 /** Etapas do stepper (a primeira é o formulário; o bootstrap nasce já na segunda). */
 export const PROJECT_BOOTSTRAP_STEPS = ["info", "provision", "link", "deploy", "done"] as const
