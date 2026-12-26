@@ -174,6 +174,17 @@ describe('canvas', () => {
   })
 })
 
+describe('barra do desktop', () => {
+  it('mantém os controles à vista, na mesma ordem, sem "Mais ações"', () => {
+    mount(<EpicGraphScreen graph={smallGraph()} />)
+    const names = screen.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent!.trim())
+    const start = names.indexOf('Buscar no épico')
+    expect(names.slice(start, start + 11)).toEqual(['Buscar no épico', 'Destacar o caminho crítico', 'Destacar a cadeia inteira', 'Nenhuma mesa em execução', 'Recolher terminadas', 'Ocultar minimapa', 'Ajustar à visão', 'Legenda das ligações', 'Maximizar', 'Analisar', 'Editar estrutura'])
+    expect(names).not.toContain('Mais ações')
+    expect(screen.queryByRole('radio', { name: 'Lista' })).toBeNull()
+  })
+})
+
 describe('painel e menu', () => {
   it('abre pela seleção, mostra quem bloqueia e navega até o pré-requisito', () => {
     mount(<EpicGraphScreen graph={smallGraph()} />)

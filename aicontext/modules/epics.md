@@ -181,12 +181,34 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 - **Recolhimento, foco, minimapa, visão por ondas e caminho crítico** ficam no navegador, por épico (`opex:epicos:grafo:<id>:v1`).
 - **Teclado**: setas andam pelas dependências, Enter abre, Shift+F10 abre o menu, Esc fecha. "Adicionar pré-requisito" é a
   alternativa a puxar a ligação de um cartão a outro.
-- **Celular**: Grafo | Lista (agrupada por camada) e painel em folha de baixo com duas alturas.
+- **Celular** (abaixo de 768 px, `useIsMobile`): leiaute próprio; ver "Página no celular". O painel abre em folha de baixo com duas alturas.
 - **Maximizar** e **Tela cheia** são botões separados. Na tela cheia, menus e diálogos abrem dentro do quadro
   (`PortalContainerProvider`) e as falhas aparecem nele, porque o toast fica fora.
 - **Iniciar mesa** confirma central, fluxo e modelo. Sem vaga (`CENTRAL_BUSY`), oferece a coluna de fila da central.
 - **Amostra** em `/tarefas/epicos/amostra`: 24 tarefas com 58 dependências, 50 e 100. Só no desenvolvimento e na prévia (404 em
   produção), sem ler nem gravar nada.
+
+### Página no celular (OPE-288)
+
+Mesmo padrão da mesa (OPE-166): uma ação principal à vista e o resto na folha "Mais ações" (`components/ui/action-sheet.tsx`). Alvo:
+em 360 × 800 px, sem avisos, o grafo ou a lista fica com pelo menos 60% do quadro.
+
+- **Cabeçalho**: voltar (ícone), código e título em até duas linhas e trocar de épico; desenvolvimento e acompanhamento; GitHub com o progresso; contadores.
+- **Faixa de execução** (`EpicExecutionMobileBar`): modo, estado e ocupação ("2 de 3"); abaixo, o motivo da espera (tocar abre todos) e
+  **uma** ação. Sem motivo, mostra o resumo da configuração. "Precisa de mim" ganha uma linha só quando há pendência.
+- **Ação à vista** (`execution/actions.ts`, a mesma lista da barra do desktop): a primeira que puder ser usada entre Retomar
+  desenvolvimento, Iniciar épico, Retomar, Iniciar disponíveis (N) e Pausar. Ação bloqueada nunca ocupa esse lugar: vai para a folha.
+- **Controles** (`mobile/EpicMobileToolbar`), numa linha: Buscar, Grafo | Lista e "Mais ações". "Ajustar à visão" flutua sobre o grafo,
+  também no épico ainda sem tarefas.
+- **Folha** (`mobile/EpicMoreSheet`): Execução, Visualização, Grafo e Épico, com nome por extenso e o motivo do que está bloqueado
+  (`graph/view-tools.ts`). Chaves e seletores deixam a folha aberta; as ações a fecham. A legenda abre em folha própria. Na Lista, a
+  seção Grafo e o "Ajustar à visão" somem. Ao fechar, o foco volta ao "Mais ações", salvo se a ação abriu outro diálogo (`returnFocus`). Controle novo da barra do desktop entra também na folha.
+- **Escolha e edição**: a faixa encolhe para a linha do estado e a ação principal passa a ser a da barra do pé. Na edição, Nova tarefa,
+  Vincular tarefa e Descartar ficam na folha da própria barra.
+- **Esqueleto**: mesmas constantes de classe da tela pronta (`graph-layout-classes.ts`, `execution-layout.ts`), com o leiaute escolhido
+  por CSS para não trocar na hidratação. O cabeçalho tem sempre as mesmas linhas, de altura fixa e sem quebra, qualquer que seja o
+  dado. A dos contadores é reservada mesmo sem nenhum e rola na horizontal se eles não couberem.
+- O minimapa não aparece no celular.
 
 ### Saúde, análises e propostas (OPE-278)
 
@@ -220,7 +242,8 @@ Regras puras em `graph/cycles.ts`; o que é um ciclo está em `prognostic-agent.
   O cartão fica no lugar da análise, mostra o resultado das correções e herda as ligações externas; as demais posições não mudam.
 - Se agrupar fechasse um laço nas ligações, o ciclo continua aberto.
 - Clicar no cartão (ou Enter) abre o ciclo sem mexer na câmera. A busca e os links diretos (`?tarefa=`, `?no=`) abrem o ciclo do item.
-- O botão da barra mostra ou recolhe todos; a escolha fica no navegador, por épico. No celular, o ciclo é uma linha da Lista.
+- O botão da barra (no celular, a chave da folha "Mais ações") mostra ou recolhe todos; a escolha fica no navegador, por épico. No
+  celular, o ciclo é uma linha da Lista.
 
 ### Editar estrutura
 
@@ -336,7 +359,7 @@ execução desligada. "Adicionar trabalho" num épico encerrado passa por essa m
 - **Assistente e edição**: etapa "Execução" antes da revisão, com os mesmos campos da edição do épico.
 - **Barra de execução** (`components/execution/`), no alto do grafo: modo, estado, "2 de 3 em execução", por que está esperando
   (`waitingReasons`) e as ações. Iniciar, retomar e pausar pedem confirmação. Pausar e configurar aparecem na hora e voltam atrás se
-  o servidor recusar; iniciar e retomar esperam a resposta.
+  o servidor recusar; iniciar e retomar esperam a resposta. No celular ela é compacta: ver "Página no celular".
 - **Iniciar disponíveis**: escolha no grafo ou na lista, com teclado e toque, e previsão de quantas abrem agora em cada repositório.
 - **Próximas entregas**: ordem recomendada com o motivo, caminho crítico, gargalos e ondas. O caminho crítico é em horas só quando
   todas as pendentes têm estimativa; senão mostra a maior sequência e oferece "Estimar com IA" nas que faltam.
@@ -424,4 +447,4 @@ envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconcilia
 `wizard-draft` e `epic-wizard`. Do grafo: `graph-rules`, `graph-view` (leituras), `graph-draft`, `epic-gallery`,
 `epic-graph-screen`, `graph-metrics`, `epic-evolution` (análises, propostas e lugar no desenho), `epic-health-screen`, `epic-cycles` (regras
 e estado de desenvolvimento) e `epic-cycles-screen`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
-simulada, e um caso por gatilho), `epic-metrics` e `epic-execution-screen`; os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.
+simulada, e um caso por gatilho), `epic-metrics`, `epic-execution-screen`, `epic-execution-actions` e `epic-mobile-screen` (a página no celular); os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.

@@ -3,7 +3,7 @@
 import { Switch } from "@/components/ui/switch"
 import { useSetWorkbenchPlanAfterRefinement } from "../../hooks/useAgentic"
 import type { WorkbenchDto } from "../../types"
-import { ActionSheetSwitch } from "./mobile/ActionSheet"
+import { ActionSheetSwitch } from "@/components/ui/action-sheet"
 
 /**
  * Switch "Gerar plano após refinar" da barra da mesa em "Refinando" (OPE-137): ligado, a mesa passa sozinha

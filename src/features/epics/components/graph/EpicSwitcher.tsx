@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation"
 import { ChevronsUpDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SearchPicker } from "@/components/ui/search-picker"
+import { cn } from "@/lib/utils"
 import { epicGraphPath } from "../../constants"
 import type { EpicSummaryDto } from "../../types"
 import { EpicBadge } from "../EpicBadge"
@@ -13,14 +14,14 @@ const SEARCH_KEYS = ["code", "title"]
 const activeFirst = (epics: readonly EpicSummaryDto[]) => [...epics].sort((a, b) => Number(b.status === "active") - Number(a.status === "active"))
 
 /** Vai direto ao grafo de outro épico, inclusive os concluídos. */
-export function EpicSwitcher({ epicId }: { epicId: string }) {
+export function EpicSwitcher({ epicId, className }: { epicId: string; className?: string }) {
     const router = useRouter()
     const others = useEpics().epics.filter((epic) => epic.id !== epicId)
     if (!others.length) return null
     return (
         <SearchPicker
             trigger={
-                <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0" aria-label="Trocar de épico" title="Trocar de épico">
+                <Button type="button" variant="ghost" size="icon" className={cn("h-8 w-8 shrink-0", className)} aria-label="Trocar de épico" title="Trocar de épico">
                     <ChevronsUpDown className="h-4 w-4" aria-hidden />
                 </Button>
             }
@@ -35,7 +36,7 @@ export function EpicSwitcher({ epicId }: { epicId: string }) {
             listLabel="Épicos"
             emptyText="Nenhum outro épico"
             emptySearchText="Nenhum épico encontrado"
-            contentClassName="w-80"
+            contentClassName="w-[min(20rem,calc(100vw-2rem))]"
         />
     )
 }

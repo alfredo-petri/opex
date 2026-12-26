@@ -6,7 +6,7 @@ import { TooltipIconButton } from "@/components/ui/tooltip-icon-button"
 import { useSetWorkbenchPreview } from "../../hooks/useAgentic"
 import type { WorkbenchStage } from "../../constants"
 import type { WorkbenchDto } from "../../types"
-import { ActionSheetItem, ActionSheetSwitch } from "./mobile/ActionSheet"
+import { ActionSheetItem, ActionSheetSwitch } from "@/components/ui/action-sheet"
 import { PluginPreviewToggle } from "@/features/plugins/components/PluginPreviewToggle"
 
 /** A chave (e o divisor antes dela) some em Finalizando e Concluída. */

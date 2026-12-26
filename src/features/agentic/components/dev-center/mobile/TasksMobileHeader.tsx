@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { Filter, Search } from "lucide-react"
+import { ActionSheet } from "@/components/ui/action-sheet"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { SheetClose } from "@/components/ui/sheet"
@@ -10,7 +11,6 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { ActiveFilterChips, type ActiveFilterChip } from "@/components/list/ActiveFilterChips"
 import { mobileFilterChips, seeTasksLabel } from "../../../dev-center-mobile"
-import { ActionSheet } from "../../workbench/mobile/ActionSheet"
 import { TASKS_MOBILE_HEADER_CLASS, TASKS_MOBILE_ICON_BUTTON_CLASS, TASKS_MOBILE_SEARCH_CLASS, TASKS_MOBILE_TITLE_ROW_CLASS } from "./header-classes"
 
 interface TasksMobileHeaderProps {
