@@ -8,8 +8,8 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { cn } from "@/lib/utils"
 
 /**
- * Folha que sobe do pé da tela (celular, `< lg`, OPE-166): "Mais ações", pedidos do agente e a decisão do
- * adversário. O `SheetContent` já é a folha de baixo (borda arredondada, rola por dentro e nunca passa de 85% da
+ * Folha de ações que sobe do pé da tela no celular (OPE-166): "Mais ações" da mesa e do épico, pedidos do agente,
+ * filtros. O `SheetContent` já é a folha de baixo (borda arredondada, rola por dentro e nunca passa de 85% da
  * altura visível, OPE-208).
  */
 export function ActionSheet({ open, onOpenChange, title, description, children, testId }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; children: ReactNode; testId?: string }) {
@@ -93,19 +93,33 @@ export function ActionSheetItem({ icon: Icon, label, hint, disabledReason, destr
     )
 }
 
-/** Chave da folha (ex.: "Gerar prévia"): rótulo, explicação visível e o `Switch` à direita. */
-export function ActionSheetSwitch({ id, label, hint, checked, disabled, onCheckedChange }: { id: string; label: string; hint: string; checked: boolean; disabled?: boolean; onCheckedChange: (checked: boolean) => void }) {
+interface ActionSheetSwitchProps {
+    id: string
+    icon?: LucideIcon
+    label: string
+    hint: string
+    checked: boolean
+    disabled?: boolean
+    /** Bloqueada: o motivo aparece em texto, no lugar da explicação. */
+    disabledReason?: string | null
+    onCheckedChange: (checked: boolean) => void
+}
+
+/** Chave da folha (ex.: "Gerar prévia"): rótulo, explicação visível e o `Switch` à direita. A linha inteira alterna e a folha continua aberta. */
+export function ActionSheetSwitch({ id, icon: Icon, label, hint, checked, disabled = false, disabledReason, onCheckedChange }: ActionSheetSwitchProps) {
+    const blocked = Boolean(disabledReason)
     return (
-        <div className="flex min-h-11 items-start gap-3 rounded-md border px-3 py-2.5">
+        <div className={cn("relative flex min-h-11 items-start gap-3 rounded-md border px-3 py-2.5", blocked && "opacity-60")}>
+            {Icon && <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />}
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <label htmlFor={id} className="text-sm font-medium">
+                <label htmlFor={id} className={cn("text-sm font-medium after:absolute after:inset-0 after:z-10", disabled || blocked ? "cursor-not-allowed" : "cursor-pointer")}>
                     {label}
                 </label>
-                <span id={`${id}-hint`} className="text-xs text-muted-foreground">
-                    {hint}
+                <span id={`${id}-hint`} className={cn("text-xs", blocked ? "text-amber-300" : "text-muted-foreground")}>
+                    {disabledReason ?? hint}
                 </span>
             </span>
-            <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} aria-describedby={`${id}-hint`} />
+            <Switch id={id} checked={checked} disabled={disabled || blocked} onCheckedChange={onCheckedChange} aria-describedby={`${id}-hint`} />
         </div>
     )
 }

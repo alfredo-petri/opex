@@ -3,10 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
 import { ReactFlowProvider } from "@xyflow/react"
-import { Link2, Plus, X } from "lucide-react"
+import { Focus, Link2, Plus, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { OptionTabs } from "@/components/ui/option-tabs"
 import { PortalContainerProvider } from "@/components/ui/portal-container"
 import { useFillViewportHeight } from "@/hooks/useFillViewportHeight"
 import { fullscreenSupported, useFullscreen } from "@/hooks/useFullscreen"
@@ -17,8 +16,9 @@ import { ApproveProposalsDialog } from "@/features/prognostic-agent/components/p
 import { NewRunDialog } from "@/features/prognostic-agent/components/new-run/NewRunDialog"
 import { apiErrorMessage } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { executionActions, splitExecutionActions, type ExecutionActionId } from "../../execution/actions"
 import { ATTENTION_TABS, type AttentionItem } from "../../execution/attention"
-import { startableIds } from "../../execution/status"
+import { configText, startableIds } from "../../execution/status"
 import { contextActions, type ActionContext } from "../../graph/actions"
 import { collapseFinished, collapsibleKeys } from "../../graph/collapse"
 import { cycleHolding, settledCycles } from "../../graph/cycles"
@@ -44,6 +44,7 @@ import { useGraphSelection } from "../../hooks/useGraphSelection"
 import { useEpicMutations } from "../../hooks/useEpics"
 import { taskKey } from "../../keys"
 import { EpicExecutionBar } from "../execution/EpicExecutionBar"
+import { EpicExecutionMobileBar } from "../execution/EpicExecutionMobileBar"
 import { EpicPickBar } from "../execution/EpicPickBar"
 import { NextDeliveriesDrawer, NextDeliveriesPanel } from "../execution/NextDeliveries"
 import { EpicEditBar } from "./edit/EpicEditBar"
@@ -52,21 +53,16 @@ import { EpicGraphDialogs } from "./EpicGraphDialogs"
 import { EpicGraphHeader } from "./EpicGraphHeader"
 import { EpicGraphList } from "./EpicGraphList"
 import { EpicGraphMenu } from "./EpicGraphMenu"
-import { EpicGraphToolbar } from "./EpicGraphToolbar"
+import { EpicGraphToolbar, type EpicGraphToolbarProps } from "./EpicGraphToolbar"
 import { GRAPH_FRAME_CLASS, GRAPH_MIN_HEIGHT } from "./graph-layout-classes"
 import { createSceneBuilder } from "./graph-scene"
 import { createGraphStore, GraphUiContext, type GraphUi } from "./graph-store"
 import { HealthNotice } from "./HealthNotice"
+import { EpicMobileToolbar, type MobileView } from "./mobile/EpicMobileToolbar"
 import { AnalysisPanel } from "./panel/AnalysisPanel"
 import { approvalBlock } from "@/features/prognostic-agent/approval-block"
 import { EpicGraphPanel } from "./panel/EpicGraphPanel"
 import { ProposalPanel } from "./panel/ProposalPanel"
-
-type MobileView = "graph" | "list"
-const MOBILE_VIEWS = [
-    { value: "graph" as MobileView, label: "Grafo" },
-    { value: "list" as MobileView, label: "Lista" },
-]
 
 interface EpicGraphScreenProps {
     graph: EpicGraphDto
@@ -302,62 +298,68 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
     const selectedExecution = (selected?.task && execution?.tasks.find((task) => task.taskId === selected.task?.id)) || null
     const empty = !nodes.some((node) => node.kind === "delivery")
 
+    const busy = drafting || isPicking
+    const actions = execution ? executionActions(execution, busy) : []
+    const { primary, rest } = splitExecutionActions(actions, busy)
+    const executionBar = {
+        execution,
+        failed: executionQuery.isError,
+        onRetry: () => void executionQuery.refetch(),
+        nodes: graph.nodes,
+        attention,
+        onAttention: (item: AttentionItem) => {
+            stopPicking()
+            goToAttention(item)
+        },
+        onAction: (id: ExecutionActionId) => (id === "start-available" ? beginPicking(deliveryPicking) : setDialog({ type: id })),
+    }
+    const configure = () => setDialog({ type: "edit-epic" })
+    const togglePanel = () => {
+        if (selectedKey) select(null)
+        setNextOpen(selectedKey ? true : !nextOpen)
+    }
+    const tools: EpicGraphToolbarProps = {
+        nodes,
+        view,
+        onView,
+        running: running.length,
+        collapsible,
+        cycles: byWave ? undefined : { count: settled.length, collapsed: scene.cycles.length > 0, onToggle: toggleCycles },
+        maximized,
+        fullscreen: fullscreenSupported(frame) ? fullscreen.active : null,
+        editing: drafting,
+        editBlock: readOnly ? false : context.epicActive ? null : "Retome o desenvolvimento para editar a estrutura",
+        onPick: goTo,
+        onFit: camera.showAll,
+        onRunning: () => show(running),
+        onMaximize: () => setMaximized((value) => !value),
+        onFullscreen: fullscreen.toggle,
+        onEdit: () => {
+            stopPicking()
+            draft.start()
+        },
+        onAnalyze: readOnly ? undefined : () => analysis.analyze(null),
+        proposals: evolution.proposals.filter(({ status }) => status === "open").length,
+        onPickProposals: () => beginPicking(analysis.picking),
+    }
+
     return (
         <GraphUiContext.Provider value={ui}>
             <div className="space-y-3">
-                <EpicGraphHeader graph={graph} readOnly={readOnly} />
+                <EpicGraphHeader graph={graph} readOnly={readOnly} mobile={isMobile} />
                 <div ref={areaRef} style={{ height: height ?? "60dvh", minHeight: GRAPH_MIN_HEIGHT }}>
                     <section ref={setFrame} aria-label={`Grafo de ${epic.code}`} className={cn(GRAPH_FRAME_CLASS, "h-full")}>
                         <PortalContainerProvider container={fullscreen.native ? frame : null}>
-                            {!readOnly && (
-                                <EpicExecutionBar
-                                    execution={execution}
-                                    failed={executionQuery.isError}
-                                    onRetry={() => void executionQuery.refetch()}
-                                    nodes={graph.nodes}
-                                    attention={attention}
-                                    busy={drafting || isPicking}
-                                    panelOpen={nextOpen}
-                                    onPanel={() => {
-                                        if (selectedKey) select(null)
-                                        setNextOpen(selectedKey ? true : !nextOpen)
-                                    }}
-                                    onAttention={(item) => {
-                                        stopPicking()
-                                        goToAttention(item)
-                                    }}
-                                    onDialog={setDialog}
-                                    onPick={() => beginPicking(deliveryPicking)}
+                            {!readOnly && (isMobile ? <EpicExecutionMobileBar {...executionBar} primary={primary} compact={busy} /> : <EpicExecutionBar {...executionBar} actions={actions} panelOpen={nextOpen} onPanel={togglePanel} onConfigure={configure} />)}
+                            {isMobile ? (
+                                <EpicMobileToolbar
+                                    tools={tools}
+                                    mobileView={mobileView}
+                                    onMobileView={setMobileView}
+                                    execution={execution ? { config: configText(execution), actions: rest, onAction: executionBar.onAction, onPanel: togglePanel, onConfigure: configure } : null}
                                 />
-                            )}
-                            <EpicGraphToolbar
-                                nodes={nodes}
-                                view={view}
-                                onView={onView}
-                                running={running.length}
-                                collapsible={collapsible}
-                                cycles={byWave ? undefined : { count: settled.length, collapsed: scene.cycles.length > 0, onToggle: toggleCycles }}
-                                maximized={maximized}
-                                fullscreen={fullscreenSupported(frame) ? fullscreen.active : null}
-                                editing={drafting}
-                                editBlock={readOnly ? false : context.epicActive ? null : "Retome o desenvolvimento para editar a estrutura"}
-                                onPick={goTo}
-                                onFit={camera.showAll}
-                                onRunning={() => show(running)}
-                                onMaximize={() => setMaximized((value) => !value)}
-                                onFullscreen={fullscreen.toggle}
-                                onEdit={() => {
-                                    stopPicking()
-                                    draft.start()
-                                }}
-                                onAnalyze={readOnly ? undefined : () => analysis.analyze(null)}
-                                proposals={evolution.proposals.filter(({ status }) => status === "open").length}
-                                onPickProposals={() => beginPicking(analysis.picking)}
-                            />
-                            {isMobile && (
-                                <div className="shrink-0 border-b bg-card px-2 py-1.5">
-                                    <OptionTabs<MobileView> aria-label="Visualização do épico" size="sm" options={MOBILE_VIEWS} value={mobileView} onChange={setMobileView} />
-                                </div>
+                            ) : (
+                                <EpicGraphToolbar {...tools} />
                             )}
                             <AnimatePresence initial={false}>{healthMode && (healthFailed || evolution.analyses.length === 0) && <HealthNotice key="health" failed={healthFailed} onRetry={retryHealth} onAnalyze={() => analysis.analyze(null)} />}</AnimatePresence>
                             <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -365,6 +367,11 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                     <EpicGraphList nodes={scene.nodes} layout={scene.layout} waves={byWave} critical={critical} evolution={scene.evolution} cycles={scene.cycles} onSelect={selectKey} />
                                 ) : (
                                     <EpicGraphCanvas epicId={epic.id} items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} waves={byWave ? waves.waves : null} initialKey={initialKey} onReady={() => (camera.onCanvasReady(), onReady?.(size))} onSelect={selectKey} onConnect={connect} canConnect={(source, target) => source !== target} />
+                                )}
+                                {isMobile && !listing && !empty && (
+                                    <Button type="button" variant="outline" size="icon" className="absolute bottom-6 right-3 z-[5] h-11 w-11 rounded-full bg-card shadow-lg" aria-label="Ajustar à visão" onClick={camera.showAll}>
+                                        <Focus aria-hidden />
+                                    </Button>
                                 )}
                                 {empty && !listing && (
                                     <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 px-4 text-center">
@@ -435,8 +442,8 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                     )}
                                 </AnimatePresence>
                             </div>
-                            <AnimatePresence>{picking && <EpicPickBar key="pick" kind={pickingProposals ? "proposals" : "deliveries"} chosen={picking.chosen.size} allowed={picking.allowed.size} onAll={toggleAllPicks} onStart={() => (pickingProposals ? analysis.approve({ ids: pickedIds, operationKey: null }) : setDialog({ type: "start-tasks", taskIds: pickedIds }))} onCancel={stopPicking} />}</AnimatePresence>
-                            {drafting && <EpicEditBar draft={draft} onCreate={() => setDialog({ type: "create", after: null })} onLink={() => setDialog({ type: "link" })} onDiscard={() => (draft.count ? setDialog({ type: "discard" }) : draft.discard())} onReview={() => setDialog({ type: "review" })} />}
+                            <AnimatePresence>{picking && <EpicPickBar key="pick" kind={pickingProposals ? "proposals" : "deliveries"} chosen={picking.chosen.size} allowed={picking.allowed.size} mobile={isMobile} onAll={toggleAllPicks} onStart={() => (pickingProposals ? analysis.approve({ ids: pickedIds, operationKey: null }) : setDialog({ type: "start-tasks", taskIds: pickedIds }))} onCancel={stopPicking} />}</AnimatePresence>
+                            {drafting && <EpicEditBar draft={draft} mobile={isMobile} onCreate={() => setDialog({ type: "create", after: null })} onLink={() => setDialog({ type: "link" })} onDiscard={() => (draft.count ? setDialog({ type: "discard" }) : draft.discard())} onReview={() => setDialog({ type: "review" })} />}
                             <EpicGraphMenu
                                 target={menu && menuNode ? { node: menuNode, x: menu.x, y: menu.y } : null}
                                 actions={menuNode ? contextActions(menuNode, context) : []}

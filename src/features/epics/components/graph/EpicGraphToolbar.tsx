@@ -5,13 +5,12 @@ import { Activity, CheckCheck, ListChecks, Expand, Focus, GitBranch, Info, Map a
 import { Button } from "@/components/ui/button"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { SearchPicker } from "@/components/ui/search-picker"
 import { cn } from "@/lib/utils"
 import type { GraphNodeDto } from "../../graph/types"
-import { nodeStateOf } from "../../graph/delivery-state"
 import type { EpicGraphView } from "../../graph/view-state"
-import { EDGE_TONE_LABELS, type EdgeTone } from "./EpicGraphEdge"
-import { StateLabel } from "./NodeShell"
+import { viewToolBlocks } from "../../graph/view-tools"
+import { EdgeLegend } from "./EdgeLegend"
+import { EpicNodeSearch } from "./EpicNodeSearch"
 
 interface ToolProps {
     label: string
@@ -30,16 +29,6 @@ export function GraphTool({ label, onClick, pressed, disabled, className, childr
     )
 }
 
-const LEGEND: { tone: EdgeTone; className: string; dash?: string }[] = [
-    { tone: "pending", className: "stroke-warning", dash: "7 4" },
-    { tone: "satisfied", className: "stroke-success" },
-    { tone: "exception", className: "stroke-primary", dash: "8 3 2 3" },
-    { tone: "membership", className: "stroke-border", dash: "2 5" },
-    { tone: "scope", className: "stroke-muted-foreground", dash: "1 5" },
-    { tone: "proposal", className: "stroke-info", dash: "5 5" },
-    { tone: "origin", className: "stroke-info" },
-]
-
 function Legend() {
     return (
         <Popover>
@@ -48,22 +37,14 @@ function Legend() {
                     <Info className="h-4 w-4" aria-hidden />
                 </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-64 space-y-2 p-3 text-xs">
-                {LEGEND.map(({ tone, className, dash }) => (
-                    <p key={tone} className="flex items-center gap-2">
-                        <svg viewBox="0 0 40 6" className="h-1.5 w-10 shrink-0" aria-hidden>
-                            <line x1="0" y1="3" x2="40" y2="3" strokeWidth="2" strokeDasharray={dash} className={className} />
-                        </svg>
-                        {EDGE_TONE_LABELS[tone]}
-                    </p>
-                ))}
-                <p className="border-t pt-2 text-muted-foreground">A seta sai de quem vem antes. Traço apagado: a ordem já é garantida por outro caminho. As ligações das análises não seguram nenhuma entrega.</p>
+            <PopoverContent align="end" className="w-64 p-3">
+                <EdgeLegend className="text-xs" />
             </PopoverContent>
         </Popover>
     )
 }
 
-interface EpicGraphToolbarProps {
+export interface EpicGraphToolbarProps {
     nodes: readonly GraphNodeDto[]
     view: EpicGraphView
     onView: (change: Partial<EpicGraphView>) => void
@@ -91,47 +72,29 @@ interface EpicGraphToolbarProps {
     onPickProposals: () => void
 }
 
-const ARRANGEMENTS = [
+export const ARRANGEMENTS = [
     { value: "dependencies" as const, label: "Dependências" },
     { value: "waves" as const, label: "Ondas" },
 ]
 
-const MODES = [
+export const MODES = [
     { value: "development" as const, label: "Desenvolvimento" },
     { value: "health" as const, label: "Saúde" },
 ]
 
-const SEARCH_KEYS = ["label", "title"]
-
-/** Controles do canvas. Quebra em linhas quando o quadro é estreito. */
+/** Controles do canvas no desktop. Quebra em linhas quando o quadro é estreito; no celular vale a `EpicMobileToolbar`. */
 export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, cycles, maximized, fullscreen, editing, editBlock, onPick, onFit, onRunning, onMaximize, onFullscreen, onEdit, onAnalyze, proposals, onPickProposals }: EpicGraphToolbarProps) {
+    const blocks = viewToolBlocks({ view, running, collapsible, editing, fullscreen })
     return (
         <div role="toolbar" aria-label="Controles do grafo" className="flex flex-wrap items-center gap-1 border-b bg-card px-2 py-1.5">
-            <SearchPicker
+            <EpicNodeSearch
+                nodes={nodes}
+                onPick={onPick}
                 trigger={
                     <Button type="button" variant="outline" size="sm" className="mr-auto h-8 min-w-0 gap-2 bg-transparent font-normal text-muted-foreground">
                         <Search className="h-3.5 w-3.5" aria-hidden /> Buscar no épico
                     </Button>
                 }
-                items={nodes}
-                getKey={(node) => node.key}
-                searchKeys={SEARCH_KEYS}
-                renderItem={(node) => (
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-xs font-semibold text-primary">{node.label}</span>
-                            {node.kind !== "epic" && <StateLabel state={nodeStateOf(node)} className="text-[11px]" />}
-                        </span>
-                        <span className="truncate text-xs">{node.title}</span>
-                    </span>
-                )}
-                onPick={onPick}
-                placeholder="Código ou título"
-                searchLabel="Buscar tarefa no épico"
-                listLabel="Tarefas do épico"
-                emptyText="Nenhuma tarefa"
-                emptySearchText="Nenhuma tarefa encontrada"
-                contentClassName="w-80"
             />
             {onAnalyze && <OptionTabs aria-label="O que os cartões mostram" size="xs" className="w-60" options={MODES} value={view.mode} onChange={(mode) => onView({ mode })} />}
             <OptionTabs aria-label="Organização do grafo" size="xs" className="w-48" options={ARRANGEMENTS} value={view.arrangement} onChange={(arrangement) => onView({ arrangement })} />
@@ -141,14 +104,14 @@ export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, cy
             <GraphTool label={view.focusMode === "chain" ? "Destacar só as ligações diretas" : "Destacar a cadeia inteira"} pressed={view.focusMode === "chain"} onClick={() => onView({ focusMode: view.focusMode === "chain" ? "direct" : "chain" })}>
                 <GitBranch className="h-4 w-4" aria-hidden />
             </GraphTool>
-            <GraphTool label={running ? `Focar em execução (${running})` : "Nenhuma mesa em execução"} disabled={!running} onClick={onRunning}>
+            <GraphTool label={blocks.running ?? `Focar em execução (${running})`} disabled={blocks.running !== null} onClick={onRunning}>
                 <Play className="h-4 w-4" aria-hidden />
             </GraphTool>
-            <GraphTool label={view.collapseDone ? "Mostrar terminadas" : "Recolher terminadas"} pressed={view.collapseDone} disabled={editing || (!view.collapseDone && collapsible < 2)} onClick={() => onView({ collapseDone: !view.collapseDone })}>
+            <GraphTool label={view.collapseDone ? "Mostrar terminadas" : "Recolher terminadas"} pressed={view.collapseDone} disabled={blocks.collapseDone !== null} onClick={() => onView({ collapseDone: !view.collapseDone })}>
                 <CheckCheck className="h-4 w-4" aria-hidden />
             </GraphTool>
             {cycles && cycles.count > 0 && (
-                <GraphTool label={cycles.collapsed ? "Mostrar ciclos encerrados" : "Recolher ciclos encerrados"} pressed={cycles.collapsed} disabled={editing} onClick={cycles.onToggle}>
+                <GraphTool label={cycles.collapsed ? "Mostrar ciclos encerrados" : "Recolher ciclos encerrados"} pressed={cycles.collapsed} disabled={blocks.collapseCycles !== null} onClick={cycles.onToggle}>
                     <RefreshCcw className="h-4 w-4" aria-hidden />
                 </GraphTool>
             )}
@@ -159,7 +122,7 @@ export function EpicGraphToolbar({ nodes, view, onView, running, collapsible, cy
                 <Focus className="h-4 w-4" aria-hidden />
             </GraphTool>
             <Legend />
-            <GraphTool label={maximized ? "Restaurar tamanho" : "Maximizar"} pressed={maximized} disabled={fullscreen === true} onClick={onMaximize}>
+            <GraphTool label={maximized ? "Restaurar tamanho" : "Maximizar"} pressed={maximized} disabled={blocks.maximize !== null} onClick={onMaximize}>
                 {maximized ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize2 className="h-4 w-4" aria-hidden />}
             </GraphTool>
             {fullscreen !== null && (

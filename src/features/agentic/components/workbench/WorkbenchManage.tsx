@@ -6,7 +6,7 @@ import type { ManualStage } from "../../constants"
 import type { CentralDto, WorkbenchDto } from "../../types"
 import { DeleteWorkbenchDialog } from "./DeleteWorkbenchDialog"
 import { SetStageDialog } from "./SetStageDialog"
-import { ActionSheetItem, ActionSheetSection } from "./mobile/ActionSheet"
+import { ActionSheetItem, ActionSheetSection } from "@/components/ui/action-sheet"
 
 /** "Concluir mesa…" e "Definir etapa…" existem fora de Concluída e da exclusão (mesma regra do menu do cabeçalho). */
 export const stageMenuAvailable = (workbench: WorkbenchDto) => workbench.stage !== "done" && !workbench.deletionRequestedAt

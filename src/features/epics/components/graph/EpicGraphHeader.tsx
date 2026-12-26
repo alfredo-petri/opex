@@ -11,42 +11,71 @@ import { EpicProgressBar } from "../EpicProgressBar"
 import { EpicStateBadges } from "../EpicStateBadges"
 import { EpicSyncBadge } from "../EpicSyncBadge"
 import { EpicSwitcher } from "./EpicSwitcher"
-import { GRAPH_HEADER_CLASS } from "./graph-layout-classes"
+import { GRAPH_HEADER_CLASS, GRAPH_MOBILE_HEADER_CLASS, GRAPH_MOBILE_STATE_ROW_CLASS, GRAPH_MOBILE_TITLE_ROW_CLASS } from "./graph-layout-classes"
+
+interface EpicGraphHeaderProps {
+    graph: EpicGraphDto
+    readOnly: boolean
+    /** Linhas compactas e alvos de toque de 44 px. */
+    mobile: boolean
+}
 
 /** Volta à galeria, épico e progresso. */
-export function EpicGraphHeader({ graph, readOnly }: { graph: EpicGraphDto; readOnly: boolean }) {
+export function EpicGraphHeader({ graph, readOnly, mobile }: EpicGraphHeaderProps) {
     const { epic, divergences } = graph
+    const name = (
+        <>
+            <span className="font-mono text-sm text-primary">{epic.code}</span> {epic.title}
+        </>
+    )
+    const title = readOnly ? name : (
+        <Link href={taskPath(epic)} className="hover:underline">
+            {name}
+        </Link>
+    )
+    const badges = readOnly ? <span className="text-xs text-muted-foreground">Dados de demonstração</span> : (
+        <>
+            <EpicStateBadges epic={epic} />
+            <EpicSyncBadge state={epic.sync} />
+        </>
+    )
     return (
-        <header className={GRAPH_HEADER_CLASS}>
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                <Button asChild variant="ghost" size="sm" className="-ml-2 h-8 shrink-0">
-                    <Link href={EPIC_GALLERY_PATH}>
-                        <ArrowLeft aria-hidden /> Épicos
-                    </Link>
-                </Button>
-                <h1 className="min-w-0 break-words text-lg font-semibold leading-tight">
-                    {readOnly ? (
-                        <>
-                            <span className="font-mono text-sm text-primary">{epic.code}</span> {epic.title}
-                        </>
-                    ) : (
-                        <Link href={taskPath(epic)} className="hover:underline">
-                            <span className="font-mono text-sm text-primary">{epic.code}</span> {epic.title}
-                        </Link>
-                    )}
-                </h1>
-                {!readOnly && <EpicSwitcher epicId={epic.id} />}
-                {readOnly ? <span className="text-xs text-muted-foreground">Dados de demonstração</span> : (
-                    <>
-                        <EpicStateBadges epic={epic} />
-                        <EpicSyncBadge state={epic.sync} />
-                    </>
-                )}
-            </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                <EpicProgressBar progress={epic.progress} color={epic.color} className="min-w-[180px] flex-1" />
-                <EpicCounters progress={epic.progress} />
-            </div>
+        <header className={mobile ? GRAPH_MOBILE_HEADER_CLASS : GRAPH_HEADER_CLASS}>
+            {mobile ? (
+                <>
+                    <div className={GRAPH_MOBILE_TITLE_ROW_CLASS}>
+                        <Button asChild variant="ghost" size="icon" className="-ml-3 h-11 w-11 shrink-0">
+                            <Link href={EPIC_GALLERY_PATH} aria-label="Voltar aos épicos">
+                                <ArrowLeft aria-hidden />
+                            </Link>
+                        </Button>
+                        <h1 className="line-clamp-2 min-w-0 flex-1 break-words text-base font-semibold leading-tight">{title}</h1>
+                        {!readOnly && <EpicSwitcher epicId={epic.id} className="-mr-3 h-11 w-11" />}
+                    </div>
+                    <div className={GRAPH_MOBILE_STATE_ROW_CLASS}>
+                        {badges}
+                        <EpicProgressBar progress={epic.progress} color={epic.color} className="min-w-[100px] flex-1" />
+                    </div>
+                    <EpicCounters progress={epic.progress} />
+                </>
+            ) : (
+                <>
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <Button asChild variant="ghost" size="sm" className="-ml-2 h-8 shrink-0">
+                            <Link href={EPIC_GALLERY_PATH}>
+                                <ArrowLeft aria-hidden /> Épicos
+                            </Link>
+                        </Button>
+                        <h1 className="min-w-0 break-words text-lg font-semibold leading-tight">{title}</h1>
+                        {!readOnly && <EpicSwitcher epicId={epic.id} />}
+                        {badges}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <EpicProgressBar progress={epic.progress} color={epic.color} className="min-w-[180px] flex-1" />
+                        <EpicCounters progress={epic.progress} />
+                    </div>
+                </>
+            )}
             {divergences.length > 0 && (
                 <p className="flex flex-wrap items-center gap-1.5 text-xs text-warning">
                     <GitCompareArrows className="h-3.5 w-3.5 shrink-0" aria-hidden />

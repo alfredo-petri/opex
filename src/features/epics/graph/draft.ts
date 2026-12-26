@@ -259,3 +259,6 @@ export function rebaseDraft(draft: GraphDraft, items: readonly { key: string; st
     })
     return { revision, operations, cursor: operations.length, operationKey: null }
 }
+
+/** O que a barra de edição diz sobre o rascunho. */
+export const draftCountText = (count: number): string => (count === 0 ? "Arraste de um cartão a outro para ligar" : count === 1 ? "1 mudança" : `${count} mudanças`)

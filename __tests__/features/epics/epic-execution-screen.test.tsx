@@ -133,6 +133,14 @@ describe('barra de execução', () => {
     await waitFor(() => expect(bar.textContent).toContain('Automático · Em execução'))
   })
 
+  it('no desktop todas as ações ficam na barra, com o motivo no que está bloqueado', async () => {
+    const { bar } = await mount({ state: 'running', running: 1, eligible: [] })
+    const buttons = within(bar).getAllByRole('button').slice(-4)
+    expect(buttons.map((button) => button.getAttribute('aria-label') ?? button.textContent!.trim())).toEqual(['Próximas entregas', 'Configurar a execução', 'Iniciar disponíveis', 'Pausar'])
+    expect(buttons[2]!.hasAttribute('disabled')).toBe(true)
+    expect(buttons[2]!.title).toBe('Nenhuma entrega disponível agora')
+  })
+
   it('pausar aparece na hora e volta atrás com aviso se o servidor recusar', async () => {
     const { bar } = await mount({ state: 'running', running: 1 })
     let refuse: (error: Error) => void = () => undefined

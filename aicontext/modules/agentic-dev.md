@@ -615,7 +615,7 @@ intermediário). Em `>= lg` a mesa continua igual. A escolha do leiaute é feita
   bloqueado (ex.: anexo subindo no Implementar, outra ação em andamento), o motivo aparece em texto
   logo acima do dock. Com o campo de
   correção ou de fork aberto o dock some (o campo tem Cancelar/Enviar), como a linha do desktop.
-- **Folha "Mais ações"** (`mobile/ActionSheet`, `Sheet` do shadcn vindo de baixo, até 85% da altura):
+- **Folha "Mais ações"** (`src/components/ui/action-sheet.tsx`, também usada na página do épico; `Sheet` do shadcn vindo de baixo, até 85% da altura):
   **Ações da etapa** (as demais do descritor, com o motivo do bloqueio **em texto** — no toque não há
   dica — e **Revisão adversária** na revisão que falhou), **Prévia e PR** (Abrir prévia, Abrir PR,
   chave **Gerar prévia** com a explicação e **Gerar nova prévia** com o motivo do bloqueio),

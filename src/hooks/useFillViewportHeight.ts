@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 
 /** Tempo para a entrada animada de uma aba (≈200 ms, deslocamento vertical) terminar antes da medida final. */
 export const FILL_SETTLE_MS = 350
@@ -19,13 +19,14 @@ function scrollParentOf(element: HTMLElement): HTMLElement | null {
  * Altura que sobra da área visível do `<main>` rolável a partir do topo do elemento, seja qual for o que fica acima
  * (cabeçalho da página, abas), com um mínimo (abaixo dele a página rola). Mede de novo ao redimensionar, quando o que
  * fica acima muda de altura e depois da entrada animada da aba (o deslocamento não muda tamanho e deixaria a primeira
- * medida curta). Extraído do inbox do Agente Secretário (OPE-207) para os murais (OPE-255).
+ * medida curta). A primeira medida sai antes da pintura, para o bloco não aparecer com outra altura. Extraído do inbox
+ * do Agente Secretário (OPE-207) para os murais (OPE-255).
  */
 export function useFillViewportHeight<T extends HTMLElement = HTMLDivElement>(minHeight: number) {
     const ref = useRef<T>(null)
     const [height, setHeight] = useState<number>()
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const element = ref.current
         const container = element && scrollParentOf(element)
         if (!element || !container || typeof ResizeObserver === "undefined") return

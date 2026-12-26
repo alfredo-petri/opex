@@ -9,7 +9,7 @@ import { isOpenFork } from "../../../fork-logic"
 import type { ForkDto, WorkbenchDto } from "../../../types"
 import { ForkModelSettings } from "../ForkModelSettings"
 import { ForkModeSelect } from "../ForkModeSelect"
-import { ActionSheet, ActionSheetItem, ActionSheetSection } from "./ActionSheet"
+import { ActionSheet, ActionSheetItem, ActionSheetSection } from "@/components/ui/action-sheet"
 import { DOCK_PRIMARY_BUTTON, MobileActionDock } from "./MobileActionDock"
 
 /** Botão da barra do fork (desktop e celular leem a mesma lista). */

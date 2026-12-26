@@ -11,7 +11,7 @@ import { ReconnectButton } from "../ReconnectButton"
 import { WorkbenchManageDialogs, WorkbenchManageItems, type ManageDialog } from "../WorkbenchManage"
 import { WorkbenchModelSettings } from "../WorkbenchModelSettings"
 import { StatusNoticeLine } from "../WorkbenchStatusNotices"
-import { ActionSheet, ActionSheetItem, ActionSheetSection } from "./ActionSheet"
+import { ActionSheet, ActionSheetItem, ActionSheetSection } from "@/components/ui/action-sheet"
 import { DOCK_PRIMARY_BUTTON, MobileActionDock } from "./MobileActionDock"
 
 /** Botão da barra do refinamento (desktop e celular leem a mesma lista). */
