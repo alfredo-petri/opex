@@ -11,7 +11,7 @@ import { EpicProgressBar } from "../EpicProgressBar"
 import { EpicStateBadges } from "../EpicStateBadges"
 import { EpicSyncBadge } from "../EpicSyncBadge"
 import { EpicSwitcher } from "./EpicSwitcher"
-import { GRAPH_HEADER_CLASS, GRAPH_MOBILE_HEADER_CLASS, GRAPH_MOBILE_STATE_ROW_CLASS, GRAPH_MOBILE_TITLE_ROW_CLASS } from "./graph-layout-classes"
+import { GRAPH_HEADER_CLASS, GRAPH_MOBILE_COUNTERS_ROW_CLASS, GRAPH_MOBILE_HEADER_CLASS, GRAPH_MOBILE_STATE_ROW_CLASS, GRAPH_MOBILE_TITLE_ROW_CLASS } from "./graph-layout-classes"
 
 interface EpicGraphHeaderProps {
     graph: EpicGraphDto
@@ -56,7 +56,9 @@ export function EpicGraphHeader({ graph, readOnly, mobile }: EpicGraphHeaderProp
                         {badges}
                         <EpicProgressBar progress={epic.progress} color={epic.color} className="min-w-[100px] flex-1" />
                     </div>
-                    <EpicCounters progress={epic.progress} />
+                    <div className={GRAPH_MOBILE_COUNTERS_ROW_CLASS}>
+                        <EpicCounters progress={epic.progress} />
+                    </div>
                 </>
             ) : (
                 <>

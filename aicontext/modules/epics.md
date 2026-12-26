@@ -198,14 +198,15 @@ em 360 × 800 px, sem avisos, o grafo ou a lista fica com pelo menos 60% do quad
   **uma** ação. Sem motivo, mostra o resumo da configuração. "Precisa de mim" ganha uma linha só quando há pendência.
 - **Ação à vista** (`execution/actions.ts`, a mesma lista da barra do desktop): a primeira que puder ser usada entre Retomar
   desenvolvimento, Iniciar épico, Retomar, Iniciar disponíveis (N) e Pausar. Ação bloqueada nunca ocupa esse lugar: vai para a folha.
-- **Controles** (`mobile/EpicMobileToolbar`), numa linha: Buscar, Grafo | Lista e "Mais ações". "Ajustar à visão" flutua sobre o grafo.
+- **Controles** (`mobile/EpicMobileToolbar`), numa linha: Buscar, Grafo | Lista e "Mais ações". "Ajustar à visão" flutua sobre o grafo,
+  também no épico ainda sem tarefas.
 - **Folha** (`mobile/EpicMoreSheet`): Execução, Visualização, Grafo e Épico, com nome por extenso e o motivo do que está bloqueado
   (`graph/view-tools.ts`). Chaves e seletores deixam a folha aberta; as ações a fecham. A legenda abre em folha própria. Na Lista, a
-  seção Grafo e o "Ajustar à visão" somem. Controle novo da barra do desktop entra também na folha.
+  seção Grafo e o "Ajustar à visão" somem. Ao fechar, o foco volta ao "Mais ações", salvo se a ação abriu outro diálogo (`returnFocus`). Controle novo da barra do desktop entra também na folha.
 - **Escolha e edição**: a faixa encolhe para a linha do estado e a ação principal passa a ser a da barra do pé. Na edição, Nova tarefa,
   Vincular tarefa e Descartar ficam na folha da própria barra.
 - **Esqueleto**: mesmas constantes de classe da tela pronta (`graph-layout-classes.ts`, `execution-layout.ts`), com o leiaute escolhido
-  por CSS para não trocar na hidratação.
+  por CSS para não trocar na hidratação. A linha dos contadores é reservada mesmo quando não há nenhum.
 - O minimapa não aparece no celular.
 
 ### Saúde, análises e propostas (OPE-278)

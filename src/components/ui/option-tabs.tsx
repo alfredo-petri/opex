@@ -1,7 +1,7 @@
 "use client"
 
 import { useRef, type KeyboardEvent, type ReactNode } from "react"
-import { Info } from "lucide-react"
+import { Info, type LucideIcon } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils"
 export interface OptionTabsOption<T extends string> {
     value: T
     label: string
+    icon?: LucideIcon
     /** Texto completo (dica e leitor de tela) quando `label` é abreviado. */
     title?: string
     /** Dica rica (tooltip) explicando quando escolher a opção; mostra um ícone de informação no botão. */
@@ -34,7 +35,8 @@ interface OptionTabsProps<T extends string> {
     "aria-labelledby"?: string
     id?: string
     disabled?: boolean
-    size?: "xs" | "sm" | "md"
+    /** `touch`: cada opção com 44 px de altura, para as folhas do celular. */
+    size?: "xs" | "sm" | "md" | "touch"
     className?: string
 }
 
@@ -87,6 +89,7 @@ export function OptionTabs<T extends string>({
                 const isDisabled = disabled || option.disabled
                 // Roving tabindex: só a opção marcada (ou a primeira) entra na ordem de tabulação.
                 const focusable = selectedIndex >= 0 ? isActive : index === 0
+                const Icon = option.icon
                 const button = (
                     <button
                         key={option.value}
@@ -104,12 +107,13 @@ export function OptionTabs<T extends string>({
                         onKeyDown={(event) => onKeyDown(event, index)}
                         className={cn(
                             "flex-1 whitespace-nowrap rounded-md font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed",
-                            option.tooltip && "inline-flex items-center justify-center gap-1.5",
+                            (option.tooltip || Icon) && "inline-flex items-center justify-center gap-1.5",
                             option.description && "flex flex-col items-start gap-0.5 whitespace-normal text-left",
-                            size === "xs" ? "px-2 py-1 text-[11px]" : size === "sm" ? "px-3 py-1.5 text-xs" : "px-4 py-2 text-sm",
+                            size === "touch" ? "min-h-11 px-2 text-xs" : size === "xs" ? "px-2 py-1 text-[11px]" : size === "sm" ? "px-3 py-1.5 text-xs" : "px-4 py-2 text-sm",
                             isActive ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
                         )}
                     >
+                        {Icon && <Icon className="h-4 w-4 shrink-0" aria-hidden />}
                         {option.description ? <span>{option.label}</span> : option.label}
                         {option.description && <span className={cn("text-[11px] font-normal leading-snug", isActive ? "text-primary-foreground/85" : "text-muted-foreground")}>{option.description}</span>}
                         {option.tooltip && <Info className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />}

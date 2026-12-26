@@ -1,7 +1,7 @@
 "use client"
 
-import { useId } from "react"
-import { Activity, CheckCheck, Expand, GitBranch, Info, ListChecks, ListTodo, Maximize2, Minimize2, Pencil, Play, RefreshCcw, Route, Settings2, Shrink } from "lucide-react"
+import { useId, type RefObject } from "react"
+import { Activity, CheckCheck, Code2, Expand, GitBranch, HeartPulse, Info, ListChecks, ListTodo, Maximize2, Minimize2, Network, Pencil, Play, RefreshCcw, Route, Settings2, Shrink, Waves } from "lucide-react"
 import { ActionSheet, ActionSheetItem, ActionSheetSection, ActionSheetSwitch } from "@/components/ui/action-sheet"
 import { OptionTabs } from "@/components/ui/option-tabs"
 import type { ExecutionAction, ExecutionActionId } from "../../../execution/actions"
@@ -23,6 +23,8 @@ export interface SheetExecution {
 interface SheetProps {
     open: boolean
     onOpenChange: (open: boolean) => void
+    /** Botão que abriu a folha: recebe o foco de volta. */
+    returnFocus: RefObject<HTMLElement | null>
 }
 
 interface EpicMoreSheetProps extends SheetProps {
@@ -33,12 +35,15 @@ interface EpicMoreSheetProps extends SheetProps {
     onLegend: () => void
 }
 
-const TABS_CLASS = "h-11"
+const MODE_ICONS = { development: Code2, health: HeartPulse } as const
+const ARRANGEMENT_ICONS = { dependencies: Network, waves: Waves } as const
+const MODE_OPTIONS = MODES.map((option) => ({ ...option, icon: MODE_ICONS[option.value] }))
+const ARRANGEMENT_OPTIONS = ARRANGEMENTS.map((option) => ({ ...option, icon: ARRANGEMENT_ICONS[option.value] }))
 
 /** "Mais ações" do épico no celular. Chaves e seletores deixam a folha aberta, para ajustar vários de uma vez; as ações a fecham. */
-export function EpicMoreSheet({ open, onOpenChange, tools, listing, execution, onLegend }: EpicMoreSheetProps) {
+export function EpicMoreSheet({ open, onOpenChange, returnFocus, tools, listing, execution, onLegend }: EpicMoreSheetProps) {
     return (
-        <ActionSheet open={open} onOpenChange={onOpenChange} title="Mais ações" testId="epic-more-sheet">
+        <ActionSheet open={open} onOpenChange={onOpenChange} returnFocus={returnFocus} title="Mais ações" testId="epic-more-sheet">
             {execution && (
                 <ActionSheetSection title="Execução">
                     <ActionSheetItem icon={ListTodo} label="Próximas entregas" hint="Ordem recomendada, caminho crítico e ondas" onSelect={execution.onPanel} />
@@ -61,8 +66,8 @@ function ViewSection({ tools }: { tools: EpicGraphToolbarProps }) {
     const blocks = viewToolBlocks(tools)
     return (
         <ActionSheetSection title="Visualização">
-            {onAnalyze && <OptionTabs aria-label="O que os cartões mostram" className={TABS_CLASS} options={MODES} value={view.mode} onChange={(mode) => onView({ mode })} />}
-            <OptionTabs aria-label="Organização do grafo" className={TABS_CLASS} options={ARRANGEMENTS} value={view.arrangement} onChange={(arrangement) => onView({ arrangement })} />
+            {onAnalyze && <OptionTabs aria-label="O que os cartões mostram" size="touch" options={MODE_OPTIONS} value={view.mode} onChange={(mode) => onView({ mode })} />}
+            <OptionTabs aria-label="Organização do grafo" size="touch" options={ARRANGEMENT_OPTIONS} value={view.arrangement} onChange={(arrangement) => onView({ arrangement })} />
             <ActionSheetSwitch id={`${id}-critical`} icon={Route} label="Caminho crítico" hint="Destaca a sequência que define o fim do épico" checked={view.criticalPath} onCheckedChange={(criticalPath) => onView({ criticalPath })} />
             <ActionSheetSwitch id={`${id}-done`} icon={CheckCheck} label="Recolher terminadas" hint="Junta as entregas já terminadas" checked={view.collapseDone} disabledReason={blocks.collapseDone} onCheckedChange={(collapseDone) => onView({ collapseDone })} />
             {cycles && cycles.count > 0 && <ActionSheetSwitch id={`${id}-cycles`} icon={RefreshCcw} label="Recolher ciclos encerrados" hint="Mostra cada ciclo encerrado num só cartão" checked={cycles.collapsed} disabledReason={blocks.collapseCycles} onCheckedChange={cycles.onToggle} />}
@@ -96,9 +101,9 @@ function EpicSection({ tools }: { tools: EpicGraphToolbarProps }) {
     )
 }
 
-export function EdgeLegendSheet({ open, onOpenChange }: SheetProps) {
+export function EdgeLegendSheet({ open, onOpenChange, returnFocus }: SheetProps) {
     return (
-        <ActionSheet open={open} onOpenChange={onOpenChange} title="Legenda das ligações">
+        <ActionSheet open={open} onOpenChange={onOpenChange} returnFocus={returnFocus} title="Legenda das ligações">
             <EdgeLegend className="text-sm" />
         </ActionSheet>
     )

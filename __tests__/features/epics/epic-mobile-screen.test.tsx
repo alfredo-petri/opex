@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** Página do épico no celular (OPE-288): o que fica à vista, a folha "Mais ações" e as barras do pé. As medidas são conferidas no aparelho. */
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), fitBounds: vi.fn(), search: '' }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), fitBounds: vi.fn(), setCenter: vi.fn(), search: '' }))
 
 vi.mock('framer-motion', async () => ({ ...(await import('../../helpers/framer-motion')).framerMotionMock(), animate: () => Object.assign(Promise.resolve(), { stop: () => undefined }) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), usePathname: () => '/tarefas/epicos/ope-1', useSearchParams: () => new URLSearchParams(mocks.search) }))
@@ -16,7 +16,7 @@ vi.mock('@/lib/pusher/client', () => ({ isPusherClientAvailable: () => false, ac
 vi.mock('@/hooks/useMediaQuery', async (original) => ({ ...(await original<typeof import('@/hooks/useMediaQuery')>()), useIsMobile: () => true }))
 vi.mock('@xyflow/react', async () => {
   const base = (await import('../../helpers/xyflow-interactive')).xyflowMock()
-  const flow = { fitView: vi.fn(), setCenter: vi.fn(), fitBounds: mocks.fitBounds, getZoom: () => 1, setViewport: vi.fn(), getViewport: () => ({ x: 0, y: 0, zoom: 1 }) }
+  const flow = { fitView: vi.fn(), setCenter: mocks.setCenter, fitBounds: mocks.fitBounds, getZoom: () => 1, setViewport: vi.fn(), getViewport: () => ({ x: 0, y: 0, zoom: 1 }) }
   type FlowProps = { nodes: never[]; onInit: () => void }
   const Base = base.ReactFlow as unknown as React.FC<FlowProps>
   return {
@@ -124,6 +124,29 @@ describe('à vista', () => {
     expect(mocks.fitBounds.mock.calls.length).toBeGreaterThan(fits)
   })
 
+  it.each<[string, Partial<EpicExecutionDto>, string, string, string | null]>([
+    ['não iniciado', { state: 'idle', running: 0 }, 'Iniciar épico', 'Iniciar disponíveis (2)', null],
+    ['pausado', { state: 'paused', running: 0 }, 'Retomar', 'Iniciar disponíveis (2)', null],
+    ['em execução sem disponíveis', { eligible: [] }, 'Pausar', 'Iniciar disponíveis', 'Nenhuma entrega disponível agora'],
+  ])('automático %s: uma ação na faixa e a outra na folha', async (_name, state, primary, other, blocked) => {
+    const { bar } = await mount(state)
+    expect(names(bar).filter((name) => !name.startsWith('Por que está assim'))).toEqual([primary])
+    const sheet = within(openSheet())
+    expect(sheet.queryByRole('button', { name: primary })).toBeNull()
+    const item = sheet.getByRole('button', { name: other })
+    expect(item.getAttribute('aria-disabled')).toBe(blocked ? 'true' : null)
+    expect(item.textContent).toBe(`${other}${blocked ?? ''}`)
+  })
+
+  it('no épico sem entregas ainda dá para trazer o cartão dele de volta à visão', async () => {
+    const base = graph()
+    await mount({ eligible: [], tasks: [] }, { ...base, nodes: base.nodes.slice(0, 1), edges: [] })
+    expect(screen.getByText('Este épico ainda não tem tarefas.')).toBeTruthy()
+    const moves = mocks.setCenter.mock.calls.length
+    press('Ajustar à visão')
+    expect(mocks.setCenter.mock.calls.length).toBe(moves + 1)
+  })
+
   it('sem ação possível, nenhum botão ocupa a faixa e o motivo continua', async () => {
     const { bar } = await mount({ mode: 'assisted', state: 'idle', eligible: [] })
     expect(names(bar)).toEqual([expect.stringContaining('Por que está assim: Nenhuma entrega disponível agora.')])
@@ -155,6 +178,29 @@ describe('Mais ações', () => {
     for (const name of ['Caminho crítico', 'Recolher terminadas', 'Destacar a cadeia inteira']) expect(within(sheet).getByRole('checkbox', { name })).toBeTruthy()
     expect(sheet.textContent).toContain('Nenhuma mesa em execução')
     expect(sheet.textContent).toContain('Há menos de duas entregas terminadas para recolher')
+  })
+
+  it('os seletores têm ícone, nome por extenso e 44 px em cada opção', async () => {
+    await mount()
+    const options = within(openSheet()).getAllByRole('radio')
+    expect(options).toHaveLength(4)
+    for (const option of options) {
+      expect(option.querySelector('svg')).toBeTruthy()
+      expect(option.className).toContain('min-h-11')
+    }
+  })
+
+  it('fechar com Esc devolve o foco ao botão, também depois da legenda; a ação que abre um diálogo fica com ele', async () => {
+    await mount()
+    const more = screen.getByRole('button', { name: 'Mais ações' })
+    fireEvent.keyDown(openSheet(), { key: 'Escape' })
+    await waitFor(() => expect(document.activeElement).toBe(more))
+    fireEvent.click(within(openSheet()).getByRole('button', { name: 'Legenda das ligações' }))
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Legenda das ligações' }), { key: 'Escape' })
+    await waitFor(() => expect(document.activeElement).toBe(more))
+    fireEvent.click(within(openSheet()).getByRole('button', { name: 'Pausar' }))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(screen.getByRole('alertdialog').contains(document.activeElement)).toBe(true)
   })
 
   it('chaves e seletores guardam a preferência e deixam a folha aberta', async () => {
@@ -260,9 +306,11 @@ describe('barras do pé', () => {
     fireEvent.click(within(openSheet()).getByRole('button', { name: 'Editar estrutura' }))
     const edit = () => screen.getByRole('region', { name: 'Edição da estrutura' })
     expect(names(edit())).toEqual(['Desfazer', 'Refazer', 'Mais ações da edição', 'Sair da edição'])
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Mais ações' })))
     press('Mais ações da edição')
     expect(names(screen.getByTestId('epic-edit-sheet'))).toEqual(['Close', 'Nova tarefa', 'Vincular tarefa'])
-    fireEvent.click(within(screen.getByTestId('epic-edit-sheet')).getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(screen.getByTestId('epic-edit-sheet'), { key: 'Escape' })
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Mais ações da edição' })))
     press('Sair da edição')
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Edição da estrutura' })).toBeNull())
     expect(JSON.parse(window.localStorage.getItem(epicGraphDraftKey(shown.epic.id)) ?? 'null')).toBeNull()
@@ -282,6 +330,17 @@ describe('barras do pé', () => {
 })
 
 describe('carregamento', () => {
+  it('o cabeçalho reserva as mesmas linhas, mesmo sem nenhum contador', async () => {
+    const base = graph()
+    const progress = { ...base.epic.progress, active: 0, available: 0, blocked: 0, excluded: 0 }
+    await mount({}, { ...base, epic: { ...base.epic, progress } })
+    expect(screen.queryByRole('list', { name: 'Situação das tarefas do épico' })).toBeNull()
+    const ready = [...screen.getByRole('banner').children].map((row) => row.className)
+    render(<EpicGraphSkeleton />)
+    expect([...screen.getByTestId('epic-skeleton-mobile-header').children].map((row) => row.className)).toEqual(ready)
+    expect(ready).toHaveLength(3)
+  })
+
   it('tem a faixa e a linha de controles nas mesmas alturas da tela pronta', async () => {
     const { bar } = await mount()
     const ready = { band: bar.className, status: bar.children[0]!.className, toolbar: screen.getByRole('toolbar', { name: 'Controles do épico' }).className }

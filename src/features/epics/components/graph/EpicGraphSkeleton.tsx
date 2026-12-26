@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils"
 import { NODE_KINDS } from "../../graph/node-kinds"
 import { ExecutionMobileSkeleton } from "../execution/EpicExecutionMobileBar"
 import { EXECUTION_BAR_CLASS, EXECUTION_MOBILE_CLASS } from "../execution/execution-layout"
-import { GRAPH_FRAME_CLASS, GRAPH_HEADER_CLASS, GRAPH_MIN_HEIGHT, GRAPH_MOBILE_HEADER_CLASS, GRAPH_MOBILE_STATE_ROW_CLASS, GRAPH_MOBILE_TITLE_ROW_CLASS, GRAPH_MOBILE_TOOLBAR_CLASS } from "./graph-layout-classes"
+import { GRAPH_FRAME_CLASS, GRAPH_HEADER_CLASS, GRAPH_MIN_HEIGHT, GRAPH_MOBILE_COUNTERS_ROW_CLASS, GRAPH_MOBILE_HEADER_CLASS, GRAPH_MOBILE_STATE_ROW_CLASS, GRAPH_MOBILE_TITLE_ROW_CLASS, GRAPH_MOBILE_TOOLBAR_CLASS } from "./graph-layout-classes"
 
 const LAYERS = [1, 3, 2]
 
@@ -50,7 +50,9 @@ function MobileHeader() {
                 <Skeleton className="h-4 w-24" />
                 <Skeleton className="h-1.5 min-w-0 flex-1" />
             </div>
-            <Skeleton className="h-4 w-48" />
+            <div className={GRAPH_MOBILE_COUNTERS_ROW_CLASS}>
+                <Skeleton className="h-3 w-48" />
+            </div>
         </div>
     )
 }

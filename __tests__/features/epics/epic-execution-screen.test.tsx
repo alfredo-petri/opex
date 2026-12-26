@@ -181,6 +181,8 @@ describe('iniciar disponíveis', () => {
     const { shown, bar } = await mount({ mode: 'assisted' })
     click(bar, 'Iniciar disponíveis (2)')
     const pick = screen.getByRole('region', { name: 'Escolha das entregas' })
+    // Soltos na barra, cada botão quebra de linha sozinho no quadro estreito.
+    expect(within(pick).getAllByRole('button').map((button) => button.parentElement === pick)).toEqual([true, true, true])
     fireEvent.click(card(B))
     expect(within(pick).getByRole('status').textContent).toContain('Escolha as entregas')
     fireEvent.click(card(A))

@@ -1,21 +1,37 @@
 "use client"
 
-import { useId, type ReactNode } from "react"
+import { useId, type ReactNode, type RefObject } from "react"
 import { ExternalLink, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { cn } from "@/lib/utils"
 
+interface ActionSheetProps {
+    open: boolean
+    onOpenChange: (open: boolean) => void
+    title: string
+    description?: string
+    children: ReactNode
+    testId?: string
+    /** Botão que recebe o foco quando a folha fecha: aberta por estado, ela não tem um gatilho próprio. */
+    returnFocus?: RefObject<HTMLElement | null>
+}
+
 /**
  * Folha de ações que sobe do pé da tela no celular (OPE-166): "Mais ações" da mesa e do épico, pedidos do agente,
  * filtros. O `SheetContent` já é a folha de baixo (borda arredondada, rola por dentro e nunca passa de 85% da
  * altura visível, OPE-208).
  */
-export function ActionSheet({ open, onOpenChange, title, description, children, testId }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; children: ReactNode; testId?: string }) {
+export function ActionSheet({ open, onOpenChange, title, description, children, testId, returnFocus }: ActionSheetProps) {
+    const restoreFocus = () => {
+        // O item escolhido pode ter aberto outro diálogo, que já está com o foco.
+        const focused = document.activeElement
+        if (!focused || focused === document.body) returnFocus?.current?.focus()
+    }
     return (
         <Sheet open={open} onOpenChange={onOpenChange}>
-            <SheetContent className="p-4" data-testid={testId}>
+            <SheetContent className="p-4" data-testid={testId} onCloseAutoFocus={restoreFocus}>
                 <SheetHeader className="mb-3 pr-8 text-left">
                     <SheetTitle className="text-base">{title}</SheetTitle>
                     <SheetDescription className={cn(!description && "sr-only")}>{description ?? title}</SheetDescription>

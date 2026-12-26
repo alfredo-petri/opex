@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { MoreHorizontal, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { OptionTabs } from "@/components/ui/option-tabs"
@@ -27,6 +27,7 @@ interface EpicMobileToolbarProps {
 /** Controles do épico no celular, numa linha só: buscar, Grafo | Lista e "Mais ações". */
 export function EpicMobileToolbar({ tools, mobileView, onMobileView, execution }: EpicMobileToolbarProps) {
     const [sheet, setSheet] = useState<"more" | "legend" | null>(null)
+    const moreRef = useRef<HTMLButtonElement>(null)
     // Escolher um item fecha a folha dele, mas não a que ele acabou de abrir.
     const closeIf = (name: "more" | "legend") => (open: boolean) => !open && setSheet((current) => (current === name ? null : current))
     return (
@@ -41,11 +42,11 @@ export function EpicMobileToolbar({ tools, mobileView, onMobileView, execution }
                 }
             />
             <OptionTabs<MobileView> aria-label="Visualização do épico" size="xs" className="h-11 shrink-0" options={MOBILE_VIEWS} value={mobileView} onChange={onMobileView} />
-            <Button type="button" variant="outline" size="icon" className="h-11 w-11 shrink-0 bg-transparent" aria-label="Mais ações" aria-haspopup="dialog" onClick={() => setSheet("more")}>
+            <Button ref={moreRef} type="button" variant="outline" size="icon" className="h-11 w-11 shrink-0 bg-transparent" aria-label="Mais ações" aria-haspopup="dialog" onClick={() => setSheet("more")}>
                 <MoreHorizontal aria-hidden />
             </Button>
-            <EpicMoreSheet open={sheet === "more"} onOpenChange={closeIf("more")} tools={tools} listing={mobileView === "list"} execution={execution} onLegend={() => setSheet("legend")} />
-            <EdgeLegendSheet open={sheet === "legend"} onOpenChange={closeIf("legend")} />
+            <EpicMoreSheet open={sheet === "more"} onOpenChange={closeIf("more")} returnFocus={moreRef} tools={tools} listing={mobileView === "list"} execution={execution} onLegend={() => setSheet("legend")} />
+            <EdgeLegendSheet open={sheet === "legend"} onOpenChange={closeIf("legend")} returnFocus={moreRef} />
         </div>
     )
 }

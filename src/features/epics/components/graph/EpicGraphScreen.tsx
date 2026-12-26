@@ -368,8 +368,8 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
                                 ) : (
                                     <EpicGraphCanvas epicId={epic.id} items={scene.items} layout={scene.layout} nodes={scene.nodes} edges={scene.edges} minimap={view.minimap} waves={byWave ? waves.waves : null} initialKey={initialKey} onReady={() => (camera.onCanvasReady(), onReady?.(size))} onSelect={selectKey} onConnect={connect} canConnect={(source, target) => source !== target} />
                                 )}
-                                {isMobile && !listing && !empty && (
-                                    <Button type="button" variant="outline" size="icon" className="absolute bottom-6 right-3 z-[5] h-11 w-11 rounded-full bg-card shadow-lg" aria-label="Ajustar à visão" onClick={camera.showAll}>
+                                {isMobile && !listing && (
+                                    <Button type="button" variant="outline" size="icon" className={cn("absolute right-3 z-[5] h-11 w-11 rounded-full bg-card shadow-lg", empty ? "top-3" : "bottom-6")} aria-label="Ajustar à visão" onClick={camera.showAll}>
                                         <Focus aria-hidden />
                                     </Button>
                                 )}
