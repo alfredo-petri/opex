@@ -33,12 +33,8 @@ export function EpicGraphHeader({ graph, readOnly, mobile }: EpicGraphHeaderProp
             {name}
         </Link>
     )
-    const badges = readOnly ? <span className="text-xs text-muted-foreground">Dados de demonstração</span> : (
-        <>
-            <EpicStateBadges epic={epic} />
-            <EpicSyncBadge state={epic.sync} />
-        </>
-    )
+    const states = readOnly ? <span className="text-xs text-muted-foreground">Dados de demonstração</span> : <EpicStateBadges epic={epic} />
+    const sync = !readOnly && <EpicSyncBadge state={epic.sync} />
     return (
         <header className={mobile ? GRAPH_MOBILE_HEADER_CLASS : GRAPH_HEADER_CLASS}>
             {mobile ? (
@@ -52,12 +48,13 @@ export function EpicGraphHeader({ graph, readOnly, mobile }: EpicGraphHeaderProp
                         <h1 className="line-clamp-2 min-w-0 flex-1 break-words text-base font-semibold leading-tight">{title}</h1>
                         {!readOnly && <EpicSwitcher epicId={epic.id} className="-mr-3 h-11 w-11" />}
                     </div>
+                    <div className={GRAPH_MOBILE_STATE_ROW_CLASS}>{states}</div>
                     <div className={GRAPH_MOBILE_STATE_ROW_CLASS}>
-                        {badges}
-                        <EpicProgressBar progress={epic.progress} color={epic.color} className="min-w-[100px] flex-1" />
+                        {sync}
+                        <EpicProgressBar progress={epic.progress} color={epic.color} className="flex-1" />
                     </div>
                     <div className={GRAPH_MOBILE_COUNTERS_ROW_CLASS}>
-                        <EpicCounters progress={epic.progress} />
+                        <EpicCounters progress={epic.progress} className="min-w-0 flex-nowrap overflow-x-auto whitespace-nowrap [scrollbar-width:none] *:shrink-0" />
                     </div>
                 </>
             ) : (
@@ -70,7 +67,8 @@ export function EpicGraphHeader({ graph, readOnly, mobile }: EpicGraphHeaderProp
                         </Button>
                         <h1 className="min-w-0 break-words text-lg font-semibold leading-tight">{title}</h1>
                         {!readOnly && <EpicSwitcher epicId={epic.id} />}
-                        {badges}
+                        {states}
+                        {sync}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                         <EpicProgressBar progress={epic.progress} color={epic.color} className="min-w-[180px] flex-1" />

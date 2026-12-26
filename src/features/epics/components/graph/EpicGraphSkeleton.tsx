@@ -47,7 +47,11 @@ function MobileHeader() {
                 <Skeleton className="ml-2 h-5 w-5 shrink-0" />
             </div>
             <div className={GRAPH_MOBILE_STATE_ROW_CLASS}>
-                <Skeleton className="h-4 w-24" />
+                <Skeleton className="h-4 w-28" />
+                <Skeleton className="h-4 w-20" />
+            </div>
+            <div className={GRAPH_MOBILE_STATE_ROW_CLASS}>
+                <Skeleton className="h-4 w-24 shrink-0" />
                 <Skeleton className="h-1.5 min-w-0 flex-1" />
             </div>
             <div className={GRAPH_MOBILE_COUNTERS_ROW_CLASS}>

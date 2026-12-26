@@ -193,7 +193,7 @@ pede. O grafo **não tem regra própria de prontidão**: usa os vínculos, as pr
 Mesmo padrão da mesa (OPE-166): uma ação principal à vista e o resto na folha "Mais ações" (`components/ui/action-sheet.tsx`). Alvo:
 em 360 × 800 px, sem avisos, o grafo ou a lista fica com pelo menos 60% do quadro.
 
-- **Cabeçalho**: voltar (ícone), código e título em até duas linhas e trocar de épico; selos com o progresso; contadores.
+- **Cabeçalho**: voltar (ícone), código e título em até duas linhas e trocar de épico; desenvolvimento e acompanhamento; GitHub com o progresso; contadores.
 - **Faixa de execução** (`EpicExecutionMobileBar`): modo, estado e ocupação ("2 de 3"); abaixo, o motivo da espera (tocar abre todos) e
   **uma** ação. Sem motivo, mostra o resumo da configuração. "Precisa de mim" ganha uma linha só quando há pendência.
 - **Ação à vista** (`execution/actions.ts`, a mesma lista da barra do desktop): a primeira que puder ser usada entre Retomar
@@ -206,7 +206,8 @@ em 360 × 800 px, sem avisos, o grafo ou a lista fica com pelo menos 60% do quad
 - **Escolha e edição**: a faixa encolhe para a linha do estado e a ação principal passa a ser a da barra do pé. Na edição, Nova tarefa,
   Vincular tarefa e Descartar ficam na folha da própria barra.
 - **Esqueleto**: mesmas constantes de classe da tela pronta (`graph-layout-classes.ts`, `execution-layout.ts`), com o leiaute escolhido
-  por CSS para não trocar na hidratação. A linha dos contadores é reservada mesmo quando não há nenhum.
+  por CSS para não trocar na hidratação. O cabeçalho tem sempre as mesmas linhas, de altura fixa e sem quebra, qualquer que seja o
+  dado. A dos contadores é reservada mesmo sem nenhum e rola na horizontal se eles não couberem.
 - O minimapa não aparece no celular.
 
 ### Saúde, análises e propostas (OPE-278)

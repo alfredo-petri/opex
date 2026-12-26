@@ -330,15 +330,29 @@ describe('barras do pé', () => {
 })
 
 describe('carregamento', () => {
-  it('o cabeçalho reserva as mesmas linhas, mesmo sem nenhum contador', async () => {
+  // Altura fixa e sem quebra em cada linha: o que varia nos dados não muda a altura do cabeçalho.
+  it.each<[string, Partial<EpicGraphDto['epic']>, Partial<EpicGraphDto['epic']['progress']>, string[]]>([
+    ['sem nenhum contador', { monitoring: 'disabled' }, { active: 0, available: 0, blocked: 0, excluded: 0 }, ['Em desenvolvimento']],
+    ['com os três selos e os quatro contadores', { monitoring: 'analyzing' }, { active: 10, available: 10, blocked: 10, excluded: 10 }, ['Em desenvolvimento', 'Analisando']],
+  ])('o cabeçalho tem as mesmas linhas da tela pronta %s', async (_name, epic, counters, states) => {
     const base = graph()
-    const progress = { ...base.epic.progress, active: 0, available: 0, blocked: 0, excluded: 0 }
-    await mount({}, { ...base, epic: { ...base.epic, progress } })
-    expect(screen.queryByRole('list', { name: 'Situação das tarefas do épico' })).toBeNull()
-    const ready = [...screen.getByRole('banner').children].map((row) => row.className)
+    await mount({}, { ...base, epic: { ...base.epic, development: 'developing', sync: 'synced', ...epic, progress: { ...base.epic.progress, ...counters } } })
+    const rows = [...screen.getByRole('banner').children]
+    expect([...rows[1]!.children].map((badge) => badge.textContent)).toEqual(states)
+    expect(rows[2]!.children[0]!.textContent!.trim()).toBe('Sincronizado')
+    expect(within(rows[2] as HTMLElement).getByRole('progressbar')).toBeTruthy()
+    const list = within(rows[3] as HTMLElement).queryByRole('list')
+    expect(list?.children.length ?? 0).toBe(counters.active ? 4 : 0)
+    if (list) expect(list.className).not.toContain('flex-wrap')
+
     render(<EpicGraphSkeleton />)
+    const ready = rows.map((row) => row.className)
     expect([...screen.getByTestId('epic-skeleton-mobile-header').children].map((row) => row.className)).toEqual(ready)
-    expect(ready).toHaveLength(3)
+    expect(ready).toHaveLength(4)
+    for (const row of ready.slice(1)) {
+      expect(row).toMatch(/(^| )h-5/)
+      expect(row).not.toContain('flex-wrap')
+    }
   })
 
   it('tem a faixa e a linha de controles nas mesmas alturas da tela pronta', async () => {
