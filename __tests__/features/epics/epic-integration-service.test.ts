@@ -240,6 +240,7 @@ describe('trocar e remover', () => {
     const preview = await previewIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null })
     expect(preview.blockers).toEqual([])
     expect(preview.consequences.join(' ')).toContain('OPE-2')
+    expect(preview.consequences.join(' ')).toContain(`Confira o destino ${BRANCH} e faça o merge dos PRs das filhas manualmente no GitHub`)
   })
 
   it('entrega que só existe na branch atual impede a mudança até o código estar na próxima', async () => {

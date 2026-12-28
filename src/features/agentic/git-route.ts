@@ -30,6 +30,10 @@ export const routeIdentity = (route: Omit<GitRoute, "at" | "baseSha"> | null) =>
 
 export const isIsolated = (route: GitRoute | null | undefined): route is GitRoute => route?.mode === "isolated"
 
+// gh pr merge não condiciona a escrita à base que o observador acabou de ler.
+export const manualEpicMerge = (target: string) =>
+    `Merge manual necessário: confira o destino ${target} e faça o merge no GitHub. O executor automático não consegue garantir esse destino.`
+
 /** Configuração com a base e o destino da mesa. Só em memória: a central salva não muda. */
 export function applyRoute(config: CentralConfig, route: GitRoute | null | undefined): CentralConfig {
     if (!route || (config.git.baseBranch === route.base && config.git.prTargetBranch === route.target)) return config

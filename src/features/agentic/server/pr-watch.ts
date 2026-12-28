@@ -7,7 +7,7 @@ import { CI_CHECK_MERGE_STATES, ciFixDecision, describeCiState, type CiResult } 
 import {fetchCiState} from './ci-state'
 export {fetchCiState}
 import { DEFAULT_AGENTIC_CI, type AgenticCi } from "../schemas"
-import { isIsolated, prRouteProblem } from "../git-route"
+import { isIsolated, manualEpicMerge, prRouteProblem } from "../git-route"
 import { formatPrFeedback } from "../prompts"
 import { centralLogger } from "./log"
 import { closeOrphanWorkPeriods } from "./timer-sync"
@@ -161,10 +161,10 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 async function integrationChecks(id: string, repo: string, headSha: string, uncheckedSha: string | null | undefined): Promise<string> {
     const { state } = await fetchCiState(repo, headSha)
     if (state === "passed") return "ready"
-    if (state !== "none") return "Merge automático aguardando as verificações (CI) deste commit"
+    if (state !== "none") return "PR aguardando as verificações (CI) deste commit"
     if (uncheckedSha === headSha) return "unchecked"
     await savePrCursors(id, { uncheckedSha: headSha })
-    return "Nenhuma verificação (CI) neste commit: o merge automático espera a próxima varredura"
+    return "Nenhuma verificação (CI) neste commit: o Opex confere novamente na próxima varredura"
 }
 
 export async function watchPullRequests(): Promise<string> {
@@ -412,6 +412,11 @@ export async function watchPullRequests(): Promise<string> {
                 report.step(`Merge automático aguardando a revisão automática${headSha ? ` do commit ${headSha.slice(0, 7)}` : ""}`)
             } else if (ciGate && ciGate !== "ready" && ciGate !== "unchecked") {
                 report.step(ciGate)
+            } else if (isIsolated(doc.gitRoute)) {
+                const message = manualEpicMerge(doc.gitRoute.target)
+                report.step(`${ciGate === "unchecked" ? "Nenhuma verificação (CI) neste commit. " : ""}${message}`, "warn")
+                await idle(message)
+                continue
             } else {
                 report.step("PR pronto para o merge automático", "success")
                 await report.finish("action", "PR pronto → merge automático")

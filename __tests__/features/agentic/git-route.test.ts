@@ -76,8 +76,9 @@ describe('instruções dos agentes', () => {
     expect(prPrompt(routed, ctx(isolated), { code: 'OPE-2', title: 'Tela' }, null)).toContain('epic/x')
   })
 
-  it('o merge confere o destino antes e a limpeza preserva as branches', () => {
-    expect(mergePrPrompt(routed, ctx(isolated), pr)).toContain('precisa devolver `epic/x`')
+  it('não gera comando de merge isolado e a limpeza preserva as branches', () => {
+    expect(() => mergePrPrompt(routed, ctx(isolated), pr)).toThrow(/Merge manual necessário.*epic\/x/)
+    expect(mergePrPrompt(routed, ctx(inherited), pr)).toContain('gh pr merge')
     expect(deletePrBranchPrompt(routed, ctx(isolated), { ...pr, branch: 'feat/ope-2' })).toContain('a branch `main`')
     const cleaning = { ...routed, cleanup: { teardownEnvironment: false, removeWorktree: true, deleteBranch: true } }
     expect(cleanupPrompt(cleaning, ctx(isolated), false)).toContain('nem apague a branch do épico')

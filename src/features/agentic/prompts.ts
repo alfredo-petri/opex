@@ -1,7 +1,7 @@
 import type { CiFailure } from "./ci"
 import { PLUGIN_BASE_BRANCH } from "./plugin-flow"
 import type { AgentRole } from "./constants"
-import { isIsolated, protectedRefs, type GitRoute } from "./git-route"
+import { isIsolated, manualEpicMerge, protectedRefs, type GitRoute } from "./git-route"
 import { backupExistsCommand, shellQuote } from "./preview-backup"
 import { extractModelJson } from "@/lib/ai/model-json"
 import { previewMarkerEnv } from "@/lib/preview-marker"
@@ -494,6 +494,7 @@ export function ciFixPrompt(
 }
 
 export function mergePrPrompt(config: CentralConfig, ctx: WorkbenchContext, pr: { number: number; url: string; baseBranch: string }): string {
+    if (isIsolated(ctx.route)) throw new Error(manualEpicMerge(ctx.route.target))
     return [
         `Você agora é o agente de MERGE. O PR #${pr.number} (${pr.url}) está pronto: sem conflitos e com as verificações exigidas satisfeitas. Faça o merge — sem nova aprovação do usuário.`,
         `- Trabalhe no worktree ${ctx.worktreePath}, branch ${ctx.branch}. Confirme o diretório atual e, se não for o worktree, ajuste antes de continuar.`,

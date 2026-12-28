@@ -260,7 +260,7 @@ describe('varredura do PR', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 
-  it('espera o CI mesmo com o GitHub liberando o merge, e segue quando passa', async () => {
+  it('acompanha o CI e exige merge manual mesmo quando passa', async () => {
     await open()
     pull(BRANCH)
     checks(null)
@@ -269,10 +269,30 @@ describe('varredura do PR', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
     checks('success')
     await watchPullRequests()
-    await vi.waitFor(() => expect(turns()[0]).toMatchObject({ stage: 'merging_pr' }))
+    expect(steps()).toContain(`Merge manual necessário: confira o destino ${BRANCH}`)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    expect(bench().stage).toBe('pr_open')
   })
 
-  it('sem nenhuma verificação, só segue na segunda varredura do mesmo commit', async () => {
+  it('troca da base após a conferência não dispara merge nem reserva um turno', async () => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    mocks.blocksAutoMerge.mockImplementationOnce(async () => {
+      pull('main')
+      return false
+    })
+    await watchPullRequests()
+    expect(mocks.blocksAutoMerge).toHaveBeenCalled()
+    expect(steps()).toContain('Merge manual necessário')
+    await watchPullRequests()
+    expect(steps()).toContain(`o destino desta mesa é ${BRANCH}`)
+    expect(bench().stage).toBe('pr_open')
+    expect(bench().pendingTurn ?? null).toBeNull()
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('sem nenhuma verificação, a segunda varredura do mesmo commit exige merge manual', async () => {
     await open()
     pull(BRANCH)
     await watchPullRequests()
@@ -282,7 +302,8 @@ describe('varredura do PR', () => {
     await watchPullRequests()
     expect(mocks.runTurn).not.toHaveBeenCalled()
     await watchPullRequests()
-    await vi.waitFor(() => expect(turns()[0]).toMatchObject({ stage: 'merging_pr' }))
+    expect(steps()).toContain('Nenhuma verificação (CI) neste commit. Merge manual necessário')
+    expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 
   it('sem branch de integração, o merge continua como antes: não espera a segunda varredura', async () => {
@@ -547,7 +568,22 @@ describe('merge', () => {
     await expect(gate.assertTaskStartable(outside)).resolves.toBeUndefined()
   })
 
-  it('o destino é conferido de novo logo antes do turno', async () => {
+  it('recusa o disparo direto mesmo com o destino correto', async () => {
+    await open()
+    pull(BRANCH)
+    await expect(handlePrAutoMerge(String(bench()._id), { baseBranch: BRANCH })).resolves.toBe(false)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('descarta o merge isolado já enfileirado sem executar o prompt antigo', async () => {
+    await open({ pendingTurn: { action: 'pr-auto-merge', stage: 'merging_pr', fromStage: 'pr_open', queuedAt: new Date(1), text: 'gh pr merge 7 --merge' } })
+    pull(BRANCH)
+    await expect(startPendingTurn(String(bench()._id))).resolves.toBe('dropped')
+    expect(bench()).toMatchObject({ stage: 'pr_open', pendingTurn: null })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('recusa o disparo direto com destino divergente', async () => {
     await open()
     pull('main')
     await handlePrAutoMerge(String(bench()._id), { baseBranch: BRANCH }).catch(() => null)

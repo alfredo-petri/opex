@@ -1092,8 +1092,12 @@ depois do planejamento e a conferência de desvios depois da implementação, an
     `EPIC_ROUTE_UNAVAILABLE`).
   - **PR com destino diferente do gravado**: a varredura não resolve conflito, não corrige CI e não faz o merge. Ela explica o motivo, e o
     Opex não altera o PR.
-  - **Merge automático na branch do épico**: espera o CI passar, mesmo com o GitHub liberando o merge. Sem nenhuma verificação no commit,
-    segue só na varredura seguinte do mesmo commit (`pr.uncheckedSha`), com aviso.
+  - **Merge manual na branch do épico (OPE-289, F34)**: a leitura da base e o `gh pr merge` são operações
+    separadas. Como o executor não tem escrita restrita à integração, a varredura orienta o dono a conferir
+    o destino e fazer o merge no GitHub. A regra substitui o disparo automático da etapa 7 e de D6 do plano v1
+    para rotas isoladas, inclusive em esperas e tentativas antigas. O CI continua acompanhado: sem verificações,
+    a segunda varredura do mesmo commit (`pr.uncheckedSha`) avisa que nenhuma rodou. O merge manual é detectado
+    normalmente. Mesas herdadas e avulsas continuam seguindo a configuração da central.
 - **Conclusão (merge)**: a tarefa vai para a coluna configurada em "Ao concluir" (se houver) — que
   é a coluna de conclusão do vínculo, então a issue é **fechada** pela sincronização do serviço de
   tarefas —, a limpeza é feita pela IA (volta a sessão ao diretório da central, remove o **backup do

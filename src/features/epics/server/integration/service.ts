@@ -207,6 +207,7 @@ async function evaluate(context: RepoContext, choice: IntegrationChoice): Promis
         consequences.push(`As próximas mesas saem de ${git.baseBranch} e abrem o PR para ${git.prTargetBranch}.`)
         if (current) consequences.push(`A branch ${current.branch} continua no GitHub.`)
     }
+    if (branch) consequences.push(`Confira o destino ${branch} e faça o merge dos PRs das filhas manualmente no GitHub, mesmo com o merge automático ligado na central.`)
     if (!current && branch) {
         const open = await openInherited(epicId, context.projectId)
         if (open.length) consequences.push(`As mesas já abertas (${open.join(", ")}) continuam com o destino que tinham.`)

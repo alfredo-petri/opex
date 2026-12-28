@@ -60,7 +60,7 @@ import {
 } from "../prompts"
 import {ciFailureState,ciFixDecision,type CiFailure} from '../ci'
 import {canApprove,verificationSettings,type Verification} from '../verification'
-import { applyRoute, isIsolated, protectedRefs, prRouteProblem, routeText, workbenchRepo } from "../git-route"
+import { applyRoute, isIsolated, manualEpicMerge, protectedRefs, prRouteProblem, routeText, workbenchRepo } from "../git-route"
 import { currentPrProblem } from "./pr-route"
 import { shellQuote } from "../preview-backup"
 import {validationPrompt,validationPermissions} from '../validation-policy'
@@ -1179,6 +1179,10 @@ async function undoAttach(previous: IAgenticWorkbench, cause: unknown): Promise<
  */
 async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions = {}): Promise<void> {
     const id = String(loaded.doc._id)
+    // Inclui prompts antigos persistidos na fila, no reinício e em Tentar novamente.
+    if (turn.stage === "merging_pr" && isIsolated(loaded.doc.gitRoute)) {
+        throw new DomainError(409, manualEpicMerge(loaded.doc.gitRoute.target), INTEGRATION_ERROR.unavailable)
+    }
     if (isWorkbenchActive(id)) throw new DomainError(409, "O agente já está trabalhando nesta mesa", "WORKBENCH_BUSY")
     // Tarefa principal de épico (OPE-272) não executa: só a reconexão e a limpeza do que já existia.
     if (!turn.attach && !options.bypassLimit && turn.stage !== "finishing") await assertNotEpicRoot(loaded.doc.taskId)
@@ -4257,7 +4261,7 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string; 
     const loaded = await loadAll(id)
     const { doc, config } = loaded
     const pr = doc.pr
-    if (!config.git.autoMerge) return false
+    if (!config.git.autoMerge || isIsolated(doc.gitRoute)) return false
     // Mesa em exclusão: não mergeia nem reabre fluxo.
     if (doc.deletionRequestedAt) return false
     // Só age na mesa aberta e ociosa acompanhando o PR (nunca em cima de outra execução em andamento).
