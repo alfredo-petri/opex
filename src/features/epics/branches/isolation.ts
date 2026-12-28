@@ -28,7 +28,7 @@ export interface IsolationInput {
     worktreePath: string
     links: WorktreeLinks
     port: number
-    /** Variáveis da produção em execução, uma por origem. Vazio aqui e em `productionFiles` = produção não encontrada. */
+    /** Variáveis dos containers da produção, uma por container. Vazio = produção não encontrada. */
     production: readonly Env[]
     /** O que os arquivos da produção declaram, inclusive `build.args`: entra na comparação, mas não diz qual banco ela usa em execução. */
     productionFiles: readonly Env[]
@@ -224,8 +224,9 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const same = keysWhere((item) => !item.ambiguous && isLive(item))
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
-    if (!production.length && !productionFiles.length) {
-        if (!input.noProduction) blockers.push('A configuração de produção não foi encontrada: vincule o projeto a um Ambiente ou marque "Este projeto não tem produção".')
+    if (!production.length) {
+        // Os arquivos não bastam: podem ter mudado depois que a produção subiu.
+        if (!input.noProduction) blockers.push('Nenhum container da produção foi encontrado, e não dá para confirmar o banco que ela usa: vincule a produção em Ambientes ou marque "Este projeto não tem produção".')
     } else if ((databases.length || buildDatabases.length) && !live.length) blockers.push("O banco que a produção usa em execução não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
 
     const databaseNames = new Set([...databases, ...buildDatabases].map((item) => item.key))

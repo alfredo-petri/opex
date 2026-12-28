@@ -125,7 +125,7 @@ beforeEach(async () => {
   mocks.host.mockImplementation(async (command: string) => {
     if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env written\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
     if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
-    if (command.includes('@@opex-containers-end')) return { exitCode: 0, output: '@@opex-containers-end' }
+    if (command.includes('@@opex-containers-end')) return { exitCode: 0, output: '@@opex-container ["app",["MONGODB_URI=mongodb://mongodb:27017/app"]]\n@@opex-containers-end' }
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
     return { exitCode: 0, output: '' }
   })

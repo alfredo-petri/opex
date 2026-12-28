@@ -1,4 +1,3 @@
-import { posix } from "node:path"
 import { dbConnect } from "@/lib/db"
 import { DomainError } from "@/lib/api/route"
 import { AgenticCentral } from "@/lib/db/models/Agentic"
@@ -6,7 +5,7 @@ import { parseCentralConfig, resolveCentralPorts } from "@/features/agentic/logi
 import { composeProjectFor } from "@/features/agentic/prompts"
 import type { CentralConfig } from "@/features/agentic/schemas"
 import { loadAgenticPorts } from "@/features/agentic/server/settings"
-import { configCommand, containerEnvsCommand, parseContainerEnvs, type ContainerEnv, type DockerTarget } from "@/features/environments/commands"
+import { checkoutContainerEnvsCommand, configCommand, containerEnvsCommand, parseContainerEnvs, type ContainerEnv } from "@/features/environments/commands"
 import { COMPOSE_LABELS } from "@/features/environments/constants"
 import { parseEnvText } from "@/features/environments/env-import"
 import { envServerAccess, toRunners } from "@/features/environments/server/access"
@@ -95,7 +94,7 @@ export function planOf(context: HostContext, epicCode: string, projectId: string
 }
 
 interface Production {
-    /** O que está em uso: as variáveis dos containers. Sem nenhum container, o `.env` da central. */
+    /** O que está em uso: as variáveis dos containers. */
     running: Record<string, string>[]
     /** O que os arquivos declaram: pode ter mudado depois que os containers subiram. */
     files: Record<string, string>[]
@@ -104,13 +103,13 @@ interface Production {
 
 const unreadable = (name: string) => `Não foi possível ler ${name} para comparar com a produção.`
 
-async function readContainers(run: HostRunner, target: Pick<DockerTarget, "machine" | "context">, label: string): Promise<ContainerEnv[] | null> {
-    const result = await run(containerEnvsCommand(target, label), READ_TIMEOUT_MS, { quiet: true, retryOnLost: true }).catch(() => null)
+async function readContainers(run: HostRunner, command: string): Promise<ContainerEnv[] | null> {
+    const result = await run(command, READ_TIMEOUT_MS, { quiet: true, retryOnLost: true }).catch(() => null)
     return result?.exitCode === 0 && !result.truncated ? parseContainerEnvs(result.output) : null
 }
 
 /** Produção do projeto: o checkout da central e os Ambientes implantados, no Compose em disco e nos containers. */
-async function readProduction(projectId: string, databaseKeys: readonly string[], context: HostContext, composeFile: string, run: HostRunner): Promise<Production> {
+async function readProduction(projectId: string, databaseKeys: readonly string[], context: HostContext, run: HostRunner): Promise<Production> {
     const directory = context.config.sessionDirectory
     const file = `${shellQuote(directory)}/.env`
     const read = await run(`if [ -f ${file} ]; then cat ${file}; fi`, READ_TIMEOUT_MS, { quiet: true, retryOnLost: true })
@@ -118,9 +117,8 @@ async function readProduction(projectId: string, databaseKeys: readonly string[]
     const blockers = read.exitCode === 0 ? [] : [unreadable(`o .env de ${context.projectName}`)]
     const hasDatabase = (env: Record<string, string>) => databasesOf(env, databaseKeys).length > 0
 
-    // A etiqueta do Compose traz o caminho absoluto. Um `~` que sobrou (ver `withHome`) não a encontraria e pareceria "sem containers".
-    const workingDir = `${COMPOSE_LABELS.workingDir}=${posix.resolve("/", directory, posix.dirname(composeFile || "."))}`
-    const checkout = directory.startsWith("~") ? null : await readContainers(run, { machine: "server", context: "" }, workingDir)
+    // Um `~` que sobrou (ver `withHome`) não é um caminho: a pasta não foi identificada.
+    const checkout = directory.startsWith("~") ? null : await readContainers(run, checkoutContainerEnvsCommand(directory, context.config.worktreeRoot || `${directory}/worktrees`))
     if (!checkout) blockers.push(unreadable(`os containers de ${context.projectName}`))
     else if (checkout.length && hasDatabase(own) && !checkout.some((item) => hasDatabase(item.env))) blockers.push(`O .env de ${context.projectName} tem um banco que não aparece nos containers em execução, e não dá para confirmar qual eles usam. Passe a variável pelo Compose da produção e recrie os containers.`)
     const running = (checkout ?? []).map((item) => item.env)
@@ -142,7 +140,7 @@ async function readProduction(projectId: string, databaseKeys: readonly string[]
             const declared = composeEnvs(config)
             files.push(...declared.runtime, ...declared.build)
 
-            const containers = await readContainers(server.run, target, label)
+            const containers = await readContainers(server.run, containerEnvsCommand(target, label))
             if (!containers) throw new Error("containers")
             running.push(...containers.map((item) => item.env))
             if (!containers.length) blockers.push(`${env.name} consta como implantado, mas não tem containers, e não dá para confirmar o banco que ele usa. Levante o ambiente ou, se ele não existe mais, exclua-o em Ambientes.`)
@@ -155,7 +153,7 @@ async function readProduction(projectId: string, databaseKeys: readonly string[]
             // Mover entre servidores que falhou no meio: a origem continua no ar, com as variáveis dela.
             if (env.pendingOrigin) {
                 const origin = await envServerAccess(env.pendingOrigin.serverId, toRunners())
-                const left = await readContainers(origin.run, origin.access.targets[env.pendingOrigin.runOn], label)
+                const left = await readContainers(origin.run, containerEnvsCommand(origin.access.targets[env.pendingOrigin.runOn], label))
                 if (!left) throw new Error("origin")
                 running.push(...left.map((item) => item.env))
             }
@@ -163,8 +161,7 @@ async function readProduction(projectId: string, databaseKeys: readonly string[]
             blockers.push(unreadable(name))
         }
     }
-    const filled = (items: Record<string, string>[]) => items.filter((item) => Object.keys(item).length)
-    return { running: filled(running.length ? running : [own]), files: filled(files), blockers }
+    return { running, files, blockers }
 }
 
 const hideValues = (text: string, vars: readonly { value: string }[]) => vars.reduce((current, { value }) => (value.length >= 4 ? current.replaceAll(value, "[valor oculto]") : current), text)
@@ -182,7 +179,7 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
     const read = parseConfigOutput(result.output)
     if (read.envFile !== "written") return { blockers: [ENV_FILE_PROBLEM[read.envFile]], shared: [] }
     if (!read.config) return { blockers: [`O Compose recusou a configuração: ${hideValues(read.error ?? "", variables).slice(0, 300)}`], shared: [] }
-    const production = await readProduction(env.projectId, env.databaseKeys, context, plan.composeFile, run)
+    const production = await readProduction(env.projectId, env.databaseKeys, context, run)
     const report = checkIsolation({
         config: read.config,
         fileEnv: Object.fromEntries(variables.map((item) => [item.key, item.value])),

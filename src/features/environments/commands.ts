@@ -121,8 +121,31 @@ export interface ContainerEnv {
  */
 export function containerEnvsCommand(target: Pick<DockerTarget, "machine" | "context">, label: string): string {
     const cli = docker(target.machine, target.context)
+    return `ids=$(${cli} ps -aq --filter ${quote(`label=${label}`)}) && ${inspectEnvs(cli)}`
+}
+
+/**
+ * O mesmo, para os containers que o Compose subiu de qualquer pasta do checkout, seja qual for o arquivo usado. Compara os
+ * caminhos reais, porque o checkout pode ter sido aberto por um link. `worktrees` (prévias e testes) fica de fora.
+ */
+export function checkoutContainerEnvsCommand(directory: string, worktrees: string): string {
+    const cli = docker("server", "")
+    const rows = `${cli} ps -a --no-trunc --filter ${quote(`label=${COMPOSE_LABELS.workingDir}`)} --format ${quote(`{{.ID}} {{.Label "${COMPOSE_LABELS.workingDir}"}}`)}`
+    const match = `case "$dir" in "$root") echo "\${row%% *}" ;; "$skip"/*) ;; "$root"/*) echo "\${row%% *}" ;; esac`
+    return [
+        `root=$(cd ${quote(directory)} && pwd -P)`,
+        `skip=$(readlink -m -- ${quote(worktrees)})`,
+        // Raiz dos worktrees acima do checkout: excluí-la tiraria o próprio checkout.
+        `{ case "$root" in "$skip"/*) skip=/dev/null ;; esac; }`,
+        `rows=$(${rows})`,
+        `ids=$(printf '%s\\n' "$rows" | while IFS= read -r row; do dir=$(readlink -m -- "\${row#* }" 2>/dev/null); ${match}; done)`,
+        inspectEnvs(cli),
+    ].join(" && ")
+}
+
+function inspectEnvs(cli: string): string {
     const format = `${CONTAINER_MARK}[{{json (index .Config.Labels "${COMPOSE_LABELS.service}")}},{{json .Config.Env}}]`
-    return `ids=$(${cli} ps -aq --filter ${quote(`label=${label}`)}) && { [ -z "$ids" ] || printf '%s\\n' "$ids" | xargs ${cli} inspect --format ${quote(format)}; } && echo ${CONTAINERS_END}`
+    return `{ [ -z "$ids" ] || printf '%s\\n' "$ids" | xargs ${cli} inspect --format ${quote(format)}; } && echo ${CONTAINERS_END}`
 }
 
 /** `null` = leitura incompleta: não vale como "sem containers". */

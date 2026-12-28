@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { environmentBranch, failedAttempt, isOutdated, syncHelperBranch, syncPullTitle } from '@/features/epics/branches/rules'
 import { checkIsolation } from '@/features/epics/branches/isolation'
 import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
-import { containerEnvsCommand, parseContainerEnvs } from '@/features/environments/commands'
+import { checkoutContainerEnvsCommand, containerEnvsCommand, parseContainerEnvs } from '@/features/environments/commands'
 import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
 import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, reviewConfigCommand, teardownCommands, worktreeConfigCommand, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
 
@@ -240,6 +240,28 @@ describe('comandos com Git de verdade', () => {
     expect(read('true', inspect)).toEqual([])
     expect(read('exit 1', inspect)).toBeNull()
     expect(read('echo a1', `${inspect}; exit 1`)).toBeNull()
+  })
+
+  it.each(['bash', 'zsh'].filter((shell) => spawnSync(shell, ['-c', 'true']).status === 0))('acha os containers do checkout pela pasta real, sem os worktrees (%s)', (shell) => {
+    const base = join(root, `checkout-${shell}`)
+    const app = join(base, 'app com espaço')
+    for (const folder of ['deploy', 'worktrees/epic-env-1', '../app com espaço-2', '../bin']) mkdirSync(join(app, folder), { recursive: true })
+    symlinkSync(app, join(base, 'link'))
+    const folders = { raiz: app, link: join(base, 'link'), subpasta: join(app, 'deploy'), removida: join(app, 'antiga'), previa: join(app, 'worktrees/epic-env-1'), vizinho: `${app}-2`, fora: '/srv/outro' }
+    writeFileSync(join(base, 'rows'), Object.entries(folders).map(([id, dir]) => `${id} ${dir}\n`).join(''))
+    writeFileSync(join(base, 'bin/docker'), `#!/bin/sh\ncase "$1" in ps) cat '${base}/rows' ;; inspect) shift 3; for id; do echo "@@opex-container [\\"$id\\",null]"; done ;; esac\n`)
+    chmodSync(join(base, 'bin/docker'), 0o755)
+    const read = (directory: string, worktrees: string) => {
+      const command = `${checkoutContainerEnvsCommand(directory, worktrees)} || true`
+      return parseContainerEnvs(execFileSync(shell, ['-c', command], { env: { ...process.env, PATH: `${base}/bin:${process.env.PATH}` }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))?.map((item) => item.service)
+    }
+    const found = ['raiz', 'link', 'subpasta', 'removida']
+    expect(read(app, join(app, 'worktrees'))).toEqual(found)
+    expect(read(join(base, 'link'), join(base, 'link/worktrees'))).toEqual(found)
+    expect(read(app, base)).toEqual([...found, 'previa'])
+    expect(read(join(base, 'nada'), base)).toBeUndefined()
+    writeFileSync(join(base, 'rows'), '')
+    expect(read(app, join(app, 'worktrees'))).toEqual([])
   })
 
   it('resolve os links simbólicos da pasta e acha o que sai dela por outro link', () => {

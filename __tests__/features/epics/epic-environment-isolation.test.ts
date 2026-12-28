@@ -113,7 +113,10 @@ describe('banco', () => {
   it('banco reconhecido só no build da produção não vale pelo que ela usa em execução', () => {
     const fields = { production: [{ BANCO_HOST: 'postgres' }], productionFiles: [{ MONGODB_URI: 'mongodb://h/outro' }] }
     expect(check(fields).blockers.join()).toContain('em execução não foi reconhecido')
-    expect(check({ ...fields, production: [], noProduction: true }).blockers.join()).toContain('em execução não foi reconhecido')
+    // Só os arquivos da produção não dizem o banco em uso; quem marca que ela não existe ainda não pode usar o banco deles.
+    expect(check({ ...fields, production: [] }).blockers.join()).toContain('Nenhum container da produção')
+    expect(check({ ...fields, production: [], noProduction: true }).blockers).toEqual([])
+    expect(check({ production: [], productionFiles: [{ X: 'mongodb://h/app_teste' }], noProduction: true }).blockers.join()).toContain('Banco igual')
     expect(check({ ...fields, production: [{ MONGODB_URI: 'mongodb://h/app' }] }).blockers).toEqual([])
     expect(check({ productionFiles: [{ X: 'mongodb://h/app_teste' }] }).blockers[0]).toContain('Banco igual')
   })
@@ -168,7 +171,7 @@ describe('banco', () => {
   })
 
   it('produção não encontrada ou sem banco reconhecido bloqueia', () => {
-    expect(check({ production: [] }).blockers[0]).toContain('produção não foi encontrada')
+    expect(check({ production: [] }).blockers[0]).toContain('Nenhum container da produção')
     expect(check({ production: [], noProduction: true }).blockers).toEqual([])
     expect(check({ production: [{ X: '1' }] }).blockers[0]).toContain('banco que a produção usa em execução não foi reconhecido')
   })
