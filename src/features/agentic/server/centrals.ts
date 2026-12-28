@@ -93,7 +93,7 @@ export async function updateCentral(id: string, config: CentralConfig, actorId: 
         AGENT_ROLES.map((role) => ({ label: AGENT_ROLE_LABELS[role].label, config: config.agents[role] })),
         false,
     )
-    await AgenticCentral.updateOne({ _id: doc._id }, { $set: { config } })
+    await withLinksLock(async () => AgenticCentral.updateOne({ _id: doc._id }, { $set: { config } }))
     await recordAudit({ userId: actorId, entidade: AGENTIC_AUDIT_CENTRAL, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: before, depois: config })
     centralLogger(id).info("Configuração da central atualizada")
     await publishAgentic({ centralId: id })

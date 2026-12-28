@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   moveTask: vi.fn(async () => undefined),
   blocksAutoMerge: vi.fn(async () => false),
-  merge: vi.fn(async (_repo: string, _body: { base: string; head: string; baseSha: string }) => true),
+  merge: vi.fn(async (_repo: string, _body: { base: string; head: string; baseSha: string }): Promise<boolean | 'ref-conflict'> => true),
   beforeSend: vi.fn(async () => {}),
 }))
 
@@ -121,7 +121,7 @@ import { Epic, TaskDelivery, TaskDependency, type IEpic } from '@/lib/db/models/
 import type { GitRoute } from '@/features/agentic/git-route'
 import { watchPullRequests } from '@/features/agentic/server/pr-watch'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
-import { deleteWorkbench, handlePrAutoMerge, handlePrMerged, implement, reconnect, reopen, retry, startPendingTurn, startWorkbench } from '@/features/agentic/server/workflow'
+import { deleteWorkbench, handlePrAutoMerge, handlePrMerged, implement, interrupt, reconnect, reopen, retry, setWorkbenchStage, startPendingTurn, startWorkbench } from '@/features/agentic/server/workflow'
 import { integrationOf } from '../../helpers/epic-integration'
 
 const benches = AgenticWorkbench as unknown as MemoryModel
@@ -360,6 +360,45 @@ describe('varredura do PR', () => {
     expect(bench().turnClaim ?? null).toBeNull()
   })
 
+  it('desativação entre leitura e reserva do envio impede o merge', async () => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    const write = benches.updateOne
+    const spy = vi.spyOn(benches, 'updateOne').mockImplementation(async (filter, change, ...rest) => {
+      if (JSON.stringify(change).includes('"sendingMerge":true')) {
+        const { config } = await mocks.loadCentral()
+        mocks.loadCentral.mockResolvedValue({ doc: { projectId }, config: { ...config, enabled: false } })
+      }
+      return write(filter, change, ...rest)
+    })
+    try {
+      await watchPullRequests()
+      expect(mocks.merge).not.toHaveBeenCalled()
+      expect(bench().turnClaim).toBeNull()
+      expect((await mocks.loadCentral()).config.enabled).toBe(false)
+    } finally { spy.mockRestore() }
+  })
+
+  it.each(['avanço', 'reescrita', 'incerto', 'proteção'])('após %s só repete com recusa da ref e avanço comprovado', async scenario => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    mocks.merge.mockImplementationOnce(async () => {
+      if (scenario === 'reescrita') mocks.refs.set(REPO, BRANCH, ['outra'])
+      else mocks.refs.commit(REPO, BRANCH, 'x2')
+      if (scenario === 'incerto') throw new Error('timeout')
+      return scenario === 'proteção' ? false : 'ref-conflict'
+    })
+    await watchPullRequests()
+    expect(mocks.merge).toHaveBeenCalledTimes(1)
+    expect(Boolean(bench().pr?.manualMergeRequired)).toBe(scenario !== 'avanço')
+    pull(BRANCH)
+    await watchPullRequests()
+    expect(mocks.merge).toHaveBeenCalledTimes(scenario === 'avanço' ? 2 : 1)
+    if (scenario === 'avanço') expect(mocks.merge).toHaveBeenLastCalledWith(REPO, expect.objectContaining({ baseSha: 'x2' }))
+  })
+
   it('exclusão durante a conferência cancela a escrita reservada', async () => {
     await open()
     mocks.refs.github.addPr(REPO, { number: 7, baseRef: BRANCH, state: 'OPEN' })
@@ -379,12 +418,19 @@ describe('varredura do PR', () => {
     checks('success')
     const id = String(bench()._id)
     let refusal: unknown
+    let stage: unknown
+    let stop: unknown
     mocks.merge.mockImplementationOnce(async () => {
+      stage = await setWorkbenchStage(id, { stage: 'changes_requested', reason: 'Alterar o pedido' }).catch(error => error)
+      stop = await interrupt(id).catch(error => error)
       refusal = await deleteWorkbench(id).catch(error => error)
       return true
     })
     await watchPullRequests()
     expect(refusal).toMatchObject({ code: 'WORKBENCH_MERGE_SENDING' })
+    expect(stage).toMatchObject({ code: 'WORKBENCH_MERGE_SENDING' })
+    expect(stop).toMatchObject({ code: 'WORKBENCH_MERGE_SENDING' })
+    expect(bench().stage).toBe('pr_open')
     expect(bench().deletionRequestedAt ?? null).toBeNull()
     await expect(deleteWorkbench(id)).resolves.toEqual({ deleted: true })
   })

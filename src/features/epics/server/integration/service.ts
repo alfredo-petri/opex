@@ -324,12 +324,13 @@ async function applyChoice(epicId: string, projectId: string, input: ConfigureIn
         // Entre a conferência e a gravação pode ter aberto uma mesa ou mudado a central, o épico ou a branch.
         const fresh = await loadRepo(epicId, projectId)
         assertUnchanged(fresh, input.current)
-        if (fresh.repo !== repo || fresh.git.baseBranch !== git.baseBranch || fresh.git.prTargetBranch !== git.prTargetBranch || fresh.git.autoMerge !== git.autoMerge) throw new DomainError(409, "A central mudou enquanto a branch era conferida. Tente de novo.", INTEGRATION_ERROR.changed)
         const late = await changeBlockers(fresh)
         // O aceite vale para os épicos que a conferência citou, não para outro que chegou depois.
         const shared = next ? sharedNotice(next.branch, await sharedWith(epicId, repo, next.branch)) : null
         if (shared && !confirmations.some((item) => item.message === shared)) late.push(`${next!.branch} acabou de ser escolhida por outro épico.`)
         if (late.length) throw new DomainError(409, late.join(" "), INTEGRATION_ERROR.blocked, { blockers: late })
+        const currentGit = (await centralGits([projectId])).get(projectId)
+        if (fresh.repo !== repo || currentGit?.baseBranch !== git.baseBranch || currentGit.prTargetBranch !== git.prTargetBranch || currentGit.autoMerge !== git.autoMerge) throw new DomainError(409, "A central mudou enquanto a branch era conferida. Tente de novo.", INTEGRATION_ERROR.changed)
         await replaceCurrent(epicId, projectId, next)
     })
     await recordAudit({

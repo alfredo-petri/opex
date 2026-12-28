@@ -1096,8 +1096,11 @@ depois do planejamento e a conferência de desvios depois da implementação, an
     (ou segunda varredura sem checks no mesmo SHA, com aviso), o servidor reconfere o PR, a origem e os dois
     SHAs. Valida que o commit de teste do GitHub tem exatamente esses pais (base e origem), e usa
     `git-receive-pack` com a ponta anterior obrigatória e a ref exata da rota (F38–F41). A central precisa
-    estar ativa na reserva e no envio. Excluir cancela a reserva durante as consultas; durante o envio
-    (30 s, reserva renovada por 60 s), a exclusão pede nova tentativa. Sem commit verificável ou sem confirmação
+    estar ativa na reserva e no envio. A edição da central e a reserva do envio usam a trava dos vínculos.
+    Excluir, Parar e Definir etapa cancelam a reserva durante as consultas; durante o envio
+    (30 s, reserva renovada por 60 s), essas ações pedem nova tentativa. Se o Git recusar a atualização
+    da referência e a nova ponta contiver a anterior, a próxima varredura reconfere o PR e o CI antes de
+    tentar novamente. Sem commit verificável ou sem confirmação
     da escrita, inclusive por proteção que exige PR, a mesa pede merge manual no destino indicado e não repete
     a escrita. Trocar a base do PR não redireciona essa operação. Sem
     `gh pr merge` ou alternativa em outra branch. Só a confirmação do PR mergeado no GitHub conclui a mesa.

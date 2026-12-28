@@ -305,6 +305,27 @@ describe('trocar e remover', () => {
     expect(mocks.refs.writes()).toHaveLength(0)
   })
 
+  it('reconfere o modo de merge após consultar o compartilhamento sob a trava', async () => {
+    const choice = { mode: 'create' as const, branch: BRANCH }
+    const central = mocks.models.central!.docs[0]!
+    const git = { baseBranch: 'develop', prTargetBranch: 'main', autoMerge: false }
+    central.config = { git }
+    const { token } = await previewIntegration(epicId, projectId, { choice, current: null })
+    const model = Epic as unknown as MemoryModel
+    const find = model.find
+    const spy = vi.spyOn(model, 'find').mockImplementation(filter => {
+      if (filter?.integrations && (EpicLock as unknown as MemoryModel).docs.some(lock => Number(lock.expiresAt) > Date.now())) {
+        central.config = { git: { ...git, autoMerge: true } }
+      }
+      return find(filter)
+    })
+    try {
+      await expect(configureIntegration(epicId, projectId, { choice, current: null, confirmations: [], preview: token }, 'local')).rejects.toMatchObject({ code: 'EPIC_INTEGRATION_CHANGED' })
+      expect(integrations()).toHaveLength(0)
+      expect(mocks.refs.writes()).toHaveLength(0)
+    } finally { spy.mockRestore() }
+  })
+
   it('o épico encerrado não muda de branch', async () => {
     scene.epicDoc(epicId).status = 'concluded'
     await expect(create()).rejects.toMatchObject({ code: 'EPIC_NOT_ACTIVE' })

@@ -22,6 +22,7 @@ import { INTEGRATION_ERROR } from "@/features/epics/integration/constants"
 import { assertWorkbenchRoute, prepareRoute, type PreparedRoute } from "@/features/epics/server/integration/route"
 import { assertIsolationSupported } from "@/features/epics/server/integration/compatibility"
 import { githubRequest } from "@/features/github/client"
+import { withLinksLock } from "@/features/epics/server/lock"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
@@ -1118,6 +1119,15 @@ interface LaunchOptions {
  * Menor que o intervalo da varredura (2 min): a varredura seguinte já encontra a mesa livre.
  */
 const TURN_CLAIM_TTL_MS = 60_000
+
+const noMergeSending = () => ({
+    $or: [{ "turnClaim.sendingMerge": { $ne: true } }, { "turnClaim.at": { $lt: new Date(Date.now() - TURN_CLAIM_TTL_MS) } }],
+})
+
+async function requestTurnStop(doc: IAgenticWorkbench, stopRequestedAt: Date) {
+    const stopped = await AgenticWorkbench.updateOne({ _id: doc._id, ...noMergeSending() }, { $set: { stopRequestedAt, turnClaim: null } })
+    if (!stopped.matchedCount) throw new DomainError(409, "Aguarde o envio do merge da integração terminar e tente novamente.", "WORKBENCH_MERGE_SENDING")
+}
 
 /** Reserva atômica e identificada do turno, condicionada ao estado consultado (OPE-266). */
 async function claimTurn(doc: IAgenticWorkbench, filter: Record<string, unknown>): Promise<string> {
@@ -3348,7 +3358,7 @@ export async function setWorkbenchStage(id: string, input: SetWorkbenchStageInpu
 
     // Libera a mesa: a intenção de parar é gravada antes (sem reconexão automática) e o turno vivo é abortado.
     const interrupted = isWorkbenchActive(id)
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { stopRequestedAt: new Date(), turnClaim: null } })
+    await requestTurnStop(doc, new Date())
     if (interrupted) {
         if (doc.previewBuild?.method === "github" && from === "building") await invalidateRemotePreview(await getOpencodeClient(), doc, loaded.config.sessionDirectory).catch(() => undefined)
         if (doc.sessionId) {
@@ -3743,7 +3753,7 @@ export async function interrupt(id: string): Promise<WorkbenchDto> {
     // reconexão automática (ao contrário das perdas por queda/reinício).
     // A reserva sai junto: uma reconexão que estava para começar não passa por cima do Parar (OPE-281).
     const stopRequestedAt = new Date()
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { stopRequestedAt, turnClaim: null } })
+    await requestTurnStop(doc, stopRequestedAt)
     metricEvent(doc, METRIC_EVENT.interrupted, { stage: asStage(doc.stage) })
     if (!isWorkbenchActive(id)) {
         await stopLostTurn({ ...doc, stopRequestedAt })
@@ -3883,9 +3893,7 @@ async function runDeletion(loaded: Loaded, loadedDoc: IAgenticWorkbench): Promis
     // A intenção é gravada ANTES de qualquer operação externa: a retomada (retry/reinício) a mantém.
     if (!doc.deletionRequestedAt) {
         const requestedAt = new Date()
-        const marked = await update(doc, { deletionRequestedAt: requestedAt, stage: "finishing", runState: "idle", error: null, buildQueuedAt: null, pendingTurn: null, turnClaim: null }, {}, {
-            $or: [{ "turnClaim.sendingMerge": { $ne: true } }, { "turnClaim.at": { $lt: new Date(Date.now() - TURN_CLAIM_TTL_MS) } }],
-        })
+        const marked = await update(doc, { deletionRequestedAt: requestedAt, stage: "finishing", runState: "idle", error: null, buildQueuedAt: null, pendingTurn: null, turnClaim: null }, {}, noMergeSending())
         if (!marked) throw new DomainError(409, "Aguarde o envio do merge da integração terminar e tente excluir novamente.", "WORKBENCH_MERGE_SENDING")
         doc = { ...doc, deletionRequestedAt: requestedAt, stage: "finishing", runState: "idle", buildQueuedAt: null, pendingTurn: null }
     }
@@ -4323,17 +4331,29 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string; 
             const send = pull.merge_commit_sha && await prepareMergeRef(route.repo, {
                 base: route.target, head: checked.sha, baseSha: checked.baseSha, merge: pull.merge_commit_sha,
             })
-            const fresh = await loadCentral(doc.centralId)
-            if (!fresh.config.enabled || !fresh.config.git.autoMerge) return false
             const owned = { ...eligible, "turnClaim.id": claim, "gitRoute.target": route.target, "gitRoute.repo": route.repo }
             // A exclusão cancela a reserva até esta transição. Durante o envio, o timeout
             // do Git é menor que o prazo renovado da reserva.
             if (send) {
-                const at = new Date()
-                const started = await AgenticWorkbench.updateOne({ _id: doc._id, ...owned }, { $set: { turnClaim: { id: claim, at, sendingMerge: true } } })
-                if (started.modifiedCount !== 1 || Date.now() - at.getTime() >= TURN_CLAIM_TTL_MS / 2) return false
+                const reserved = await withLinksLock(async () => {
+                    const fresh = await loadCentral(doc.centralId)
+                    if (!fresh.config.enabled || !fresh.config.git.autoMerge) return null
+                    const at = new Date()
+                    const started = await AgenticWorkbench.updateOne({ _id: doc._id, ...owned }, { $set: { turnClaim: { id: claim, at, sendingMerge: true } } })
+                    if (started.modifiedCount !== 1) return null
+                    // Se a trava expirou durante a gravação, a central pode ter mudado.
+                    const { config: latest } = await loadCentral(doc.centralId)
+                    return latest.enabled && latest.git.autoMerge ? at : null
+                })
+                if (!reserved || Date.now() - reserved.getTime() >= TURN_CLAIM_TTL_MS / 2) return false
             }
-            if (!send || !await send().catch(() => false)) {
+            const result = send && await send().catch(() => false)
+            if (result === "ref-conflict") {
+                const { checkBranch } = await import("@/features/epics/server/integration/check")
+                const current = await checkBranch(route.repo, route.target, checked.baseSha)
+                if (current.status === "ok" && current.headSha && current.headSha !== checked.baseSha) return false
+            }
+            if (result !== true) {
                 const saved = await update(doc, { "pr.manualMergeRequired": true }, {}, owned)
                 if (saved) info.onManual?.(manualEpicMerge(route.target))
                 return false

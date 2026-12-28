@@ -10,7 +10,7 @@ vi.mock('@/features/github/client', () => ({ githubRequest: read, GITHUB_TIMEOUT
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({ token: 'test' }) }))
 afterEach(() => { vi.unstubAllGlobals() })
 
-it.each(['original', 'reset', 'outros pais'])('o servidor Git aplica a condição sobre a ponta: %s', async scenario => {
+it.each(['original', 'reset', 'avanço', 'outros pais'])('o servidor Git aplica a condição sobre a ponta: %s', async scenario => {
   const dir = mkdtempSync(join(tmpdir(), 'ope-289-git-'))
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, input: '', encoding: 'utf8',
     env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.org', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.org' },
@@ -31,11 +31,12 @@ it.each(['original', 'reset', 'outros pais'])('o servidor Git aplica a condiçã
     })
     vi.stubGlobal('fetch', receive)
     const send = await prepareMergeRef('org/app', { base: 'epic/x', head, baseSha, merge })
-    if (scenario === 'reset') git('update-ref', ref, root)
+    const concurrent = scenario === 'avanço' ? git('commit-tree', tree, '-p', baseSha, '-m', 'segunda filha') : scenario === 'reset' ? root : baseSha
+    if (concurrent !== baseSha) git('update-ref', ref, concurrent)
     if (scenario === 'outros pais') expect(send).toBeNull()
-    else expect(await send!()).toBe(scenario === 'original')
+    else expect(await send!()).toBe(scenario === 'original' ? true : 'ref-conflict')
     expect(receive).toHaveBeenCalledTimes(scenario === 'outros pais' ? 0 : 1)
-    expect(git('rev-parse', ref)).toBe(scenario === 'original' ? merge : scenario === 'reset' ? root : baseSha)
+    expect(git('rev-parse', ref)).toBe(scenario === 'original' ? merge : concurrent)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

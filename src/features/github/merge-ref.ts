@@ -32,6 +32,14 @@ export async function prepareMergeRef(repo: string, { base, baseSha, head, merge
             },
             body,
         })
-        return response.ok && await response.text() === expected
+        if (!response.ok) return false
+        const status = await response.text()
+        if (status === expected) return true
+        // O receive-pack também usa "failed to update ref" para uma ponta antiga.
+        // O chamador ainda precisa comprovar o avanço por ancestralidade.
+        for (const reason of ["failed to update ref", "stale info", "incorrect old value provided"]) {
+            if (status === packet("unpack ok\n") + packet(`ng ${ref} ${reason}\n`) + "0000") return "ref-conflict" as const
+        }
+        return false
     }
 }

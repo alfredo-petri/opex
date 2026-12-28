@@ -105,7 +105,8 @@ servidor em `server/integration/`. Levar a branch do épico ao destino final (PR
   épico ativo. A troca não apaga nada: a anterior fica
   como `retired`. Os resultados das conferências ficam em `integrationChecks`, à parte da configuração.
 - **Sempre com prévia**: rota nova, consequências, impedimentos e avisos. O modo de merge da central entra no token e é
-  reconferido antes da gravação; se mudou, é preciso confirmar outra vez. Branch já usada por outro épico (`shared`) ou protegida no
+  reconferido depois da consulta de compartilhamento, sob a mesma trava da edição da central; se mudou,
+  é preciso confirmar outra vez. Branch já usada por outro épico (`shared`) ou protegida no
   GitHub (`protected`) pede aceite. São recusadas a branch padrão, a base e o destino da central, a branch de uma mesa e nomes fora de
   letras, números e `. _ / -` (o nome entra em comandos). A prévia tem um `token`
   com o que ela mostrou: se a configuração, a rota ou os avisos mudaram, a gravação é recusada (409 `EPIC_INTEGRATION_CHANGED`) e a tela
