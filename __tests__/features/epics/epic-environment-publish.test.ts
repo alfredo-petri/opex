@@ -297,6 +297,21 @@ describe('publicar', () => {
       expect(mocks.build).not.toHaveBeenCalled()
     })
 
+    it('documento montado como TOML, com o banco da produção na linha de baixo, bloqueia a revisão e o build', async () => {
+      const PAGE = '/srv/env/migration.md'
+      const toml = (database: string) => ({ [PAGE]: `database = """\n${database}"""\n` })
+      compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: PAGE, target: '/etc/app/migration.toml' }] } } }
+      mounts = [PAGE]
+      files = toml('app_teste')
+      await publish()
+      files = toml('app')
+      await settle()
+      const PROBLEM = expect.stringContaining('arquivo migration.md')
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: PROBLEM })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([PROBLEM])
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
     it('link que sai da pasta montada no container bloqueia a revisão e o build', async () => {
       compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: '/srv/env/conf', target: '/etc/app' }] } } }
       mounts = ['/srv/env/conf']

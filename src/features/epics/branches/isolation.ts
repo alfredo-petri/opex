@@ -213,6 +213,8 @@ const CONTENT_URI = /[a-z][a-z+]*:\/\/[^\s"'`<>]+/gi
 interface FileText {
     /** Página, estilo ou documentação: contam os campos e as conexões; o nome solto (`<div id="app">`) é texto. */
     page?: boolean
+    /** No container o nome não é o de uma página: o nome solto também conta. */
+    plain?: boolean
     label: string
     text: string
 }
@@ -255,10 +257,11 @@ type ComposeService = NonNullable<IsolationConfig["services"]>[string]
 const LINK_HOPS = 40
 
 /**
- * O caminho, visto de dentro do container, termina em algo que o Opex conferiu? Os links são seguidos um a um: o destino pode
- * ser um arquivo da imagem, que ninguém leu, mesmo que no servidor o link leve a um do projeto.
+ * O arquivo do servidor em que o caminho, visto de dentro do container, termina (vazio num secret ou config); `null` se o
+ * Opex não o conferiu. Os links são seguidos um a um: o destino pode ser um arquivo da imagem, que ninguém leu, mesmo que no
+ * servidor o link leve a um do projeto.
  */
-function reachesChecked(path: string, service: ComposeService, links: Readonly<Record<string, string>>): boolean {
+function checkedFile(path: string, service: ComposeService, links: Readonly<Record<string, string>>): string | null {
     const mounts = [
         ...(service.volumes ?? []).map(({ type, source = "", target = "" }) => ({ source: type === "bind" ? source : null, target })),
         ...[...(service.secrets ?? []), ...(service.configs ?? [])].map(({ target = "" }) => ({ source: "", target })),
@@ -274,7 +277,7 @@ function reachesChecked(path: string, service: ComposeService, links: Readonly<R
         if (part === "..") {
             at = posix.dirname(at)
             // Fora da montagem, a pasta de cima é a da imagem, e pode não ser a do caminho escrito no Compose.
-            if (!mountOf(at)) return false
+            if (!mountOf(at)) return null
             continue
         }
         const next = posix.join(at, part)
@@ -284,13 +287,16 @@ function reachesChecked(path: string, service: ComposeService, links: Readonly<R
             at = next
             continue
         }
-        if (++hops > LINK_HOPS) return false
+        if (++hops > LINK_HOPS) return null
         const target = links[link]!
         if (target.startsWith("/")) at = "/"
         pending.unshift(...target.split("/"))
     }
-    return typeof mountOf(at)?.source === "string"
+    const mount = mountOf(at)
+    return mount?.source ? `${mount.source}${at.slice(mount.target.length)}` : (mount?.source ?? null)
 }
+
+const PAGE = /\.(?:html?|css|svg|md)$/i
 
 /** O que os serviços montam do worktree por bind: a conexão pode estar num arquivo de lá, como a de um migrador. */
 function mountedFiles({ config, links, files, mounts, mountLinks }: IsolationInput, root: string): { blockers: string[]; texts: FileText[] } {
@@ -298,8 +304,14 @@ function mountedFiles({ config, links, files, mounts, mountLinks }: IsolationInp
     const sources = Object.entries(config.services ?? {}).flatMap(([service, value]) => (value.volumes ?? []).flatMap(({ type, source = "", target = "" }) => (type === "bind" && staysInside(source, root, links) ? [{ service, value, source, target }] : [])))
     const paths = new Set(sources.flatMap(({ source }) => Object.keys(files).filter((path) => path === source || path.startsWith(`${source}/`))))
     const listed = (items: readonly string[]) => `${items.slice(0, 3).map(shown).join(", ")}${items.length > 3 ? ` e mais ${items.length - 3}` : ""}`
-    const lost = sources.flatMap(({ service, value, source, target }) => {
-        const names = Object.keys(mountLinks).filter((path) => path.startsWith(`${source}/`) && !reachesChecked(`${target}${path.slice(source.length)}`, value, mountLinks))
+    const inner = sources.map((item) => ({
+        ...item,
+        links: Object.keys(mountLinks).filter((path) => path.startsWith(`${item.source}/`)).map((path) => ({ path, file: checkedFile(`${item.target}${path.slice(item.source.length)}`, item.value, mountLinks) })),
+    }))
+    // `./migration.md:/etc/app/migration.toml`, ou um link com outro nome: é pelo nome de lá que a aplicação escolhe como ler.
+    const isPage = (path: string) => PAGE.test(path) && inner.every(({ source, target, links: found }) => (path !== source || PAGE.test(target)) && found.every((link) => link.file !== path || PAGE.test(link.path)))
+    const lost = inner.flatMap(({ service, source, links: found }) => {
+        const names = found.filter((link) => link.file === null).map((link) => link.path)
         return names.length ? [`O serviço ${service} monta ${shown(source)}, e dentro do container estes links levam a um lugar que o Opex não confere e que pode ter a conexão da produção: ${listed(names)}. Troque cada link pelo arquivo ou aponte-o para dentro do que é montado.`] : []
     })
     return {
@@ -308,7 +320,7 @@ function mountedFiles({ config, links, files, mounts, mountLinks }: IsolationInp
             if (!unread.length) return []
             return [`O serviço ${service} monta ${shown(source)}, e não foi possível conferir a conexão em ${listed(unread)} (arquivo binário, maior que 64 KB, sem permissão ou pasta com mais de 500 arquivos). Monte só os arquivos de texto necessários e entregue a conexão por uma variável do ambiente de teste ou por secrets ou configs.`]
         })],
-        texts: [...paths].map((path) => ({ label: `arquivo ${shown(path)}`, text: plainText(files[path]!), page: /\.(?:html?|css|svg|md)$/i.test(path) })),
+        texts: [...paths].map((path) => ({ label: `arquivo ${shown(path)}`, text: plainText(files[path]!), page: PAGE.test(path), plain: !isPage(path) })),
     }
 }
 
@@ -372,7 +384,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     const ofRedis = (item: Database) => item.kind === "redis" || /redis|valkey/i.test(item.key)
     const names: ProductionNames = { databases: new Set(known.filter((item) => item.name && !ofRedis(item)).map((item) => item.name)), redisIndexes: new Set(known.filter(ofRedis).map((item) => item.name)), marked: databaseKeys }
-    const found = texts.filter(({ label }) => !same.includes(label)).map(({ label, text, page }) => ({ label, problem: fileProblem(text, names, page) }))
+    const found = texts.filter(({ label }) => !same.includes(label)).map(({ label, text, page, plain }) => ({ label, problem: (page ? fileProblem(text, names, true) : null) ?? (page && !plain ? null : fileProblem(text, names)) }))
     const filesWith = (problem: FileProblem) => unique(found.filter((item) => item.problem === problem).map((item) => item.label))
     const cited = filesWith("name")
     if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, use um arquivo em JSON, YAML ou CHAVE=valor, em que o Opex distingue o campo do banco, ou uma variável do ambiente de teste.`)

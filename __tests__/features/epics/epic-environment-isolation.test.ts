@@ -603,9 +603,58 @@ describe('secrets e configs', () => {
       for (const name of ['x.md', 'x.html', 'x.css', 'x.svg']) expect(page(text, name)).toEqual([])
     })
 
+    const TOML = 'database = """\napp"""\n'
+    it.each([
+      ['texto em várias linhas', TOML],
+      ['com aspas simples e CRLF', "database = '''\r\napp'''\r\n"],
+      ['linha continuada', 'database = """\\\n   app"""\n'],
+      ['numa tabela em linha', 'conexao = { database = """\napp""" }\n'],
+      ['chave entre aspas', '"database" = """\napp"""\n'],
+      ['ao lado de um inteiro grande', `limite = 9007199254740993\n${TOML}`],
+      ['no cabeçalho', `+++\n${TOML}+++\n# Migração\n`],
+      ['num bloco de código', `# Migração\n\n\`\`\`toml\n${TOML}\`\`\`\n`],
+    ])('TOML com o valor em outra linha é lido mesmo numa página: %s', (_, text) => {
+      expect(page(text)).toEqual([expect.stringContaining(CITES)])
+      expect(page(text.replace('app', 'app_teste'))).toEqual([])
+    })
+
+    it('TOML é comparado pelos campos, e o texto puro de um número também conta', () => {
+      expect(mount('servidor = """\napp"""\ndatabase = "app_teste"\n')).toEqual([])
+      expect(mount('# app\ntitulo = [\n  "app",\n]\n[banco]\nnome = "app_teste"\n')).toEqual([])
+      // Sem nenhum campo, não dá para dizer que é TOML.
+      expect(mount('# app\n')).toEqual([expect.stringContaining(CITES)])
+      expect(mount('[banco]\nnome=1e3\n', { production: [{ DATABASE_NAME: '1e3' }] })).toEqual([expect.stringContaining(CITES)])
+    })
+
+    it('página montada com outro nome no container é lida como o que ela é lá', () => {
+      const PAGE = `${DIR}/migration.md`
+      const text = 'liga em app\n'
+      const as = (target: string, source = PAGE, body = text) => check({ config: config({ volumes: [{ type: 'bind', source, target }] }), files: { [PAGE]: body } }).blockers
+      for (const target of ['/etc/app/migration.toml', '/etc/app/migration']) expect(as(target)).toEqual([expect.stringContaining(CITES)])
+      for (const target of ['/etc/app/migration.md', '/srv/www/index.HTML']) expect(as(target)).toEqual([])
+      expect(as('/etc/app', DIR)).toEqual([])
+      expect(as('/etc/app/migration.toml', PAGE, TOML)).toEqual([expect.stringContaining(CITES)])
+      expect(as('/etc/app/migration.toml', PAGE, TOML.replace('app', 'app_teste'))).toEqual([])
+      // O cabeçalho continua valendo, mesmo que o resto do arquivo não seja de um formato conhecido.
+      expect(as('/etc/app/migration.yml', PAGE, '---\ndatabase: !env NOME\n---\nTexto, livre\n')).toEqual([expect.stringContaining('depende de uma referência')])
+      expect(as('/etc/app/migration.yml', PAGE, '---\ndatabase: app_teste\n---\n# Migração do app\n')).toEqual([])
+    })
+
+    it('link com outro nome também muda como a página é lida', () => {
+      const linked = (mountLinks: Record<string, string>) =>
+        check({
+          config: config({ volumes: [{ type: 'bind', source: DIR, target: '/etc/app' }] }),
+          files: { [`${DIR}/doc.md`]: 'liga em app\n' },
+          mountLinks: Object.fromEntries(Object.entries(mountLinks).map(([path, target]) => [`${DIR}/${path}`, target])),
+        }).blockers
+      expect(linked({ 'migration.toml': 'doc.md' })).toEqual([expect.stringContaining('arquivo teste/doc.md')])
+      expect(linked({ 'migration.toml': 'outro.md', 'outro.md': '/etc/app/doc.md' })).toEqual([expect.stringContaining('arquivo teste/doc.md')])
+      expect(linked({ 'outro.md': 'doc.md', 'x.toml': 'a.yml' })).toEqual([])
+    })
+
     it('página feita para travar a leitura é conferida em pouco tempo', () => {
       const start = performance.now()
-      for (const piece of ['<a name="b" ', 'name="a" ', '<!--', '```\n']) page(`<a ${piece.repeat(65_000 / piece.length)}`, 'x.html')
+      for (const piece of ['<a name="b" ', 'name="a" ', '<!--', '```\n', 'a = """\n', 'a=[']) page(`<a ${piece.repeat(65_000 / piece.length)}`, 'x.html')
       expect(performance.now() - start).toBeLessThan(5000)
     })
 

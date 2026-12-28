@@ -455,6 +455,8 @@ no servidor Node (`src/features/auth/server/context.ts`); API pública por token
 - OpenCode (serviço e recursos, `aicontext/modules/opencode-resources.md`): `ssh2` (o ciclo de vida do serviço e, desde
   a OPE-241, os comandos determinísticos dos Ambientes no Servidor do Opex), `jsonc-parser` (edição do `opencode.jsonc` preservando
   comentários) e `yaml` (frontmatter de skills/agentes/comandos)
+- Arquivos de configuração do ambiente de teste do épico (OPE-290, `src/features/epics/branches/file-connection.ts`): `yaml` e
+  `smol-toml` (TOML com valor em várias linhas)
 - Plugins (OPE-172, `aicontext/modules/plugins.md`): kernel do servidor com `cordis` (4.0.0-rc.13, fixado e
   encapsulado em `src/features/plugins/server/kernel/cordis.ts`), compilação das versões com `rolldown` (1.3.3,
   fixado) e CSS das classes do plugin com o `compile` do `tailwindcss` (dependência de produção); diff entre

@@ -72,6 +72,7 @@
     "recharts": "^3.10.1",
     "remark-gfm": "^4.0.1",
     "rolldown": "1.3.3",
+    "smol-toml": "1.9.1",
     "sonner": "^2.0.7",
     "ssh2": "^1.17.0",
     "tailwind-merge": "^3.4.0",

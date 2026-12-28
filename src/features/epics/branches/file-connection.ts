@@ -1,3 +1,4 @@
+import { parse as parseToml } from "smol-toml"
 import { type Document, isCollection, isMap, isNode, isPair, isScalar, isSeq, type Node, parseAllDocuments, Scalar, visit } from "yaml"
 
 /**
@@ -344,7 +345,8 @@ function yamlGroups(text: string): Group[] | null {
         // `!env NOME`: a etiqueta própria diz de onde ler o valor, e o texto é só o endereço dele.
         const reference = (node: Node) => Object.assign(new Scalar("$x"), { anchor: isScalar(node) ? node.anchor : undefined })
         for (const item of documents) visit(item, { Node: (_, node) => (isCustom(node) && isScalar(node) ? reference(node) : undefined) })
-        const values = [...literal, ...documents.map((item): unknown => item.toJS())]
+        // O documento só com comentários, como o texto depois do cabeçalho, não tem campos.
+        const values = [...literal, ...documents.map((item): unknown => item.toJS())].filter((item) => item !== "")
         if (!values.length || !values.every((item) => item !== null && typeof item === "object")) return null
         const groups = values.flatMap((item) => groupsOf(item as object, []))
         // Chave que não parece nome é texto de outro formato que o YAML aceitou por acaso.
@@ -354,7 +356,17 @@ function yamlGroups(text: string): Group[] | null {
     }
 }
 
-/** `.env`, INI e TOML. Uma linha fora do formato tira o arquivo dele. */
+/** O valor pode ocupar várias linhas (`"""`), e só um leitor de TOML sabe a que campo ele pertence. */
+function tomlGroups(text: string): Group[] | null {
+    try {
+        const groups = groupsOf(parseToml(text, { integersAsBigInt: "asNeeded" }), [])
+        return groups.some((group) => group.fields.length) ? groups : null
+    } catch {
+        return null
+    }
+}
+
+/** `.env`, INI e TOML simples. Uma linha fora do formato tira o arquivo dele. */
 function assignmentGroups(text: string): Group[] | null {
     const groups: { path: string[]; fields: Field[] }[] = [{ path: [], fields: [] }]
     for (const raw of text.split(/\r?\n/)) {
@@ -370,6 +382,12 @@ function assignmentGroups(text: string): Group[] | null {
         groups.at(-1)!.fields.push({ key: match[1]!, value: match[2]!.replace(/^(["'])(.*)\1$/, "$2") })
     }
     return groups.some((group) => group.fields.length) ? groups : null
+}
+
+/** Os dois leitores: `nome=1e3` é o nome `1e3` num `.env` e o número 1000 em TOML. */
+function keyValueGroups(text: string): Group[] | null {
+    const groups = [...(tomlGroups(text) ?? []), ...(assignmentGroups(text) ?? [])]
+    return groups.length ? groups : null
 }
 
 const PROXY = /(?:^|[;{}])\s*(?:server_name|proxy_pass|reverse_proxy|ProxyPass|<VirtualHost|use_backend|default_backend)\s+\S/im
@@ -427,8 +445,8 @@ function looseProblems(text: string, names: ProductionNames): FileProblem[] {
 }
 
 /**
- * Página, estilo ou documentação: o nome solto é texto comum, mas a extensão no servidor não diz como a aplicação lê o
- * arquivo, e os campos contam onde estiverem: no conteúdo todo, no cabeçalho, num bloco de código ou no meio do texto.
+ * Página, estilo ou documentação: o nome solto é texto comum, mas a extensão não garante como a aplicação lê o arquivo, e
+ * os campos contam onde estiverem: no conteúdo todo, no cabeçalho, num bloco de código ou no meio do texto.
  */
 function pageProblems(content: string, names: ProductionNames): FileProblem[] {
     const text = content.replace(/\r\n/g, "\n").trimStart()
@@ -440,7 +458,7 @@ function pageProblems(content: string, names: ProductionNames): FileProblem[] {
 
 function contentProblems(text: string, names: ProductionNames, page = false): FileProblem[] {
     const content = text.replace(/^\uFEFF/, "")
-    const groups = jsonGroups(content) ?? assignmentGroups(content) ?? yamlGroups(content) ?? proxyGroups(content)
+    const groups = jsonGroups(content) ?? keyValueGroups(content) ?? yamlGroups(content) ?? proxyGroups(content)
     if (groups) return groupProblems(groups, names)
     const marked = markReferences(content)
     if (page) return [...looseProblems(content, names), ...(addressIsOpen(marked, names) ? (["reference"] as const) : [])]
