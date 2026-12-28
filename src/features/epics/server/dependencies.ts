@@ -11,6 +11,7 @@ import { GithubIssueLink } from "@/lib/db/models/Github"
 import { logger } from "@/lib/logger"
 import { TASK_AUDIT_ENTITY } from "@/features/tasks/server/service"
 import { toGithubDomainError } from "@/features/github/server/errors"
+import { OCCUPIED_ENVIRONMENT } from "../branches/rules"
 import { EPIC_ERROR } from "../constants"
 import type { DependencyEdge } from "../dependency-graph"
 import { blockedByRelationKey, deletedKey, issueRefKey, parseBlockerKey, taskKey, type IssueKeyRef } from "../keys"
@@ -253,7 +254,7 @@ export async function setDependencyException(taskId: string, dependencyId: strin
  */
 export async function releaseDeletedTask(task: IDevTask & { _id: unknown }): Promise<void> {
     // Sem o épico, containers, porta e pasta do ambiente de teste ficariam sem tela para encerrar.
-    if (task.kind === "epic" && (await EpicEnvironment.exists({ epicId: String(task._id), port: { $ne: null } }))) throw new DomainError(409, "O épico tem um ambiente de teste no servidor: encerre-o antes de excluir", EPIC_ERROR.rootHasEnvironment)
+    if (task.kind === "epic" && (await EpicEnvironment.exists({ epicId: String(task._id), ...OCCUPIED_ENVIRONMENT }))) throw new DomainError(409, "O épico tem um ambiente de teste no servidor: encerre-o antes de excluir", EPIC_ERROR.rootHasEnvironment)
     // Na trava dos vínculos: uma exceção em gravação nunca perde a dependência no meio do caminho.
     const after = await withLinksLock(() => releaseLinks(task))
     await after()

@@ -152,4 +152,3 @@ export async function cancelSync(epicId: string, projectId: string, actorId: str
     await auditSync(doc, actorId, { sincronizacao: "cancelada" })
     await publishEpicUpdated(epicId, "updated")
 }
-

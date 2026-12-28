@@ -61,6 +61,7 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
 import { EpicBranchSync, EpicEnvironment, type IEpicEnvironment } from '@/lib/db/models/EpicBranches'
+import { releaseDeletedTask } from '@/features/epics/server/dependencies'
 import { publishEnvironments } from '@/features/epics/server/environment/publish'
 import { refreshEnvironmentHeads, resumeEnvironments } from '@/features/epics/server/environment/resume'
 import { reviewPublish } from '@/features/epics/server/environment/review'
@@ -207,5 +208,24 @@ describe('versão publicada', () => {
     mocks.refs.denyAccess()
     expect(await refreshEnvironmentHeads()).toBe(0)
     expect((await view()).environment).toMatchObject({ outdated: false, status: 'running' })
+  })
+})
+
+describe('exclusão do épico', () => {
+  const remove = () => releaseDeletedTask({ _id: epicId, kind: 'epic', projectId } as never)
+
+  it.each([
+    ['no ar', { status: 'running', port: 3170 }],
+    ['ainda na fila, sem porta', { status: 'queued', port: null }],
+  ] as const)('ambiente %s impede a exclusão e continua registrado', async (_label, fields) => {
+    Object.assign(env(), fields)
+    await expect(remove()).rejects.toMatchObject({ code: 'EPIC_HAS_ENVIRONMENT' })
+    expect(env()).toMatchObject(fields)
+  })
+
+  it('ambiente encerrado sai junto com o épico', async () => {
+    Object.assign(env(), { status: 'stopped', port: null })
+    await remove()
+    expect(env()).toBeUndefined()
   })
 })

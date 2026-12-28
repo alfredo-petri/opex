@@ -41,6 +41,8 @@ export const ENVIRONMENT_STATUS_LABELS: Record<EpicEnvironmentStatus, string> = 
 export const ENVIRONMENT_STEPS = ["queued", "preparing", "checking", "building", "starting"] as const satisfies readonly EpicEnvironmentStatus[]
 export const BUSY_ENVIRONMENT: readonly EpicEnvironmentStatus[] = [...ENVIRONMENT_STEPS, "stopping"]
 export const isEnvironmentBusy = (status: EpicEnvironmentStatus): boolean => BUSY_ENVIRONMENT.includes(status)
+/** Filtro dos ambientes que ocupam o servidor. A publicação na fila ainda não tem porta, mas já vai criar containers. */
+export const OCCUPIED_ENVIRONMENT = { $or: [{ port: { $ne: null } }, { status: { $in: [...BUSY_ENVIRONMENT] } }] }
 
 export const syncKey = (repo: string, branch: string) => `${repo.toLowerCase()}#${branch}`
 
