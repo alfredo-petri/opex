@@ -200,7 +200,10 @@ describe('iniciar disponíveis', () => {
     mocks.post.mockResolvedValue(respond(execution({ mode: 'assisted', eligible: [] })))
     await within(dialog).findByRole('list', { name: 'Branches usadas' })
     click(dialog, 'Iniciar')
-    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`/epics/${shown.epic.id}/execution/selection`, { taskIds: ['a', 'c'] }))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`/epics/${shown.epic.id}/execution/selection`, {
+      taskIds: ['a', 'c'],
+      expectedRoutes: { amostra: JSON.stringify([shown.epic.id, null, 'o/amostra', 'inherited', 'main', 'main', 'main']) },
+    }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Escolha das entregas' })).toBeNull())
   })
 

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import { runAfterResponse } from "@/lib/after-response"
 import { DomainError } from "@/lib/api/route"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
@@ -209,8 +208,8 @@ export async function confirmBlockers(taskId: string): Promise<undefined | (() =
     const before = await loadNodeStates(dependencies.map((item) => item.blockerKey))
     const keys = [...before].flatMap(([key, state]) => (state.integrated && state.task?.epicId === task.epicId ? [key] : []))
     if (!keys.length) return
-    const observation = randomUUID()
-    const failed = await refreshEvidence(keys, observation)
+    const confirmed = new Map<string, string>()
+    const failed = await refreshEvidence(keys, confirmed)
     const after = await loadNodeStates(keys)
     await notifyDeliveriesChanged(
         keys.filter((key) => fingerprint(before.get(key)) !== fingerprint(after.get(key))),
@@ -222,7 +221,7 @@ export async function confirmBlockers(taskId: string): Promise<undefined | (() =
         const current = await loadNodeStates(keys)
         for (const key of keys) {
             const state = current.get(key)
-            if (!state?.integrated?.delivered || state.observation !== observation || !after.get(key)?.integrated?.delivered) {
+            if (!state?.integrated?.delivered || !state.confirmedPresence || state.confirmedPresence !== confirmed.get(key) || !after.get(key)?.integrated?.delivered) {
                 throw new DomainError(409, "A prova de entrega na branch do épico mudou. Confira as dependências e tente novamente.", INTEGRATION_ERROR.unavailable)
             }
         }

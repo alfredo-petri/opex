@@ -59,11 +59,17 @@ bloqueada ainda pode ser refinada pela página da tarefa.
 
 ### Branch de integração (OPE-289)
 
-Cada conferência reserva as entregas antes de ler as pontas. Uma resposta atrasada perde a reserva; a abertura exige a
-mesma observação, com o commit da bloqueadora presente na ponta conferida. Um 404 só comprova ausência se o repositório
+Cada conferência reserva as entregas antes de ler as pontas. Uma resposta atrasada perde a reserva; duas aberturas podem
+usar a última conferência concluída se ambas confirmaram a mesma integração, commit e ponta. Uma consulta pendente,
+inconclusiva ou negativa impede o início. Um 404 só comprova ausência se o repositório
 continuar acessível. Perda de acesso preserva a prova anterior, conta como falha de consulta e impede um novo início dependente.
 Durante a recarga das branches ou após erro, o cache não habilita o início. Na abertura direta pelo grafo ou pela mesa,
 `expectedRoute` identifica épico, integração, repositório, modo, base e destinos; mudança exige nova confirmação.
+Ao iniciar entregas selecionadas, `expectedRoutes` identifica as rotas por projeto. Sob a trava, uma divergência recusa
+o lote inteiro antes do encaminhamento e a tela recarrega as branches para nova confirmação.
+Desvincular a bloqueadora preserva a rota da mesa: se isolada, uma avulsa dependente ainda exige prova final ou exceção auditada.
+Cada envio do comando da prévia remota confere os PRs, inclusive ao reconectar um job sem confirmação. Acompanhar um
+job já confirmado não envia o comando de início.
 
 Por padrão, as filhas saem da base da central e os PRs vão para o destino dela (**Herdar da central**). Cada repositório do épico pode
 ter uma **branch de integração**, que passa a ser a base das próximas mesas e o destino dos PRs delas. Regras puras em `integration/`,

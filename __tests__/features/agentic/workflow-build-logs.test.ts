@@ -42,8 +42,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // OPE-214: o acompanhamento do run do GitHub Actions usa a integração GitHub (mockada, sem rede).
-const gh = vi.hoisted(() => ({ full: vi.fn(), text: vi.fn() }))
-vi.mock('@/features/github/client', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/features/github/client')>()), githubRequestFull: gh.full, githubRequestText: gh.text }))
+const gh = vi.hoisted(() => ({ full: vi.fn(), text: vi.fn(), request: vi.fn() }))
+vi.mock('@/features/github/client', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/features/github/client')>()), githubRequest: gh.request, githubRequestFull: gh.full, githubRequestText: gh.text }))
 
 const memories = vi.hoisted(() => ({ sync: vi.fn<(...args: unknown[]) => Promise<{ applied: boolean; section: string }>>(async () => ({ applied: true, section: '' })) }))
 // Métricas dos agentes (OPE-122): o registro dos fatos é mockado (sem banco nem consulta real).
@@ -403,6 +403,31 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect(mocks.restartSection).toHaveBeenCalledWith(id)
     expect(mocks.beginSection).not.toHaveBeenCalled()
     expect((mocks.runBuild.mock.calls[0]![0] as { jobId: string }).jobId).toBe('build-abc')
+  })
+
+  it.each([false, true])('reconexão remota com PR para main: só acompanha o job já confirmado (confirmado: %s)', async (jobConfirmed) => {
+    mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: githubConfig() })
+    mocks.probe.mockResolvedValue({ outcome: 'finished' })
+    gh.request.mockResolvedValue([{ html_url: 'https://github.com/org/app/pull/9', head: { ref: 'feat/ope-88' }, base: { ref: 'main' } }])
+    const sent = vi.fn()
+    mocks.runBuild.mockImplementationOnce(async ({ follow, beforeStart }: import('@/features/agentic/server/preview-build').PreviewBuildInput) => {
+      if (!follow) {
+        await beforeStart!()
+        sent()
+      }
+      return { exitCode: 0, tail: '' }
+    })
+    const wb = await workbench({
+      stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP },
+      gitRoute: { mode: 'isolated', repo: 'org/app', base: 'epic/x', target: 'epic/x', finalTarget: 'main' },
+      previewBuild: { method: 'github', port: 4015, job: 'build-abc', jobConfirmed, prepared: true, attempt: 'a1', statePath: '/srv/a1.json' },
+    })
+    await reconnect(String(wb._id))
+    await vi.waitFor(() => expect(mocks.runBuild).toHaveBeenCalledWith(expect.objectContaining({ follow: jobConfirmed })))
+    if (jobConfirmed) await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    else await vi.waitFor(() => expect(gh.request).toHaveBeenCalledWith(expect.stringContaining('/pulls?state=open')))
+    expect(gh.request).toHaveBeenCalledTimes(jobConfirmed ? 0 : 1)
+    expect(sent).not.toHaveBeenCalled()
   })
 
   it('job reservado antes da queda: a prévia fica com a versão provada pelo mesmo job, não com uma guardada antes', async () => {

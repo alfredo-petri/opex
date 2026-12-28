@@ -11,5 +11,5 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute<{ id: string }>(async ({ req, params }) => {
     const body = await parseBody(req, startEpicTasksSchema)
     if (!body.ok) return body.response
-    return ok(await startEpicTasks(params.id, body.data.taskIds, getLocalUser().id))
+    return ok(await startEpicTasks(params.id, body.data.taskIds, getLocalUser().id, "tela", body.data.expectedRoutes))
 })

@@ -31,9 +31,14 @@ export function useStartRoute(epicId: string | null, projectIds: readonly string
     const repos = query.data?.repos.filter((repo) => projectIds.includes(repo.projectId)) ?? []
     const failed = needed && (query.isError || Boolean(query.data && projectIds.some((id) => !repos.some((repo) => repo.projectId === id && repo.route))))
     const block = !needed ? null : failed ? "Não foi possível carregar de onde sai o código: tente de novo" : query.fetchStatus !== "idle" || !query.data ? "Carregando de onde sai o código…" : null
-    const first = repos[0]
-    const expectedRoute = !block && epicId && first?.route ? routeIdentity({ ...first.route, epicId, repo: first.repo, integrationId: first.integration?.id ?? null }) : undefined
-    return { repos, expectedRoute, block, failed, retrying: query.isFetching, retry: () => void query.refetch() }
+    const expectedRoutes: Record<string, string> = {}
+    if (!block && epicId) {
+        for (const item of repos) {
+            if (item.route) expectedRoutes[item.projectId] = routeIdentity({ ...item.route, epicId, repo: item.repo, integrationId: item.integration?.id ?? null })
+        }
+    }
+    const expectedRoute = repos[0] ? expectedRoutes[repos[0].projectId] : undefined
+    return { repos, expectedRoute, expectedRoutes, block, failed, retrying: query.isFetching, retry: () => void query.refetch() }
 }
 
 const repoPath = (epicId: string, projectId: string) => `/epics/${epicId}/integrations/${projectId}`

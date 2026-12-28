@@ -5,7 +5,7 @@ import { Epic, TaskDelivery, type IDeliveryContainment, type IDeliveryEvidence, 
 import { logger } from "@/lib/logger"
 import { telemetry } from "@/lib/telemetry/server"
 import { errorMessage } from "@/features/github/server/errors"
-import { activeIntegration, integrationRecordOf, mergedInto } from "../../integration/rules"
+import { activeIntegration, integrationRecordOf, mergedInto, presenceKey } from "../../integration/rules"
 import { parseBlockerKey } from "../../keys"
 import { saveDelivery } from "../delivery-store"
 import { targetBranchesByProject } from "../states"
@@ -99,7 +99,7 @@ type Presence = NonNullable<IDeliveryEvidence["presence"]>[number]
 /** O que a conferência de uma entrega concluiu, na forma fechada que a telemetria conta. */
 type Outcome = "confirmed" | "pending" | keyof typeof INVALID_REFERENCE | { failure: unknown }
 
-async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>, observation: string): Promise<Outcome> {
+async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>, observation: string, confirmed?: Map<string, string>): Promise<Outcome> {
     const { delivery, repo, active, all, target } = item
     const before = delivery.evidence ?? emptyEvidence()
     const found: IDeliveryContainment[] = []
@@ -169,6 +169,8 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
     })
     if (active && delivery.prs.some((pr) => mergedInto(pr, active))) await noteFirstMerges(item.taskId, (integration) => integration.id === active.id)
     if (failure) return failure
+    const key = presence && presenceKey(presence)
+    if (key) confirmed?.set(delivery.key, key)
     if (presence && !presence.ok) return presence.head ? "rewritten" : "missing"
     if (missing) return "missing"
     const integrated = !active || Boolean(presence?.ok) || known(active.id, active.branch)
@@ -180,7 +182,8 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
  * Atualiza a evidência das tarefas de épicos com integração e devolve as que o GitHub não deixou conferir. A falha fica
  * gravada na entrega. Cada entrega é uma medição.
  */
-export async function refreshEvidence(keys: readonly string[], observation = randomUUID()): Promise<Set<string>> {
+export async function refreshEvidence(keys: readonly string[], confirmed?: Map<string, string>): Promise<Set<string>> {
+    const observation = randomUUID()
     const failed = new Set<string>()
     const reader = createReader()
     const items = await pendingOf(keys)
@@ -190,7 +193,7 @@ export async function refreshEvidence(keys: readonly string[], observation = ran
     }
     for (const item of items) {
         const measured = telemetry.start("epics.integration.confirm")
-        const outcome = await refreshOne(item, reader, observation).catch((error: unknown): Outcome => {
+        const outcome = await refreshOne(item, reader, observation, confirmed).catch((error: unknown): Outcome => {
             logger.warn({ err: error }, "[epics] Entrega nas branches de integração não conferida")
             return { failure: error }
         })

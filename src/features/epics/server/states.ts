@@ -6,7 +6,7 @@ import { Project, type IProject } from "@/lib/db/models/Project"
 import { parseCentralConfig } from "@/features/agentic/logic"
 import { DEPENDENCY_REASONS } from "../constants"
 import { proofOf, type DeliveryProof } from "../delivery-proof"
-import { activeIntegration, awaitingFinal, integrationProofOf, integrationRecordOf } from "../integration/rules"
+import { activeIntegration, awaitingFinal, integrationProofOf, integrationRecordOf, presenceKey } from "../integration/rules"
 import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
 
 /**
@@ -30,7 +30,7 @@ export interface NodeState {
     /** Entrega na branch de integração do épico (OPE-289); `null` = o repositório herda da central. */
     integrated: DeliveryProof | null
     isolated?: boolean
-    observation?: string
+    confirmedPresence?: string
     checkedAt: Date | null
 }
 
@@ -86,7 +86,7 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
     const parentIds = [...new Set([...tasks.values()].flatMap((task) => (task.epicId ? [task.epicId] : [])))]
     const [targets, parents] = await Promise.all([targetBranchesByProject([...projectById.keys()]), parentIds.length ? Epic.find({ taskId: { $in: parentIds }, "integrations.0": { $exists: true } }).select({ taskId: 1, integrations: 1 }).lean() : []])
     const integrationsOf = new Map(parents.map((epic) => [epic.taskId, epic.integrations ?? []]))
-    const routes = parents.length ? await AgenticWorkbench.find({ taskId: { $in: ids } }).select({ taskId: 1, gitRoute: 1 }).lean() : []
+    const routes = ids.length ? await AgenticWorkbench.find({ taskId: { $in: ids } }).select({ taskId: 1, gitRoute: 1 }).lean() : []
     const frozen = new Map(routes.map((mesa) => [mesa.taskId, mesa.gitRoute?.mode ?? "inherited"]))
 
     const taskState = (task: LeanTask): NodeState => {
@@ -105,7 +105,7 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
         return {
             key: taskKey(id),
             isolated: frozen.has(id) ? frozen.get(id) === "isolated" : Boolean(integration),
-            observation: presence?.ok && presence.head && presence.observation === delivery?.observation ? presence.observation : undefined,
+            confirmedPresence: presence?.observation && presence.observation === delivery?.observation && !delivery?.evidence?.error ? presenceKey(presence) : undefined,
             task,
             project,
             issue,

@@ -126,7 +126,7 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
     const rows = startForecast(chosen.flatMap((id) => byTask.get(id)?.projectId ?? []), execution.centrals)
     const later = total(rows, "later")
     const routed = rows.map((row) => row.projectId)
-    const { block } = useStartRoute(execution.epicId, routed)
+    const { block, expectedRoutes, retry } = useStartRoute(execution.epicId, routed)
     const impeded = execution.tasks.flatMap((task) => (task.ineligible && EXPLAINED.has(task.ineligible) && !chosen.includes(task.taskId) && byTask.has(task.taskId) ? [{ node: byTask.get(task.taskId)!, reason: task.ineligible }] : []))
     return (
         <ConfirmDialog
@@ -140,12 +140,16 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
             confirmDisabled={Boolean(block)}
             onConfirm={() => {
                 if (!chosen.length) return onClose()
-                startTasks.mutate(chosen, {
+                if (block) return
+                startTasks.mutate({ taskIds: chosen, expectedRoutes }, {
                     onSuccess: () => {
                         onDone()
                         onClose()
                     },
-                    onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível iniciar as entregas")),
+                    onError: (error) => {
+                        retry()
+                        onFailure(apiErrorMessage(error, "Não foi possível iniciar as entregas"))
+                    },
                 })
             }}
         >

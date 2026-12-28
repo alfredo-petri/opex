@@ -159,6 +159,8 @@ describe('tarefa avulsa', () => {
     integrate()
     await mocks.models.workbench!.create({ taskId: a, gitRoute: { mode: 'isolated' }, pr: { state: 'open' } })
     await expect(assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    await mocks.models.task!.updateOne({ _id: a }, { $set: { epicId: null } })
+    await expect(assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
     await TaskDependency.updateOne({ taskId: outside }, { $set: { exception: { reason: 'liberar', by: 'local', at: new Date() } } })
     expect((await satisfied()).outside).toMatchObject({ satisfied: true, via: 'exception' })
   })
@@ -172,6 +174,25 @@ describe('tarefa avulsa', () => {
 })
 
 describe('branch que voltou a um ponto anterior', () => {
+  it('duas centrais podem confirmar em paralelo a mesma ponta, mas outra ponta exige nova conferência', async () => {
+    integrate()
+    const other = await scene.project('outro', 'o/outro')
+    const c = await scene.task('OPE-10', other, { epicId })
+    await depend(c, a)
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+    const [first, second] = await Promise.all([confirmBlockers(b), confirmBlockers(c)])
+    await expect(first!()).resolves.toBeUndefined()
+    await expect(second!()).resolves.toBeUndefined()
+    mocks.refs.commit(REPO, BRANCH, 'outra-ponta')
+    await refreshEvidence([`task:${a}`])
+    await expect(first!()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    const latest = await confirmBlockers(b)
+    mocks.refs.set(REPO, BRANCH, ['app-m1'])
+    await refreshEvidence([`task:${a}`])
+    await expect(latest!()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+  })
+
   it('recusa a rota antiga exibida antes da troca', async () => {
     const expected = routeIdentity((await prepareRoute(a)).route)
     integrate()
@@ -214,8 +235,10 @@ describe('branch que voltou a um ponto anterior', () => {
     mocks.refs.commit(REPO, BRANCH, 'entrega')
     await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
     await refreshEvidence([`task:${a}`])
+    const prior = await confirmBlockers(b)
     mocks.refs.denyAccess()
     await expect(confirmBlockers(b)).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    await expect(prior!()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
     expect((await satisfied()).inside.satisfied).toBe(true)
   })
   it('o merge antigo deixa de liberar as dependentes, e volta a liberar com a branch corrigida', async () => {

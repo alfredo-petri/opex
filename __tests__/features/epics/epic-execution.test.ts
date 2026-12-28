@@ -1506,7 +1506,13 @@ describe('pontos de entrada', () => {
 
   it('tela: iniciar as escolhidas e devolver a retirada à automação', async () => {
     const [a, b] = [await task('APP-2'), await task('APP-3')]
-    expect((await call(selectionRoute, { taskIds: [a] })).status).toBe(200)
+    const expectedRoutes = { [projectId]: JSON.stringify([epicId, null, REPO, 'inherited', 'main', 'main', 'main']) }
+    setCentral({ git: { baseBranch: 'develop', prTargetBranch: 'main' } })
+    expect((await call(selectionRoute, { taskIds: [a, b], expectedRoutes })).status).toBe(409)
+    expect(dispatchesOf(a)).toHaveLength(0)
+    expect(dispatchesOf(b)).toHaveLength(0)
+    setCentral({})
+    expect((await call(selectionRoute, { taskIds: [a], expectedRoutes })).status).toBe(200)
     expect(opened()).toEqual(['APP-2'])
     setCentral({ maxConcurrent: 1 })
     await automatic()

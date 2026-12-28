@@ -1554,7 +1554,6 @@ async function buildTurn(
         }
         const current = (await AgenticWorkbench.findById(id).select({ previewBuild: 1 }).lean())?.previewBuild ?? null
         let commands: { command: string; run: string }
-        // O script da prévia remota publica a branch, e isso atualiza um PR já aberto.
         if (remote && resumeJob === null) await assertPrRoute(await loadWorkbench(id))
         const mode=await verifyDelivery(await loadAll(id),remote?current?.attempt??undefined:undefined)
         if (remote) {
@@ -1598,6 +1597,8 @@ async function buildTurn(
                 maybeStarted,
                 // O Parar grava a intenção antes de abortar o turno: conferida aqui, nenhum comando sai depois dela.
                 beforeStart: async () => {
+                    // Cada envio pode publicar a branch, inclusive ao reconectar um job sem confirmação do host.
+                    if (remote && !resuming) await assertPrRoute(await loadWorkbench(id))
                     const allowed = await AgenticWorkbench.updateOne({ _id: doc._id, runState: "running", "previewBuild.job": jobId, stopRequestedAt: priorStop }, { $set: { heartbeatAt: new Date() } })
                     if (!allowed.matchedCount) controller.abort(new Error("Interrompido pelo usuário"))
                 },

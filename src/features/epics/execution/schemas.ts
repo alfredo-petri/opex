@@ -26,7 +26,11 @@ export type UpdateEpicExecutionInput = z.infer<typeof updateEpicExecutionSchema>
 
 export const pauseEpicExecutionSchema = z.object({ reason: z.string().trim().max(PAUSE_REASON_MAX, `Máximo de ${PAUSE_REASON_MAX} caracteres`).optional() })
 
-export const startEpicTasksSchema = z.object({ taskIds: z.array(taskId).min(1, "Escolha ao menos uma entrega").max(EPIC_MAX_CHILDREN) })
+export const startEpicTasksSchema = z.object({
+    taskIds: z.array(taskId).min(1, "Escolha ao menos uma entrega").max(EPIC_MAX_CHILDREN),
+    expectedRoutes: z.record(z.string(), z.string().min(1)),
+})
+export type StartEpicTasksInput = z.infer<typeof startEpicTasksSchema>
 
 /** `return` devolve à automação o card que o dono retirou; `retry` tenta abrir de novo a mesa que falhou; `release` libera a tarefa aprovada numa análise. */
 export const epicTaskExecutionSchema = z.object({ action: z.enum(["return", "retry", "release"]) })

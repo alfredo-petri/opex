@@ -41,6 +41,10 @@ export function integrationConflict(integration: Pick<IEpicIntegration, "branch"
 
 type IntegrationIdentity = Pick<IEpicIntegration, "id" | "branch" | "at">
 
+/** Duas conferências concluídas são equivalentes apenas para o mesmo commit na mesma ponta da integração. */
+export const presenceKey = (fact: { integrationId: string; sha: string; head: string | null; ok: boolean }) =>
+    fact.ok && fact.head ? JSON.stringify([fact.integrationId, fact.sha, fact.head]) : undefined
+
 /** O PR entrou direto na integração depois de ela ser configurada (antes disso, só a comparação dos commits comprova). */
 export const mergedInto = (pr: { state: string; baseRef: string; mergedAt: Date | string | null }, integration: IntegrationIdentity) => pr.state === "merged" && pr.baseRef === integration.branch && pr.mergedAt !== null && new Date(pr.mergedAt).getTime() >= new Date(integration.at).getTime()
 
