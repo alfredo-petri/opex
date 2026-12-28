@@ -1,5 +1,6 @@
 "use client"
 
+import type { ReactNode } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { Loader2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -24,12 +25,15 @@ interface ModelRoleSectionProps {
     pending?: boolean
     inheritLabel: string
     customLabel: string
+    /** Resumo do valor herdado, quando ele não é um só. */
+    inheritedSummary?: ReactNode
+    disabled?: boolean
     models: { data?: AiModelDto[]; isError?: boolean; isLoading: boolean; error?: unknown }
     onChange: (input: ModelVariantValue) => void
 }
 
 /** Uma etapa no popover de modelos: título do papel, "Etapa atual", indicador de gravação e os campos. */
-export function ModelRoleSection({ id, role, title, description, choice, current = false, pending = false, inheritLabel, customLabel, models, onChange }: ModelRoleSectionProps) {
+export function ModelRoleSection({ id, role, title, description, choice, current = false, pending = false, inheritLabel, customLabel, inheritedSummary, disabled, models, onChange }: ModelRoleSectionProps) {
     return (
         <AgentRoleSection
             id={id}
@@ -55,7 +59,7 @@ export function ModelRoleSection({ id, role, title, description, choice, current
                 </>
             }
         >
-            <RoleModelOverrideFields id={id} choice={choice} models={models} inheritLabel={inheritLabel} customLabel={customLabel} onChange={onChange} />
+            <RoleModelOverrideFields id={id} choice={choice} models={models} inheritLabel={inheritLabel} customLabel={customLabel} inheritedSummary={inheritedSummary} disabled={disabled} onChange={onChange} />
         </AgentRoleSection>
     )
 }

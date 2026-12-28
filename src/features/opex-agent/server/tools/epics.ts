@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { workbenchModelSchema } from "@/features/agentic/schemas"
 import { TASK_AGENTIC_FLOWS, TASK_PRIORITIES, TASK_TYPES } from "@/features/tasks/constants"
 import { COLUMN_ICON_KEYS } from "@/features/tasks/board"
 import { listTasks } from "@/features/tasks/server/service"
@@ -23,11 +24,12 @@ import { getEpicExecution } from "@/features/epics/server/execution/view"
 import { getEpicGraph } from "@/features/epics/server/graph-view"
 import { importEpicIssues } from "@/features/epics/server/import"
 import { checkEpicIntegration, configureIntegration, getEpicIntegrations, previewIntegration } from "@/features/epics/server/integration/service"
+import { getEpicModels, setEpicModel } from "@/features/epics/server/models"
 import { resumeOperation, startOperation } from "@/features/epics/server/operations"
 import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic, updateEpic } from "@/features/epics/server/service"
 import { syncEpic } from "@/features/epics/server/sync"
 import { applyTaskLinks } from "@/features/epics/server/task-links"
-import type { ConversionPreviewDto, EpicChildDto, EpicDetailDto, EpicOperationDto, EpicSummaryDto, TaskDependenciesDto } from "@/features/epics/types"
+import type { ConversionPreviewDto, EpicChildDto, EpicDetailDto, EpicModelsDto, EpicOperationDto, EpicSummaryDto, TaskDependenciesDto } from "@/features/epics/types"
 import { randomId } from "@/lib/random-id"
 import { defineTool, OpexToolError } from "./define"
 import { resolveBlockerKeys, resolveTask, resolveTaskIds, slimTask, taskRefSchema } from "./helpers"
@@ -191,6 +193,18 @@ async function executionResult(epicId: string, run: (epicId: string) => Promise<
     }
 }
 
+const slimModels = ({ code, editable, roles }: EpicModelsDto) => ({
+    epic: code,
+    editable,
+    roles: roles.map(({ role, choice, byCentral }) => ({
+        role,
+        definedInEpic: choice.overridden,
+        ...(choice.overridden ? { model: choice.model, variant: choice.variant } : {}),
+        // Sem valor próprio, é o que as mesas usam; com valor próprio, para onde a etapa volta.
+        inherited: byCentral ?? { ...choice.inherited, source: choice.inheritedSource },
+    })),
+})
+
 const newChildSchema = z.object({
     ref: taskRefSchema.optional().describe("Tarefa existente (código ou id) ou issue (dono/repo#N) a vincular; ausente = entrega nova"),
     key: z.string().regex(/^[\w-]{1,40}$/).optional().describe("Apelido da entrega nova, para as outras citarem em dependsOn (ex.: api)"),
@@ -338,6 +352,16 @@ const readTools = [
         description: "Como o épico está sendo conduzido: modo, limite em paralelo, estado (não iniciada, em execução, pausada), quantas tarefas estão executando, a ordem recomendada das próximas, por que cada uma das outras não pode começar e, em needsOwner, o que espera uma ação do dono (plano, pergunta, prévia, PR, falha...) com o link.",
         input: z.object({ epic: epicRef }),
         execute: async ({ epic }) => executionResult(await epicIdOf(epic), getEpicExecution),
+    }),
+    defineTool({
+        name: "get_epic_models",
+        group: "epics",
+        label: "Modelos por etapa do épico",
+        risk: "read",
+        description:
+            "Modelo e variante de cada etapa das mesas do épico: o definido no épico e o herdado, com a origem (central, global, refiner, adversary). Quando os projetos do épico têm centrais com valores diferentes, inherited traz uma linha por projeto. Modelo null = o padrão do agente. Precedência: mesa > épico > central > configuração global.",
+        input: z.object({ epic: epicRef }),
+        execute: async ({ epic }) => slimModels(await getEpicModels(await epicIdOf(epic))),
     }),
     defineTool({
         name: "preview_epic_conversion",
@@ -505,6 +529,17 @@ const writeTools = [
         input: z.object({ epic: epicRef, projectId: epicProjectId }),
         summarize: (input) => `Conferir a branch do épico ${input.epic} no GitHub`,
         execute: async ({ epic, projectId }) => ({ branches: slimBranches(await checkEpicIntegration(await epicIdOf(epic), projectId)) }),
+    }),
+    defineTool({
+        name: "set_epic_model",
+        group: "epics",
+        label: "Trocar modelo do épico",
+        risk: "write",
+        description:
+            "Define o modelo (e a variante) de uma etapa para todas as mesas do épico que não têm troca própria: refinement, planning, implementation, adversarial, build, pr ou fork. Vale a partir do próximo turno; o turno em andamento termina com o modelo atual. `model: null` volta a herdar da central. Só em épico ativo. Para uma mesa só, use set_workbench_model.",
+        input: workbenchModelSchema.extend({ epic: epicRef }),
+        summarize: (input) => (input.model ? `Usar ${input.model}${input.variant ? ` (${input.variant})` : ""} no papel ${input.role} das mesas do épico ${input.epic}` : `Voltar o papel ${input.role} do épico ${input.epic} ao modelo herdado`),
+        execute: async ({ epic, ...input }, context) => setEpicModel(await epicIdOf(epic), input, context.actorId, "agente"),
     }),
     defineTool({
         name: "pause_epic_execution",

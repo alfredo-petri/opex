@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   client: {
     session: {
+      message: { get: vi.fn(async () => ({ type: 'user', id: 'msg_anterior', time: { created: 100 } })) },
+      get: vi.fn(),
       fork: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -20,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     permission: { reply: vi.fn() },
   },
   runTurn: vi.fn(),
+  count: vi.fn(),
   publish: vi.fn(),
   publishAgentic: vi.fn(async () => undefined),
   loadCentral: vi.fn(),
@@ -54,6 +57,10 @@ vi.mock('@/lib/logger', () => {
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({ getOpencodeClient: vi.fn(async () => mocks.client) }))
 vi.mock('@/features/agentic/server/reconnect', () => ({ probeReconnect: mocks.probe }))
+vi.mock('@/lib/telemetry/server', async (original) => {
+  const { telemetry } = await original<typeof import('@/lib/telemetry/server')>()
+  return { telemetry: { ...telemetry, counter: (name: string) => name === 'opex_model_turns_total' ? mocks.count : telemetry.counter(name) } }
+})
 vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: mocks.runTurn, steerAgentTurn: mocks.steer }))
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -243,11 +250,66 @@ describe('chat durante a execução no fork', () => {
 })
 
 describe('modelos de fallback no fork', () => {
-  it('modelo falhou: a mensagem segue com o fallback do papel Fork da conversa (agente do Mode) e avisa', async () => {
+  it.each([true, false])('queda entre gravar e enviar o fallback exclui a resposta do modelo anterior (marco confirmado: %s)', async (confirmed) => {
+    const idle = Date.now() + 5000
+    if (confirmed) mocks.client.session.get.mockResolvedValueOnce({ time: { idle } })
+    else mocks.client.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
     mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' })
+    mocks.publishAgentic.mockImplementation(async () => {
+      if ((forks.docs[0]?.turnModel as { fallback?: boolean } | null)?.fallback) await new Promise<void>(() => {})
+    })
+    try {
+      const { id } = await openFork(await workbench(), 'Por que X?')
+      const doc = fork(id)!
+      await vi.waitFor(() => expect(doc.turnModel).toMatchObject({ model: 'openai/gpt-5', fallback: true }))
+      mocks.publishAgentic.mockResolvedValue(undefined)
+      mocks.active.delete(id)
+      doc.runOwner = { id: 'processo-antigo', preview: false }
+      await markLostFork(id)
+      if (confirmed) mocks.probe.mockImplementationOnce(async (_id, since) => idle >= since
+        ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
+      expect(await recoverFork(id)).toBe('nothing')
+      if (confirmed) expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, idle + 1)
+      else expect(mocks.probe).not.toHaveBeenCalled()
+      expect(mocks.runTurn).toHaveBeenCalledOnce()
+    } finally {
+      mocks.publishAgentic.mockResolvedValue(undefined)
+    }
+  })
+
+  it('retoma o fork pelo ID do fallback entregue após duas falhas de leitura', async () => {
+    mocks.client.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
+    mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' })
+      .mockImplementationOnce(() => new Promise(() => {}))
+    const { id } = await openFork(await workbench(), 'Por que X?')
+    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(2))
+    const doc = fork(id)!
+    const messageId = mocks.runTurn.mock.calls[1]![1].messageId
+    expect(messageId).toMatch(/^msg_/)
+    expect(doc.attemptMessageId).toBe(messageId)
+    mocks.active.delete(id)
+    doc.runOwner = { id: 'processo-antigo', preview: false }
+    await markLostFork(id)
+    mocks.client.session.message.get.mockResolvedValueOnce({ type: 'user', id: messageId, time: { created: 1234 } })
+    mocks.probe.mockResolvedValueOnce({ outcome: 'recovered', follow: true })
+    expect(await recoverFork(id)).toBe('resumed')
+    await settle(id)
+    expect(mocks.runTurn.mock.calls[2]![1]).toMatchObject({ attach: true, startedAt: 1234 })
+    expect(doc.runState).toBe('idle')
+  })
+
+  it('modelo falhou: a mensagem segue com o fallback do papel Fork da conversa (agente do Mode) e avisa', async () => {
+    mocks.client.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
+    mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
+    let active: unknown
     mocks.runTurn
       .mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'cota excedida', costUsd: 0, durationMs: 1, failure: 'model' })
-      .mockResolvedValueOnce({ outcome: 'succeeded', text: 'Resposta', message: null, costUsd: 0, durationMs: 1 })
+      .mockImplementationOnce(async () => {
+        active = forks.docs[0]!.turnModel
+        return { outcome: 'succeeded', text: 'Resposta', message: null, costUsd: 0, durationMs: 1 }
+      })
     const id = await workbench()
     const dto = await openFork(id, 'Por que X?')
     await settle(dto.id)
@@ -255,6 +317,9 @@ describe('modelos de fallback no fork', () => {
     expect(mocks.runTurn).toHaveBeenCalledTimes(2)
     const second = mocks.runTurn.mock.calls[1]![1] as { text: string; agent: unknown }
     expect(second.agent).toEqual({ agent: 'plan', model: 'openai/gpt-5', variant: null })
+    expect(active).toMatchObject({ fallback: true, model: 'openai/gpt-5', variant: null })
+    expect(mocks.client.session.get).toHaveBeenCalledTimes(2)
+    expect(fork(dto.id)).toMatchObject({ runState: 'idle', attemptSince: null })
     // OPE-127: o turno do fork desiste da cota/limite do provedor para seguir com o fallback.
     expect((mocks.runTurn.mock.calls[0]![1] as { providerLimit?: unknown }).providerLimit).toEqual({ maxWaitMs: 60_000, maxAttempts: 3 })
     expect(second.text).toContain('A resposta anterior não terminou (cota excedida). Retome de onde parou')
@@ -716,6 +781,25 @@ describe('OPE-281: fork que caiu com o reinício do Opex', () => {
     mocks.probe.mockResolvedValue({ outcome: 'attached', follow: true, message: null })
   })
   afterEach(() => vi.unstubAllEnvs())
+
+  it('reconecta com a escolha do envio e emite um único resultado na origem inicial', async () => {
+    const { taskEpicModels } = await import('@/features/epics/server/model-overrides')
+    const { telemetry } = await import('@/lib/telemetry/server')
+    const settings = vi.spyOn(telemetry, 'settings').mockReturnValue({ ...telemetry.settings(), enabled: true, sampleRate: 1 })
+    const { id } = await lostFork({ turnModel: { stage: 'fork', agent: 'plan', model: 'central/a', variant: 'high', source: 'central' } })
+    vi.mocked(taskEpicModels).mockResolvedValue({ fork: { model: 'epic/b', variant: null } })
+    try {
+      await markLostFork(id)
+      expect(await recoverFork(id)).toBe('resumed')
+      await settle(id)
+      expect(mocks.runTurn).toHaveBeenCalledOnce()
+      expect(mocks.runTurn.mock.calls[0]![1]).toMatchObject({ attach: true, agent: { model: 'central/a', variant: 'high' } })
+      expect(mocks.count.mock.calls.filter(([, value]) => value === 1)).toEqual([[{ role: 'fork', origin: 'central', result: 'ok' }, 1]])
+    } finally {
+      settings.mockRestore()
+      vi.mocked(taskEpicModels).mockResolvedValue({})
+    }
+  })
 
   it('acompanha a sessão existente sem reenviar a mensagem', async () => {
     const { id } = await lostFork()

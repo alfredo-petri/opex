@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { Activity, Archive, CheckCircle2, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Stethoscope, Workflow } from "lucide-react"
+import { Activity, Archive, CheckCircle2, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Settings2, Stethoscope, Workflow } from "lucide-react"
 import { ActionsMenu } from "@/components/ui/actions-menu"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -21,7 +21,7 @@ import { useEpicDetail, useEpicMutations } from "../../hooks/useEpics"
 import { useSaveEpic } from "../../hooks/useSaveEpic"
 import type { EpicDetailDto } from "../../types"
 import { CloseEpicDialog, type CloseEpicMode } from "../dialogs/CloseEpicDialog"
-import { EpicEditDialog } from "../dialogs/EpicEditDialog"
+import { EpicEditDialog, type EpicEditTab } from "../dialogs/EpicEditDialog"
 import { ReopenEpicDialog } from "../dialogs/ReopenEpicDialog"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
@@ -72,7 +72,7 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
     const { conclude, archive, reopen, reconcile, sync, importIssues } = useEpicMutations(epic.id)
     const { save, pending: saving } = useSaveEpic(epic)
     const [reopening, setReopening] = useState<"resume" | "add" | null>(null)
-    const [editing, setEditing] = useState(false)
+    const [editing, setEditing] = useState<EpicEditTab | null>(null)
     const [closing, setClosing] = useState<CloseEpicMode | null>(null)
     const { progress, status } = epic
     const active = status === "active"
@@ -127,7 +127,8 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
                             label={`Mais ações do épico ${epic.code}`}
                             triggerVariant="outline"
                             actions={[
-                                { key: "edit", label: "Editar épico", icon: Pencil, onSelect: () => setEditing(true) },
+                                { key: "edit", label: "Editar épico", icon: Pencil, onSelect: () => setEditing("general") },
+                                { key: "models", label: "Modelos por etapa", icon: Settings2, onSelect: () => setEditing("models") },
                                 ...(status === "archived" ? [] : [{ key: "archive", label: "Arquivar épico", icon: Archive, onSelect: () => setClosing("archive"), group: true }]),
                             ]}
                         />
@@ -150,13 +151,14 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
 
             <EpicEditDialog
                 epic={epic}
-                open={editing}
+                open={editing !== null}
+                initialTab={editing ?? "general"}
                 submitting={saving}
-                onClose={() => setEditing(false)}
+                onClose={() => setEditing(null)}
                 onSubmit={async (values) => {
                     try {
                         await save(values)
-                        setEditing(false)
+                        setEditing(null)
                     } catch {
                         // Toast já mostrado; o diálogo fica aberto.
                     }

@@ -100,9 +100,9 @@ describe('bloqueios da tela inicial', () => {
 
 describe('modelos da tela inicial', () => {
   it('o papel Refinamento usa o Agente Refinador como padrão', () => {
-    const choices = draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig('/x'), {}, { agent: 'plan', model: 'openai/gpt-5', variant: 'high' })
+    const choices = draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig('/x'), {}, {}, { agent: 'plan', model: 'openai/gpt-5', variant: 'high' })
     expect(choices.refinement).toMatchObject({ model: 'openai/gpt-5', variant: 'high', overridden: false, source: 'refiner' })
-    const changed = draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig('/x'), { refinement: { model: 'anthropic/opus', variant: null } }, { agent: 'plan', model: 'openai/gpt-5', variant: 'high' })
+    const changed = draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig('/x'), { refinement: { model: 'anthropic/opus', variant: null } }, {}, { agent: 'plan', model: 'openai/gpt-5', variant: 'high' })
     expect(changed.refinement).toMatchObject({ model: 'anthropic/opus', overridden: true, source: 'workbench', inherited: { model: 'openai/gpt-5', variant: 'high' } })
   })
 })

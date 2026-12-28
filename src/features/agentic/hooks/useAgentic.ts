@@ -7,10 +7,12 @@ import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
 import type { ApiResponse } from "@/lib/types/api"
 import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
+import { EPIC_UPDATED_EVENT } from "@/features/epics/constants"
+import type { EpicUpdatedEvent } from "@/features/epics/types"
 import { TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import { AGENTIC_UPDATED_EVENT, WORKBENCH_MODEL_ROLE_LABELS } from "../constants"
 import type { DockerBuildersDto } from "../docker-builders"
-import { isOtherWorkbenchQuery, workbenchEventTarget } from "../realtime-invalidation"
+import { changesEpicModels, isOtherWorkbenchQuery, workbenchEventTarget } from "../realtime-invalidation"
 import { dropTimelineCache } from "../timeline-cache"
 import { optimisticModelChoice, type WorkbenchAction } from "../logic"
 import type { AgenticSettings, CentralConfig, CreateCentralInput, FormReplyInput, PermissionReplyInput, SetWorkbenchStageInput, StartWorkbenchModelsInput, WorkbenchModelInput } from "../schemas"
@@ -351,7 +353,7 @@ export function useSetWorkbenchModel(workbench: WorkbenchDto) {
             setWorkbench(saved)
             const title = WORKBENCH_MODEL_ROLE_LABELS[input.role]
             const when = input.role === "fork" ? "vale a partir da próxima mensagem dos forks" : "vale a partir do próximo turno"
-            const inherited = input.role === "adversarial" ? "padrão do Agente Adversário" : "padrão da central"
+            const inherited = saved.models?.[input.role]?.source === "epic" ? "padrão do épico" : input.role === "adversarial" ? "padrão do Agente Adversário" : "padrão da central"
             toast.success(input.model ? `${title} trocado: ${when}` : `${title} de volta ao ${inherited}: ${when}`)
         },
     })
@@ -503,16 +505,30 @@ export function useAgenticRealtime(): void {
                 void queryClient.invalidateQueries({ queryKey: [AGENTIC_QUERY_KEY] }, { cancelRefetch: false })
                 return
             }
+            // Uma leitura anterior à consolidação ou ao fallback não pode vencer a troca do modelo ativo.
+            if (typeof payload === "object" && payload && "turnModelChanged" in payload && payload.turnModelChanged === true) {
+                const key = "forkId" in payload ? agenticKey("forks", target.workbenchId) : agenticKey("workbench", target.taskId)
+                void queryClient.cancelQueries({ queryKey: key, exact: true })
+                void queryClient.invalidateQueries({ queryKey: key, exact: true })
+                return
+            }
             void queryClient.invalidateQueries({ queryKey: [AGENTIC_QUERY_KEY], predicate: (query) => !isOtherWorkbenchQuery(query.queryKey, target, query.state.data) }, { cancelRefetch: false })
             void queryClient.invalidateQueries({ queryKey: [AGENTIC_QUERY_KEY], predicate: (query) => isOtherWorkbenchQuery(query.queryKey, target, query.state.data), refetchType: "none" })
         }
         // A fila muda quando tarefas mudam de coluna (mesmo sem abrir mesa): recarrega só a fila.
         const queueHandler = () => void queryClient.invalidateQueries({ queryKey: agenticKey("queue") }, { cancelRefetch: false })
+        // Mesas e forks que herdam do épico mostram o modelo dele (OPE-292). O evento não diz quais tarefas mudaram.
+        const epicHandler = (event: EpicUpdatedEvent) => {
+            if (!changesEpicModels(event)) return
+            for (const kind of ["workbench", "forks"]) void queryClient.invalidateQueries({ queryKey: agenticKey(kind) }, { cancelRefetch: false })
+        }
         channel.bind(AGENTIC_UPDATED_EVENT, handler)
         channel.bind(TASKS_UPDATED_EVENT, queueHandler)
+        channel.bind(EPIC_UPDATED_EVENT, epicHandler)
         return () => {
             channel.unbind(AGENTIC_UPDATED_EVENT, handler)
             channel.unbind(TASKS_UPDATED_EVENT, queueHandler)
+            channel.unbind(EPIC_UPDATED_EVENT, epicHandler)
             releaseChannel(name)
         }
     }, [queryClient])

@@ -1,8 +1,17 @@
 import { runModelChain } from "@nandobfer/integracoes/ia/agents"
+import type { OpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
 import type { TurnResult } from "@/lib/ai/opencode-run"
 import { modelChain } from "../logic"
 import type { AgentConfig } from "../schemas"
 import { describeModel } from "./models"
+
+/** Sem horário anterior no OpenCode, a retomada confere o ID enviado com o prompt. */
+export async function nextAttemptStart(client: OpencodeClient, sessionId: string): Promise<number | null> {
+    const read = async () => client.session.get({ sessionID: sessionId })
+    const previous = await read().catch(() => read()).catch(() => null)
+    const idle = previous?.time?.idle
+    return typeof idle === "number" && idle > 0 ? idle + 1 : null
+}
 
 /**
  * Modelos de fallback de um turno da mesa ou do fork: roda o turno com o modelo principal e, se o

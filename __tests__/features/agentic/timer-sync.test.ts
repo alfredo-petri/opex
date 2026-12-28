@@ -32,6 +32,8 @@ vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: asyn
 vi.mock('@/features/agentic/server/centrals', () => ({ loadCentral: async () => ({ config: (await import('@/features/agentic/schemas')).defaultCentralConfig('/x') }) }))
 vi.mock('@/features/agentic/server/hub', () => ({ isWorkbenchActive: (id: string) => mocks.active.has(id) }))
 
+import { holdTurnAgent, releaseTurnAgent } from '@/features/agentic/server/turn-agent'
+import { taskEpicModels } from '@/features/epics/server/model-overrides'
 import { closeOrphanWorkPeriods, syncWorkbenchTimer } from '@/features/agentic/server/timer-sync'
 
 const workbench = (overrides: Record<string, unknown> = {}) => ({
@@ -64,6 +66,24 @@ describe('syncWorkbenchTimer', () => {
     )
     expect(mocks.touch).toHaveBeenCalledWith('wb-1', expect.objectContaining({ stage: 'implementing', agent: 'build' }))
     expect(mocks.end).not.toHaveBeenCalled()
+  })
+
+  it('OPE-292: o período mantém o modelo com que a etapa começou; o do épico só entra na próxima', async () => {
+    const lastModel = () => (mocks.touch.mock.calls.at(-1) as unknown as [string, { model: string | null }])[1].model
+    vi.mocked(taskEpicModels).mockResolvedValue({ implementation: { model: 'epic/new', variant: null }, build: { model: 'epic/new', variant: null } })
+    try {
+      mocks.doc = workbench()
+      mocks.active.add('wb-1')
+      holdTurnAgent('wb-1', 'implementing', { agent: 'build', model: 'central/old' })
+      await syncWorkbenchTimer('wb-1')
+      expect(lastModel()).toBe('central/old')
+      mocks.doc = workbench({ stage: 'building' })
+      await syncWorkbenchTimer('wb-1')
+      expect(lastModel()).toBe('epic/new')
+    } finally {
+      releaseTurnAgent('wb-1')
+      vi.mocked(taskEpicModels).mockResolvedValue({})
+    }
   })
 
   it('esperando o usuário: fecha o período (pausa)', async () => {

@@ -122,6 +122,8 @@ vi.mock('@/features/epics/server/deliveries', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>
   return { ...actual, recordWorkbenchMerge: vi.fn(async () => undefined) }
 })
+// Modelos por etapa do épico (OPE-292): a tarefa não herda nada de épico por padrão. Os testes dela usam `vi.unmock`.
+vi.mock('@/features/epics/server/model-overrides', () => ({ epicModels: vi.fn(async () => ({})), taskEpicModels: vi.fn(async () => ({})) }))
 // O Framer Motion usa as animações nativas do happy-dom: quando um componente desmonta no meio
 // da animação, o cancelamento rejeita uma promise fora do teste ("AbortError: The animation
 // was canceled.") e o Vitest derruba o run inteiro. `skipAnimations` faz o motion ir direto ao

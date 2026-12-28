@@ -18,11 +18,13 @@ export function pendingRoleOf(mutation: { isPending: boolean; variables?: { role
 
 export const pendingText = (role: WorkbenchModelRole | null) => (role ? `Alterando: ${WORKBENCH_MODEL_ROLE_INFO[role].label}` : null)
 
-/** Opção de herdar por papel: Refinamento e Agente Adversário herdam da aba do agente; os demais, da central. */
+/** Opção de herdar por papel, sem modelo do épico: Refinamento e Agente Adversário herdam da aba do agente; os demais, da central. */
 const INHERIT_LABELS: Partial<Record<WorkbenchModelRole, string>> = {
     refinement: "Padrão do Agente Refinador",
     adversarial: "Padrão do Agente Adversário",
 }
+
+export const inheritLabelOf = (role: WorkbenchModelRole) => INHERIT_LABELS[role] ?? "Padrão da central"
 
 interface WorkbenchModelSectionsProps {
     /** Modelos efetivos por papel (`null` = central ilegível: nenhuma seção). */
@@ -60,7 +62,7 @@ export function WorkbenchModelSections({ choices, models, idPrefix, currentRole 
                     choice={choice}
                     current={role === currentRole}
                     pending={pendingRole === role}
-                    inheritLabel={INHERIT_LABELS[role] ?? "Padrão da central"}
+                    inheritLabel={choice.inheritedSource === "epic" ? "Padrão do épico" : inheritLabelOf(role)}
                     customLabel="Personalizar nesta mesa"
                     models={models}
                     onChange={(input) => onChange(role, input)}

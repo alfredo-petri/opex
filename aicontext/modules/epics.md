@@ -1,4 +1,4 @@
-# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-289)
+# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-289, OPE-292)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -21,6 +21,7 @@ o GitHub recebe a filiação (sub-issues) e os bloqueios (`blocked by`). Código
 - **Épico ativo sempre tem coluna.** A coluna e o épico têm a mesma identidade (nome, cor e ícone): editar um lado atualiza o
   outro. A coluna de um épico não pode ser excluída pelo quadro (409 `COLUMN_OF_EPIC`).
   O diálogo de edição (`EpicEditDialog`) cabe na altura da janela: os campos rolam e o título e as ações ficam sempre visíveis.
+  Tem as abas **Geral** (gravada no Salvar) e **Modelos por etapa** (ver a seção); trocar de aba não perde o rascunho da Geral.
 - As gravações que conferem ciclo e filiação passam pela trava `epic_locks`, no banco e com prazo, porque a prévia e a
   produção usam a mesma base (409 `EPIC_LOCKED`). Na troca de bloqueadoras, as novas entram antes de as antigas saírem: a
   tarefa nunca aparece livre no meio. Mudança de vínculo não altera o `updatedAt` da tarefa: ela não pode
@@ -375,6 +376,30 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
 - **Critério de entrega** fixo: a mesma prova do portão (na branch do épico, quando o repositório tem uma, ou no destino da central).
 - Épico anterior à OPE-274 não tem o campo: `executionOf` aplica os padrões na leitura, sem migração.
 
+### Modelos por etapa (`epics.modelOverrides`, OPE-292)
+
+- O épico define modelo e variante por etapa (Refinamento, Planejamento, Implementação, Agente Adversário, Build e ambiente, Pull
+  Request e Fork da conversa) para as mesas das entregas. **Mesa > Épico > Central > Padrão**; a regra e o momento da leitura
+  estão em `modules/agentic-dev.md`, "Trocar o modelo na mesa e no fork". Agente e fallbacks continuam os do papel.
+- O valor é **herdado, não copiado**: trocar no épico vale para as mesas novas e para o próximo turno das abertas que não têm
+  troca própria. O turno em andamento não muda. Voltar a herdar apaga só aquela etapa. Etapa ausente = herda (sem migração).
+- O Refinamento do épico também vale para o refinamento iniciado pela página da tarefa, sem mesa.
+- O **Guia da entrega** fica de fora: segue a central, mesmo quando herda o modelo do Pull Request.
+- **Tela** (`EpicModelsTab`, aba do Editar épico): cada troca é gravada na hora, com resposta otimista e reversão só daquela etapa
+  na falha. Atalhos **Modelos por etapa** nas ações da raiz do grafo (e na folha do celular) e no painel da raiz. O Agente
+  Adversário só aparece quando revisa alguma central do épico ou já tem modelo salvo.
+- Se modelo, variante ou origem divergem, a tela mostra uma linha por projeto (`byCentral`). `agentic-updated` da central
+  ou das configurações dos agentes atualiza a herança com a aba aberta.
+- Definir um modelo exige validação no OpenCode (409 se desconectado). Remover a escolha dispensa conexão.
+  O PUT e `set_epic_model` confirmam a etapa gravada (`epic`, `role`, `definedInEpic`, `model`, `variant`).
+  A tela consulta o resumo separadamente; falha nessa leitura preserva a troca confirmada, avisa que a herança
+  pode estar desatualizada e permite tentar novamente sem repetir a gravação.
+- Épico concluído ou arquivado: a aba é só para consulta (409 `EPIC_NOT_ACTIVE` ao gravar), mas os modelos continuam valendo para
+  as mesas que ficaram abertas.
+- Servidor: `server/model-overrides.ts` (leitura do turno, sem importar o fluxo da mesa) e `server/models.ts` (consulta e gravação,
+  uma etapa por vez dentro da trava). Audita na entidade `Epico` e publica `epic-updated` com `change: "models"`, que relê mesas e
+  forks e **não** reavalia a execução.
+
 ### Estado e encaminhamentos
 
 - `execution.state`: `idle`, `running` ou `paused`, com quem decidiu, quando e o motivo.
@@ -484,6 +509,7 @@ Nos contadores, nunca ids de tarefa ou épico nem textos.
 | `POST/PUT/DELETE /api/epics/[id]/children` | Vincula (`transfer` confirma) · reordena · desvincula |
 | `POST /api/epics/[id]/import` | Traz issues para o épico |
 | `POST /api/epics/[id]/{conclude,reopen,archive}` | Ciclo de vida |
+| `GET/PUT /api/epics/[id]/models` | Modelos por etapa, com o herdado e a origem · grava uma etapa (`{ role, model, variant }`; `model: null` volta a herdar) |
 | `GET/PATCH /api/epics/[id]/execution` | Situação da execução · modo, limite e fluxo |
 | `POST /api/epics/[id]/execution/{start,pause,resume}` | Inicia · pausa (motivo opcional) · retoma a execução automática |
 | `POST /api/epics/[id]/execution/selection` | Inicia as entregas escolhidas (`taskIds`) |
@@ -524,5 +550,6 @@ envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconcilia
 `wizard-draft` e `epic-wizard`. Do grafo: `graph-rules`, `graph-view` (leituras), `graph-draft`, `epic-gallery`,
 `epic-graph-screen`, `graph-metrics`, `epic-evolution` (análises, propostas e lugar no desenho), `epic-health-screen`, `epic-cycles` (regras
 e estado de desenvolvimento) e `epic-cycles-screen`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
-simulada, e um caso por gatilho), `epic-metrics`, `epic-execution-screen`, `epic-execution-actions` e `epic-mobile-screen` (a página no celular); os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. Da branch de integração: `epic-integration-rules`, `-service`, `-delivery`,
+simulada, e um caso por gatilho), `epic-metrics`, `epic-execution-screen`, `epic-execution-actions` e `epic-mobile-screen` (a página no celular). Dos modelos: `epic-models` (serviço), `epic-models-tab` e
+`__tests__/features/agentic/epic-model-inheritance` (precedência); os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. Da branch de integração: `epic-integration-rules`, `-service`, `-delivery`,
 `-flow`, `-telemetry` e `-screen`, mais `agentic/git-route` e `agentic/workflow-git-route` (mesa e varredura do PR). O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`; branches, commits e CI em `fake-refs.ts`. Fora desses testes, o `setup.ts` deixa as mesas sem rota.

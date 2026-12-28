@@ -224,7 +224,7 @@ export const workbenchTools: OpexTool[] = [
         label: "Trocar modelo da mesa",
         risk: "write",
         description:
-            "Troca o modelo (e a variante) de um papel da mesa: planning, implementation, adversarial (Agente Adversário: base é o modelo da aba Agente Adversário), build, pr ou fork (forks desta mesa, exceto os que têm modelo próprio). Precedência: mesa > central > configuração global (no adversarial, mesa > aba do Agente Adversário). Vale a partir do próximo turno; `model: null` volta ao modelo configurado na central (no adversarial, ao da aba do agente).",
+            "Troca o modelo (e a variante) de um papel da mesa: refinement (Agente Refinador), planning, implementation, adversarial (Agente Adversário: base é o modelo da aba Agente Adversário), build, pr ou fork (forks desta mesa, exceto os que têm modelo próprio). Precedência: mesa > épico da tarefa > central > configuração global (no refinement e no adversarial, mesa > épico > aba do agente). Vale a partir do próximo turno; `model: null` volta ao modelo herdado. Para trocar em todas as mesas de um épico, use set_epic_model.",
         input: workbenchModelSchema.extend({ workbenchId }),
         summarize: (input) => (input.model ? `Trocar o modelo do papel ${input.role} para ${input.model}` : `Voltar o papel ${input.role} ao modelo padrão`),
         execute: async ({ workbenchId: id, ...input }) => slimWorkbench(await setWorkbenchModel(id, input)),

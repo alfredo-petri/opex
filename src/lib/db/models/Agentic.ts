@@ -114,6 +114,17 @@ export interface IModelOverride {
     variant: string | null
 }
 
+/** Modelo solicitado no turno do agente em andamento (OPE-292): não muda com trocas feitas durante ele. */
+export interface ITurnModel {
+    fallback?: boolean
+    stage: string
+    agent: string | null
+    model: string | null
+    variant: string | null
+    /** Nível que definiu o modelo (`ModelSourceDto`). */
+    source: string
+}
+
 export interface IForkNote {
     forkId: string
     number: number
@@ -190,6 +201,9 @@ export interface IAgenticWorkbench {
      * daqui, para não aplicar a uma etapa o resultado da anterior; ausente em mesas antigas = `turnStartedAt`.
      */
     stepStartedAt?: Date | null
+    /** Marco para a sessão; ausente em mesas antigas, null se a tentativa não puder ser confirmada. */
+    attemptSince?: number | null
+    attemptMessageId?: string | null
     runOwner?: IRunOwner | null
     restart?: IRestartMark | null
     /** Etapa cuja rodada (Adversário ou Sentinela) já foi refeita depois de um reinício: refaz uma vez só. */
@@ -285,6 +299,7 @@ export interface IAgenticWorkbench {
     forkSeq: number
     /** Modelo/variante trocados na mesa por papel (planning, implementation, build, pr); ausente = modelo do papel. */
     modelOverrides?: Partial<Record<string, IModelOverride>> | null
+    turnModel?: ITurnModel | null
     /** Resumos de forks integrados ao contexto da conversa principal. */
     forkNotes: IForkNote[]
     /** `false` quando os resumos não puderam ser gravados como instrução da sessão: vão no próximo prompt. */
@@ -339,6 +354,8 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         lastPrompt: { type: Schema.Types.Mixed, default: null },
         turnStartedAt: { type: Date, default: null },
         stepStartedAt: { type: Date, default: null },
+        attemptSince: Number,
+        attemptMessageId: String,
         runOwner: { type: Schema.Types.Mixed, default: null },
         restart: { type: Schema.Types.Mixed, default: null },
         restartRedo: { type: Schema.Types.Mixed, default: null },
@@ -374,6 +391,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         pendingTurn: { type: Schema.Types.Mixed, default: null },
         forkSeq: { type: Number, default: 0 },
         modelOverrides: { type: Schema.Types.Mixed, default: null },
+        turnModel: { type: Schema.Types.Mixed, default: null },
         forkNotes: { type: [Schema.Types.Mixed] as unknown as IForkNote[], default: [] },
         forkNotesSynced: { type: Boolean, default: true },
         forksDonePrompt: { type: Schema.Types.Mixed, default: null },
@@ -440,6 +458,9 @@ export interface IAgenticFork {
     pendingModeNote?: string | null
     /** Modelo/variante trocados neste fork; `null` = modelo do papel Fork da conversa. */
     modelOverride?: IModelOverride | null
+    turnModel?: ITurnModel | null
+    attemptSince?: number | null
+    attemptMessageId?: string | null
     /** Etapa da mesa quando o fork foi aberto. */
     forkedFromStage: string
     /** Resumo proposto para integração (em revisão enquanto `integrating`). */
@@ -481,7 +502,10 @@ const AgenticForkSchema = new Schema<IAgenticFork>(
         readOnly: { type: Boolean, default: false },
         pendingModeNote: { type: String, default: null },
         modelOverride: { type: Schema.Types.Mixed, default: null },
+        turnModel: { type: Schema.Types.Mixed, default: null },
         forkedFromStage: { type: String, required: true },
+        attemptSince: Number,
+        attemptMessageId: String,
         summary: { type: String, default: null },
         integration: { type: Schema.Types.Mixed, default: null },
         lastPrompt: { type: Schema.Types.Mixed, default: null },

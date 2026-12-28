@@ -17,7 +17,7 @@ export interface LinkedWorkbench {
     id: string
     centralId: string
     stage: WorkbenchStage
-    /** Troca do "Modelo do Refinamento" feita na mesa (`null` = modelo do Agente Refinador). */
+    /** Troca do "Modelo do Refinamento" feita na mesa (`null` = modelo do épico ou do Agente Refinador). */
     refinementModel: ModelOverride | null
 }
 

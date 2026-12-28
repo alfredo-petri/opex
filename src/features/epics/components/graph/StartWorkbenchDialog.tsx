@@ -84,6 +84,8 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
                         <PanelField label="Modelo">
                             <StartWorkbenchModelSettings
                                 central={central}
+                                taskId={task.id}
+                                epicId={detail.data ? (detail.data.epicId ?? null) : undefined}
                                 settings={settings.data.settings}
                                 overrides={modelOverrides}
                                 onChange={(role, input) =>

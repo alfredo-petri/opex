@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { AGENTIC_UPDATED_EVENT } from "@/features/agentic/constants"
+import { publishAppEvent } from "@/lib/pusher/channels"
 import { assertCatalog, availability, loadFeature, persistFeature } from "@/features/ai/server/settings"
 import type { AiFeatureAvailability } from "@/features/ai/types"
 import type { AdversaryAgent } from "@/features/agentic/logic"
@@ -53,6 +55,7 @@ export async function saveAdversarialSettings(input: AdversarialSettings, actorI
     await assertCatalog({ enabled: next.enabled, provider: "opencode", model: next.agent.model, agent: next.agent.agent, variant: next.agent.variant, temperature: null, maxOutputTokens: null }, next.agent.fallbacks ?? [])
     const before = await loadAdversarialSettings()
     await persistFeature(ADVERSARIAL_FEATURE, next, actorId, before)
+    await publishAppEvent(AGENTIC_UPDATED_EVENT, { scope: "settings" }).catch(() => undefined)
     return getAdversarialSettings()
 }
 

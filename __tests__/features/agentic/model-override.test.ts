@@ -38,8 +38,8 @@ describe('troca de modelo: regras', () => {
     const doc = { modelOverrides: { pr: { model: 'openai/o3', variant: null }, lixo: { model: 'x' } } }
     expect(workbenchOverrides(doc)).toEqual({ pr: { model: 'openai/o3', variant: null } })
     const config = defaultCentralConfig('/home/u/app')
-    expect(workbenchTurnAgent(DEFAULT_AGENTIC_SETTINGS, config, doc, 'pr')).toEqual({ agent: 'build', model: 'openai/o3', variant: null, fallbacks: [] })
-    expect(workbenchTurnAgent(DEFAULT_AGENTIC_SETTINGS, config, doc, 'planning')).toEqual({ ...DEFAULT_AGENTIC_SETTINGS.agents.planning, fallbacks: [] })
+    expect(workbenchTurnAgent(DEFAULT_AGENTIC_SETTINGS, config, doc, 'pr', {})).toEqual({ agent: 'build', model: 'openai/o3', variant: null, fallbacks: [] })
+    expect(workbenchTurnAgent(DEFAULT_AGENTIC_SETTINGS, config, doc, 'planning', {})).toEqual({ ...DEFAULT_AGENTIC_SETTINGS.agents.planning, fallbacks: [] })
   })
 
   it('etapa inicial: resolve os papéis como a mesa e aplica as trocas locais com o herdado e a origem', () => {
@@ -47,15 +47,15 @@ describe('troca de modelo: regras', () => {
     const settings = { ...DEFAULT_AGENTIC_SETTINGS, agents: { ...DEFAULT_AGENTIC_SETTINGS.agents, planning: { agent: 'plan', model: 'anthropic/opus', variant: 'high' } } }
     const central = { agents: { ...config.agents, implementation: { agent: null, model: 'openai/o3', variant: 'high' } } }
 
-    expect(draftWorkbenchModels(settings, config, {})).toMatchObject({
+    expect(draftWorkbenchModels(settings, config, {}, {})).toMatchObject({
       planning: { model: 'anthropic/opus', variant: 'high', overridden: false, source: 'global' },
       implementation: { model: null, overridden: false, source: 'global' },
       pr: { overridden: false, source: 'global' },
     })
     // A central personalizada já vale como herdado antes de qualquer troca na tela.
-    expect(draftWorkbenchModels(settings, central, {}).implementation).toMatchObject({ model: 'openai/o3', variant: 'high', overridden: false, source: 'central' })
+    expect(draftWorkbenchModels(settings, central, {}, {}).implementation).toMatchObject({ model: 'openai/o3', variant: 'high', overridden: false, source: 'central' })
     // Troca local: mesma regra da mesa (`source: workbench`), com o valor e a origem herdados.
-    expect(draftWorkbenchModels(settings, central, { implementation: { model: 'openai/gpt-5', variant: null } }).implementation).toMatchObject({
+    expect(draftWorkbenchModels(settings, central, { implementation: { model: 'openai/gpt-5', variant: null } }, {}).implementation).toMatchObject({
       model: 'openai/gpt-5',
       variant: null,
       overridden: true,
@@ -68,8 +68,8 @@ describe('troca de modelo: regras', () => {
   it('Agente Adversário (OPE-187): só entra com o agente da aba; herda dele e a troca local vira da mesa', () => {
     const config = defaultCentralConfig('/home/u/app')
     const adversary = { agent: 'review', model: 'openai/gpt-5', variant: 'high', fallbacks: [] }
-    expect(draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, config, {})).not.toHaveProperty('adversarial')
-    expect(draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, config, {}, null, adversary).adversarial).toEqual({
+    expect(draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, config, {}, {})).not.toHaveProperty('adversarial')
+    expect(draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, config, {}, {}, null, adversary).adversarial).toEqual({
       model: 'openai/gpt-5',
       variant: 'high',
       overridden: false,
@@ -77,7 +77,7 @@ describe('troca de modelo: regras', () => {
       source: 'adversary',
       inheritedSource: 'adversary',
     })
-    expect(draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, config, { adversarial: { model: 'anthropic/opus', variant: null } }, null, adversary).adversarial).toMatchObject({
+    expect(draftWorkbenchModels(DEFAULT_AGENTIC_SETTINGS, config, { adversarial: { model: 'anthropic/opus', variant: null } }, {}, null, adversary).adversarial).toMatchObject({
       model: 'anthropic/opus',
       variant: null,
       overridden: true,
@@ -87,7 +87,7 @@ describe('troca de modelo: regras', () => {
     expect(roleModelSource(config, 'adversarial')).toBe('adversary')
     const doc = { modelOverrides: { adversarial: { model: 'anthropic/opus', variant: 'low' } } }
     expect(workbenchOverrides(doc)).toEqual({ adversarial: { model: 'anthropic/opus', variant: 'low' } })
-    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, config, doc, 'adversarial', null, adversary)).toMatchObject({ model: 'anthropic/opus', variant: 'low', source: 'workbench', inherited: { model: 'openai/gpt-5', variant: 'high' } })
+    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, config, doc, 'adversarial', {}, null, adversary)).toMatchObject({ model: 'anthropic/opus', variant: 'low', source: 'workbench', inherited: { model: 'openai/gpt-5', variant: 'high' } })
   })
 
   it('descrição do modelo', () => {
@@ -106,7 +106,7 @@ describe('troca de modelo: regras', () => {
     const config = defaultCentralConfig('/home/u/app')
     const central = { agents: { ...config.agents, implementation: { agent: null, model: 'openai/o3', variant: 'high' } } }
     const doc = { modelOverrides: { implementation: { model: 'openai/gpt-5', variant: null } } }
-    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, central, doc, 'implementation')).toEqual({
+    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, central, doc, 'implementation', {})).toEqual({
       model: 'openai/gpt-5',
       variant: null,
       overridden: true,
@@ -114,24 +114,24 @@ describe('troca de modelo: regras', () => {
       source: 'workbench',
       inheritedSource: 'central',
     })
-    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, central, { modelOverrides: null }, 'implementation')).toMatchObject({ model: 'openai/o3', variant: 'high', overridden: false, source: 'central' })
-    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, central, doc, 'pr')).toMatchObject({ overridden: false, source: 'global' })
+    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, central, { modelOverrides: null }, 'implementation', {})).toMatchObject({ model: 'openai/o3', variant: 'high', overridden: false, source: 'central' })
+    expect(workbenchModelChoice(DEFAULT_AGENTIC_SETTINGS, central, doc, 'pr', {})).toMatchObject({ overridden: false, source: 'global' })
   })
 
   it('papel Fork da mesa: não muda os turnos da conversa principal; é a base dos forks (fork > mesa > central > global)', () => {
     const config = defaultCentralConfig('/home/u/app')
     const doc = { modelOverrides: { fork: { model: 'openai/gpt-5', variant: 'high' } } }
-    expect(workbenchTurnAgent(DEFAULT_AGENTIC_SETTINGS, config, doc, 'fork')).toEqual({ ...DEFAULT_AGENTIC_SETTINGS.agents.fork, fallbacks: [] })
-    expect(forkBaseAgent(DEFAULT_AGENTIC_SETTINGS, config, doc)).toMatchObject({ model: 'openai/gpt-5', variant: 'high' })
-    expect(forkBaseAgent(DEFAULT_AGENTIC_SETTINGS, config, null)).toMatchObject({ model: DEFAULT_AGENTIC_SETTINGS.agents.fork.model })
-    expect(forkModelChoice(DEFAULT_AGENTIC_SETTINGS, config, doc, { modelOverride: null })).toMatchObject({ model: 'openai/gpt-5', overridden: false, source: 'workbench', inheritedSource: 'workbench' })
-    expect(forkModelChoice(DEFAULT_AGENTIC_SETTINGS, config, doc, { modelOverride: { model: 'openai/o3', variant: null } })).toMatchObject({
+    expect(workbenchTurnAgent(DEFAULT_AGENTIC_SETTINGS, config, doc, 'fork', {})).toEqual({ ...DEFAULT_AGENTIC_SETTINGS.agents.fork, fallbacks: [] })
+    expect(forkBaseAgent(DEFAULT_AGENTIC_SETTINGS, config, doc, {})).toMatchObject({ model: 'openai/gpt-5', variant: 'high' })
+    expect(forkBaseAgent(DEFAULT_AGENTIC_SETTINGS, config, null, {})).toMatchObject({ model: DEFAULT_AGENTIC_SETTINGS.agents.fork.model })
+    expect(forkModelChoice(DEFAULT_AGENTIC_SETTINGS, config, doc, { modelOverride: null }, {})).toMatchObject({ model: 'openai/gpt-5', overridden: false, source: 'workbench', inheritedSource: 'workbench' })
+    expect(forkModelChoice(DEFAULT_AGENTIC_SETTINGS, config, doc, { modelOverride: { model: 'openai/o3', variant: null } }, {})).toMatchObject({
       model: 'openai/o3',
       overridden: true,
       source: 'fork',
       inherited: { model: 'openai/gpt-5', variant: 'high' },
     })
-    expect(forkModelChoice(DEFAULT_AGENTIC_SETTINGS, config, { modelOverrides: null }, { modelOverride: null })).toMatchObject({ source: 'global' })
+    expect(forkModelChoice(DEFAULT_AGENTIC_SETTINGS, config, { modelOverrides: null }, { modelOverride: null }, {})).toMatchObject({ source: 'global' })
   })
 
   it('escolha otimista: troca vira o nível; voltar ao padrão usa o herdado e a origem herdada', () => {

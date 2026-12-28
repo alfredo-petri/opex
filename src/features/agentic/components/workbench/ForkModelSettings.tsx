@@ -6,7 +6,7 @@ import { useSetForkModel } from "../../hooks/useForks"
 import type { ForkDto, WorkbenchDto } from "../../types"
 import { ModelRoleSection } from "./ModelRoleSection"
 import { ModelSettingsControl } from "./ModelSettingsControl"
-import { MODEL_SOURCE_LABELS } from "./model-settings"
+import { modelTexts } from "./model-settings"
 import { WorkbenchModelSections, pendingRoleOf, pendingText } from "./WorkbenchModelSections"
 
 const FORK_HIDDEN_ROLES = ["adversarial"] as const
@@ -14,7 +14,7 @@ const FORK_HIDDEN_ROLES = ["adversarial"] as const
 /**
  * Modelo do fork na barra do fork: texto do modelo/variante em uso e o botão de configuração com o
  * mesmo popover da mesa, começando por "Este fork" (troca só deste fork) e seguido das etapas da
- * mesa (inclusive o Fork da mesa, base de todos os forks dela; sem o Agente Adversário). Precedência: fork > mesa > central > global.
+ * mesa (inclusive o Fork da mesa, base de todos os forks dela; sem o Agente Adversário). Precedência: fork > mesa > épico > central > global.
  */
 export function ForkModelSettings({ workbench, fork, buttonClassName }: { workbench: WorkbenchDto; fork: ForkDto; buttonClassName?: string }) {
     const models = useAiModels("opencode")
@@ -30,7 +30,7 @@ export function ForkModelSettings({ workbench, fork, buttonClassName }: { workbe
             testId="fork-model-settings"
             buttonLabel="Configurar modelos do fork e das etapas"
             models={models}
-            inUse={{ label: "Modelo do fork", choice, sourceText: choice.source ? MODEL_SOURCE_LABELS[choice.source] : undefined, highlighted: choice.overridden }}
+            {...modelTexts("Modelo do fork", choice, fork.turnModel)}
             liveText={liveText}
             className={buttonClassName}
         >

@@ -7,7 +7,9 @@ import { loggerFor } from "@/lib/logger"
 import { flushWorkbenchEvents, publishWorkbenchEvent } from "@/features/agentic/server/hub"
 import { fallbackNotice, runWithFallback } from "@/features/agentic/server/model-fallback"
 import { applyModelOverride, type ModelOverride } from "@/features/agentic/logic"
-import type { WorkbenchEventPayload } from "@/features/agentic/types"
+import { measureModelTurn } from "@/lib/telemetry/model-turns"
+import type { AgentConfig } from "@/features/agentic/schemas"
+import type { ModelSourceDto, WorkbenchEventPayload } from "@/features/agentic/types"
 import { getTask } from "@/features/tasks/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
 import { tagLabel } from "@/features/tasks/tags"
@@ -51,8 +53,12 @@ export interface AdversaryRoundInput {
     signal: AbortSignal
     onStep?: (usage: { costUsd: number; tokens: OpencodeTokenUsage }) => void | Promise<void>
     heartbeat?: () => void | Promise<void>
-    /** Troca de modelo/variante desta mesa (popover "Modelos por etapa" — OPE-187); agente e fallbacks continuam os da aba. */
+    /** Troca de modelo/variante desta mesa ou, sem ela, do épico (popover "Modelos por etapa" — OPE-187); agente e fallbacks continuam os da aba. */
     modelOverride?: ModelOverride | null
+    /** De onde veio o modelo da rodada (telemetria, OPE-292). */
+    modelOrigin?: ModelSourceDto
+    /** Modelo solicitado na rodada, antes do envio (a mesa mostra o modelo em uso — OPE-292). */
+    onRequest?: (agent: AgentConfig, origin: ModelSourceDto, fallback?: boolean) => Promise<void>
     /** Retomada no reinício (OPE-281): aproveita a rodada concluída desde este instante, se a mesa não chegou a avançar. */
     resumeSince?: Date | null
 }
@@ -271,53 +277,62 @@ export async function runAdversaryRound(input: AdversaryRoundInput): Promise<Adv
         const text = applied ? prompt : `${instructions}\n\n---\n${prompt}`
         const opencode = client
         const sid = sessionId
-        const result: TurnResult = await runWithFallback(
-            applyModelOverride(settings.agent, input.modelOverride ?? null),
-            text,
-            (agent, body) =>
-                runAgentTurn(
-                    opencode,
+        const requested = applyModelOverride(settings.agent, input.modelOverride ?? null)
+        const origin = input.modelOrigin ?? "adversary"
+        await input.onRequest?.(requested, origin)
+        const result: TurnResult = await measureModelTurn(
+            { role: "adversarial", origin },
+            () =>
+                runWithFallback(
+                    requested,
+                    text,
+                    (agent, body) =>
+                        runAgentTurn(
+                            opencode,
+                            {
+                                id: input.workbenchId,
+                                sessionId: sid,
+                                stage: "adversarial_review",
+                                title: `${ADVERSARIAL_STAGE_LABEL} · rodada ${plan.round}`,
+                                agent,
+                                text: body,
+                                timeoutMs: settings.timeoutMinutes * 60_000,
+                                signal: input.signal,
+                                consumption: { origin: ADVERSARIAL_CONSUMPTION_ORIGIN, subject: input.workbenchId },
+                                files,
+                                // Cota/limite com espera longa: desiste na hora para o fallback assumir (OPE-181).
+                                providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY,
+                            },
+                            {
+                                publish,
+                                // Ninguém responde durante a revisão: a política de leitura decide na hora.
+                                onPermission: async (permission) => {
+                                    const decision = decidePermission(permission)
+                                    await opencode.permission.reply({ sessionID: sid, requestID: permission.id, decision, ...(decision === "reject" ? { message: "O agente adversário só lê o código: não altera arquivos nem roda testes, build, lint ou typecheck." } : {}) }).catch(() => undefined)
+                                    publish({ type: "permission-replied", id: permission.id, decision })
+                                },
+                                onForm: async (form) => {
+                                    await opencode.session.form.cancel({ sessionID: sid, formID: form.id }).catch(() => undefined)
+                                    publish({ type: "form-closed", id: form.id })
+                                },
+                                onStep: async ({ costUsd, tokens }) => {
+                                    await AdversarialReview.updateOne(filter, { $inc: { "usage.costUsd": costUsd, "usage.inputTokens": tokens.input, "usage.outputTokens": tokens.output, "usage.reasoningTokens": tokens.reasoning } })
+                                    await input.onStep?.({ costUsd, tokens })
+                                },
+                                heartbeat: input.heartbeat,
+                            },
+                        ),
                     {
-                        id: input.workbenchId,
-                        sessionId: sid,
-                        stage: "adversarial_review",
-                        title: `${ADVERSARIAL_STAGE_LABEL} · rodada ${plan.round}`,
-                        agent,
-                        text: body,
-                        timeoutMs: settings.timeoutMinutes * 60_000,
                         signal: input.signal,
-                        consumption: { origin: ADVERSARIAL_CONSUMPTION_ORIGIN, subject: input.workbenchId },
-                        files,
-                        // Cota/limite com espera longa: desiste na hora para o fallback assumir (OPE-181).
-                        providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY,
-                    },
-                    {
-                        publish,
-                        // Ninguém responde durante a revisão: a política de leitura decide na hora.
-                        onPermission: async (permission) => {
-                            const decision = decidePermission(permission)
-                            await opencode.permission.reply({ sessionID: sid, requestID: permission.id, decision, ...(decision === "reject" ? { message: "O agente adversário só lê o código: não altera arquivos nem roda testes, build, lint ou typecheck." } : {}) }).catch(() => undefined)
-                            publish({ type: "permission-replied", id: permission.id, decision })
+                        onSwitch: async (change) => {
+                            await input.onRequest?.(change.to, origin, true)
+                            const notice = fallbackNotice(change)
+                            log.warn({ workbenchId: input.workbenchId, reviewId, from: change.from.model, to: change.to.model, index: change.index, total: change.total, reason: change.reason }, `[adversarial] ${notice}`)
+                            publish({ type: "notice", level: "warn", message: `Agente adversário: ${notice}` })
                         },
-                        onForm: async (form) => {
-                            await opencode.session.form.cancel({ sessionID: sid, formID: form.id }).catch(() => undefined)
-                            publish({ type: "form-closed", id: form.id })
-                        },
-                        onStep: async ({ costUsd, tokens }) => {
-                            await AdversarialReview.updateOne(filter, { $inc: { "usage.costUsd": costUsd, "usage.inputTokens": tokens.input, "usage.outputTokens": tokens.output, "usage.reasoningTokens": tokens.reasoning } })
-                            await input.onStep?.({ costUsd, tokens })
-                        },
-                        heartbeat: input.heartbeat,
                     },
                 ),
-            {
-                signal: input.signal,
-                onSwitch: (change) => {
-                    const notice = fallbackNotice(change)
-                    log.warn({ workbenchId: input.workbenchId, reviewId, from: change.from.model, to: change.to.model, index: change.index, total: change.total, reason: change.reason }, `[adversarial] ${notice}`)
-                    publish({ type: "notice", level: "warn", message: `Agente adversário: ${notice}` })
-                },
-            },
+            (turn) => turn,
         )
         await flushWorkbenchEvents(input.workbenchId)
         if (result.outcome === "interrupted") return await failure("interrupted", result.message ?? "Revisão interrompida")

@@ -1,4 +1,6 @@
 import { z, type ZodType } from "zod"
+import { AGENTIC_UPDATED_EVENT } from "@/features/agentic/constants"
+import { publishAppEvent } from "@/lib/pusher/channels"
 import { DomainError } from "@/lib/api/route"
 import { runAfterResponse } from "@/lib/after-response"
 import { listAiSkills } from "@nandobfer/integracoes/modules/integrations/ia/ai/catalog"
@@ -275,6 +277,7 @@ export async function saveTaskRefinementSettings(input: TaskRefinementSettings, 
     await assertRefinementSkill(next)
     const before = await loadTaskRefinementSettings()
     await persistFeature(TASK_REFINEMENT_FEATURE, next, actorId, before)
+    await publishAppEvent(AGENTIC_UPDATED_EVENT, { scope: "settings" }).catch(() => undefined)
     return getTaskRefinementSettings()
 }
 

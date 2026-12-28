@@ -1,7 +1,9 @@
 import type { ColumnIcon } from "@/features/tasks/board"
 import type { EpicOperationItemStatus, EpicOperationStatus, EpicStatus } from "@/lib/db/models/Epic"
 import type { MonitorState } from "@/features/prognostic-agent/monitor/constants"
-import type { DependencyReason, RelationSyncState } from "./constants"
+import type { WorkbenchModelRole } from "@/features/agentic/constants"
+import type { ModelChoiceDto, ModelSourceDto } from "@/features/agentic/types"
+import type { DependencyReason, EpicChange, RelationSyncState } from "./constants"
 import type { DeliveryPrRef } from "./delivery-proof"
 import type { DevelopmentState } from "./development-state"
 import type { EpicExecutionSummaryDto } from "./execution/types"
@@ -217,10 +219,27 @@ export interface ConversionPreviewDto {
     warnings: string[]
 }
 
+/** Modelo de uma etapa das mesas do épico (OPE-292). */
+export interface EpicRoleModelDto {
+    role: WorkbenchModelRole
+    /** Valor do épico ou o herdado; `overridden` = definido no épico. */
+    choice: ModelChoiceDto
+    /** Uma linha por central quando elas divergem no valor herdado (`choice.inherited` fica vazio); `null` = um valor só. */
+    byCentral: { project: string | null; model: string | null; variant: string | null; source: ModelSourceDto }[] | null
+}
+
+export interface EpicModelsDto {
+    epicId: string
+    code: string
+    /** Épico concluído ou arquivado é somente leitura, mas continua valendo para as mesas abertas. */
+    editable: boolean
+    roles: EpicRoleModelDto[]
+}
+
 /** Payload de `epic-updated`. */
 export interface EpicUpdatedEvent {
     epicId: string
-    change: string
+    change: EpicChange
 }
 
 /** Payload de `task-dependencies-updated`. */

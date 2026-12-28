@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isOtherWorkbenchQuery, workbenchEventTarget } from '@/features/agentic/realtime-invalidation'
+import { changesEpicModels, isOtherWorkbenchQuery, workbenchEventTarget } from '@/features/agentic/realtime-invalidation'
 
 /** OPE-188: o avanço de uma mesa não refaz agora as consultas abertas de outra mesa. */
 
@@ -41,4 +41,10 @@ describe('isOtherWorkbenchQuery', () => {
     expect(isOtherWorkbenchQuery(['agentic', 'queue', 'c1'], target)).toBe(false)
     expect(isOtherWorkbenchQuery(['agentic', 'centrals'], target)).toBe(false)
   })
+})
+
+it('evento do épico: só o que troca o modelo herdado relê as mesas e os forks (OPE-292)', () => {
+  for (const change of ['models', 'children', 'created'] as const) expect(changesEpicModels({ epicId: 'e1', change })).toBe(true)
+  expect(changesEpicModels({ epicId: 'e1', change: 'updated' })).toBe(false)
+  expect(changesEpicModels(undefined)).toBe(false)
 })

@@ -1566,19 +1566,20 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
     leitura. Em **Concluindo** e **Concluída**, e quando a central não pôde ser lida (`models: null`), texto e
     botão ficam ocultos.
 - **Popover "Modelos por etapa"** (`ModelSettingsPopover`, abre acima do botão): cabeçalho "Vale a partir do
-  próximo turno. Precedência: mesa > central > padrão global." e uma seção por etapa — **Refinamento** (só
+  próximo turno. Precedência: mesa > épico > central > padrão global." e uma seção por etapa — **Refinamento** (só
   durante o refinamento, OPE-137), **Planejamento**, **Implementação**, **Agente Adversário** (OPE-187, só quando a
   revisão adversária se aplica à mesa: Agente Adversário ativo e a central no escopo), **Build e ambiente**, **Pull
   Request** e **Fork da conversa** — no padrão da aba Agentes da central (mesmos `AgentRoleSection` e
   `ModelVariantFields` compartilhados com `AgentRolesCard`/`AgentConfigFields`):
-  - `OptionTabs` **Padrão da central** / **Personalizar nesta mesa**. No padrão, um resumo do valor herdado com
-    a origem ("Claude Opus (high) · da central" ou "· do padrão global"). Personalizado: campos **Modelo**
+  - `OptionTabs` **Padrão da central** (ou **Padrão do épico**, quando o épico da tarefa define a etapa — OPE-292) /
+    **Personalizar nesta mesa**. No padrão, um resumo do valor herdado com
+    a origem ("Claude Opus (high) · do épico", "· da central" ou "· do padrão global"). Personalizado: campos **Modelo**
     (busca do OpenCode) e **Variante (raciocínio)** (só quando o modelo tem variantes). Agente e fallbacks não
     mudam aqui (são os da central).
   - **Agente Adversário** (OPE-187, decisão do dono): o herdado vem da aba **Agente Adversário** (Integrações ›
     IA), não da central — `OptionTabs` **Padrão do Agente Adversário** / **Personalizar nesta mesa**, origem
     "· do Agente Adversário" (`source: "adversary"`), como o Refinamento faz com o Agente Refinador. Precedência
-    real: mesa > aba do Agente Adversário. A troca vale para as próximas rodadas da revisão adversária desta mesa
+    real: mesa > épico > aba do Agente Adversário. A troca vale para as próximas rodadas da revisão adversária desta mesa
     (`adversarialTurn` passa `modelOverrides.adversarial` a `runAdversaryRound`, que aplica `applyModelOverride`
     sobre o agente da aba); agente, fallbacks, instruções, nível e o momento da revisão continuam os da aba. A
     seção **não aparece no popover do fork** (o fork nunca roda a revisão — `hiddenRoles` em `ForkModelSettings`).
@@ -1602,7 +1603,9 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
   - **A escolha é só da tela** (estado local, sem gravar na tarefa): vai como `modelOverrides` no
     `POST /api/agentic/workbenches` e a mesa nasce com ela, então o **primeiro turno** (planejamento) já usa o
     modelo escolhido. Abrir pela fila da central (`startWorkbenchInCentral` chamado pelo motor, sem o
-    parâmetro) ou recarregar a página volta aos padrões da central/global — decisão do dono na OPE-134.
+    parâmetro) ou recarregar a página volta aos padrões do épico, da central ou globais — decisão do dono na OPE-134.
+  - **Tarefa de épico** (OPE-292): o controle espera os modelos do épico (`useEpicModelOverrides`) para não anunciar o da
+    central; se a leitura falhar, mostra o motivo com "Tentar novamente". O modelo herdado não é copiado para a mesa.
   - O servidor confere **todos** os modelos no OpenCode numa única chamada (`assertAgentConfigs` via
     `validatedStartOverrides`, `server/models.ts`) **antes** de criar a mesa: modelo/variante inexistente →
     400 sem mesa aberta. A criação grava `modelOverrides`, audita os modelos escolhidos (`depois.modelos`) e
@@ -1611,15 +1614,35 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
     servidor: a cada troca local o texto em uso, o herdado e a origem são recalculados.
   - Payload (`startWorkbenchSchema`): `modelOverrides?: { refinement?|planning?|implementation?|adversarial?|build?|pr?|fork?:
     { model, variant } }` — só modelo próprio (`model` não nulo); papel fora da lista é recusado (400).
-- **Precedência por etapa**: troca da mesa > central (só quando a central personaliza o **modelo** do papel)
-  > Configurações Padrão (`resolveAgent` + `applyModelOverride`; origem em `modelSource`, `logic.ts`).
+- **Precedência por etapa**: troca da mesa > **épico da tarefa** (OPE-292) > central (só quando a central personaliza o
+  **modelo** do papel) > Configurações Padrão. A regra é uma só, `inheritedRoleAgent` (`logic.ts`), usada pelo turno, pelas
+  telas, pelo fork e pelo apontamento de horas; o parâmetro do épico é obrigatório. No Refinamento e no Agente Adversário a
+  base abaixo do épico é a aba do agente. O **Guia da entrega** não tem modelo por épico: segue central > padrão.
+- **Modelo em uso**: a mesa, o fork e o refinamento guardam em `turnModel` o agente, modelo, variante e origem do envio.
+  A reconexão preserva a escolha. Se a configuração mudar durante a resposta, a barra distingue **Neste turno** e **Próximo turno**.
+  Se um fallback assumir, a barra identifica o fallback e sua variante; a origem da métrica continua sendo a da escolha principal.
+  Cada fallback da mesa, do fork e do refinamento, assim como a consolidação, grava o modelo junto com `attemptSince`,
+  o primeiro milissegundo após o fim da resposta anterior no relógio do OpenCode. `stepStartedAt` e `turnStartedAt`
+  permanecem no relógio local, inclusive para reconhecer o plano já salvo. Se as duas leituras falharem ou faltar o
+  horário anterior, o envio segue com `attemptSince: null` e `attemptMessageId` gravado antes do prompt e enviado como
+  `id` ao OpenCode. A retomada busca a mensagem pelo ID gravado na sessão e usa o horário de criação dela, mesmo
+  após orientações do chat ao vivo. Sem ID ou mensagem correspondente, encerra a espera e orienta Tentar novamente;
+  indisponibilidade da leitura permite nova consulta.
+  Registros antigos sem o campo usam o marco local.
+  O refinamento publica `agentic-updated` para a mesa vinculada mesmo quando o estado continua `running`. Com `turnModelChanged: true`,
+  a barra refaz a leitura da mesa ou dos forks mesmo que já haja outra consulta em andamento.
+- **Leitura do épico**: a cada nova solicitação, inclusive ao corrigir o build ou consolidar o refinamento.
+  Entrega transferida ou desvinculada muda de herança no próximo turno. Se o épico não
+  puder ser lido, a etapa **falha com o motivo** em vez de rodar com o modelo da central. O modelo do épico vira o principal e os
+  fallbacks do papel continuam atrás dele.
 - **Troca modelo e variante; o agente não muda** (o da etapa na mesa; no fork, o do modo Plan/Build).
   Conferida no OpenCode como nas configurações (`assertAgentConfigs`; modelo ou variante inexistente →
   400; OpenCode desconectado não bloqueia).
 - **Alcance na mesa: só o papel escolhido, só nesta mesa** (`modelOverrides` por papel no
   `agentic_workbenches`). A troca fica gravada (inclusive ao reabrir a mesa) e vale para todos os turnos do
   papel — inclusive os automáticos (conflito, merge automático e apagar a branch, no papel Pull Request) — e
-  para o apontamento de horas (`timer-sync`). A revisão automática do PR (`pr-review`) tem configuração
+  para o apontamento de horas (`timer-sync`, que mantém o modelo com que a etapa começou — `server/turn-agent.ts` —, mesmo que ele
+  seja trocado no meio). A revisão automática do PR (`pr-review`) tem configuração
   própria e não usa a troca.
 
   | Etapa da mesa | Texto mostra / "Etapa atual" no popover |
@@ -1639,7 +1662,7 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
 - **No fork** (`ForkModelSettings`, ao lado do Modo, só com o fork em aberto): mesmo padrão — texto do modelo
   do fork + um único botão que abre o mesmo popover, começando por **Este fork** ("Padrão da mesa" /
   "Personalizar neste fork", grava `PUT .../forks/[forkId]/model`, badge "Etapa atual" só nele) e seguido das
-  etapas da mesa (gravam na mesa). **Precedência no fork**: troca do fork > Fork da mesa > central > global
+  etapas da mesa (gravam na mesa). **Precedência no fork**: troca do fork > Fork da mesa > Fork do épico > central > global
   (`forkBaseAgent`/`forkModelChoice` em `server/models.ts`). Fork novo — inclusive fork de fork — começa no
   Fork da mesa (não herda a troca da origem). Fork integrado ou concluído → 409.
 - **Com o agente respondendo**: o botão continua habilitado; o turno em andamento termina com o modelo antigo e
@@ -1652,9 +1675,9 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
 - DTO: `WorkbenchDto.models` (papéis `planning`, `implementation`, `build`, `pr`, `fork`, mais `refinement` só no
   refinamento e `adversarial` só quando o Agente Adversário se aplica à mesa) e `ForkDto.model`, cada um
   `{ model, variant, overridden, inherited, source, inheritedSource }` já resolvido (`source`: `fork` | `workbench` |
-  `central` | `global` | `refiner` | `adversary`); `null` quando a central não pôde ser lida. O antigo
+  `epic` | `central` | `global` | `refiner` | `adversary`); `null` quando a central não pôde ser lida. O antigo
   `WorkbenchDto.adversarialModel` (só leitura) saiu na OPE-187: o modelo do Agente Adversário é `models.adversarial`.
-  Regras: `applyModelOverride`/`asModelOverride`/`modelSource`/`roleBaseAgent`/`roleModelSource`/
+  Regras: `applyModelOverride`/`asModelOverride`/`modelOverridesOf`/`modelSource`/`roleBaseAgent`/`inheritedRoleAgent`/
   `toModelChoice`/`draftWorkbenchModels` (`logic.ts`) e `server/models.ts`.
 - Rotas: `PUT /api/agentic/workbenches/[id]/model` `{ role, model, variant }` (papéis `refinement`, `planning`,
   `implementation`, `adversarial`, `build`, `pr`, `fork`; mesma regra na ferramenta `set_workbench_model` do Agente

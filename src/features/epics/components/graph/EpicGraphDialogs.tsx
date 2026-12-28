@@ -75,6 +75,7 @@ export function EpicGraphDialogs({ dialog, graph, draft, execution, onStarted, o
 
     switch (dialog.type) {
         case "edit-epic":
+        case "epic-models":
         case "conclude-epic":
         case "reopen-epic":
             return <EpicRootDialogs type={dialog.type} epic={epic} onClose={onClose} onFailure={onFailure} />

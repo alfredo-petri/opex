@@ -9,6 +9,8 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { appChannel } from "@/lib/pusher/channel-names"
 import { patchTasksInCache, TASKS_QUERY_KEY } from "@/features/tasks/hooks/useTasks"
 import { TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
+import { AGENTIC_UPDATED_EVENT } from "@/features/agentic/constants"
+import { workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
 import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
 import type { ObservabilityUpdatedEvent } from "@/features/observability/types"
 import { PROGNOSTIC_MONITOR_EVENT } from "@/features/prognostic-agent/monitor/constants"
@@ -21,6 +23,7 @@ import type { EpicDetailDto, EpicListDto, EpicSummaryDto, EpicUpdatedEvent, Task
 export { EPICS_QUERY_KEY }
 export const epicListKey = [EPICS_QUERY_KEY, "list"] as const
 export const epicDetailKey = (id: string) => [EPICS_QUERY_KEY, "detail", id] as const
+export const epicModelsKey = (id: string) => [EPICS_QUERY_KEY, "models", id] as const
 export const epicOperationKey = (key: string) => [EPICS_QUERY_KEY, "operation", key] as const
 export const taskDependenciesKey = (taskId: string) => [EPICS_QUERY_KEY, "dependencies", taskId] as const
 
@@ -61,7 +64,9 @@ export function useEpicsRealtime(): void {
         const onEpic = (event: EpicUpdatedEvent) => {
             void queryClient.invalidateQueries({ queryKey: epicListKey })
             void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "operation"] })
-            if (event?.epicId) void queryClient.invalidateQueries({ queryKey: epicDetailKey(event.epicId) })
+            if (!event?.epicId) return
+            void queryClient.invalidateQueries({ queryKey: epicDetailKey(event.epicId) })
+            void queryClient.invalidateQueries({ queryKey: epicModelsKey(event.epicId) })
         }
         const onDependencies = (event: TaskDependenciesUpdatedEvent) => {
             void queryClient.invalidateQueries({ queryKey: epicListKey })
@@ -77,12 +82,17 @@ export function useEpicsRealtime(): void {
         const onObservability = (event: ObservabilityUpdatedEvent) => {
             if (event?.part === "project") void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "detail"] })
         }
+        const onSettings = (payload: unknown) => {
+            if (!workbenchEventTarget(payload)) void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "models"] })
+        }
+        channel.bind(AGENTIC_UPDATED_EVENT, onSettings)
         channel.bind(TASKS_UPDATED_EVENT, onTasks)
         channel.bind(OBSERVABILITY_UPDATED_EVENT, onObservability)
         channel.bind(EPIC_UPDATED_EVENT, onEpic)
         channel.bind(PROGNOSTIC_MONITOR_EVENT, onEpic)
         channel.bind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
         return () => {
+            channel.unbind(AGENTIC_UPDATED_EVENT, onSettings)
             channel.unbind(TASKS_UPDATED_EVENT, onTasks)
             channel.unbind(OBSERVABILITY_UPDATED_EVENT, onObservability)
             channel.unbind(EPIC_UPDATED_EVENT, onEpic)

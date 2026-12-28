@@ -50,7 +50,8 @@ ou agir num lado reflete no outro em tempo real (`refinement-updated` e `agentic
   recomeçar respondem 409 `REFINEMENT_WORKBENCH_ADVANCED`. Com a mesa em "Especificação pronta",
   Continuar e Recomeçar pela página passam pela mesa (respeitam a vaga da central).
 - **Modelo do Refinamento** trocado na mesa vale para os turnos enquanto a mesa refina; o DTO do estado
-  traz `workbench: { id, stage }` e `refinerModel` (modelo da aba Agente Refinador).
+  traz `workbench: { id, stage }` e `refinerModel` (modelo da aba Agente Refinador). Sem troca na mesa, ou sem mesa, vale o
+  Refinamento do épico da tarefa (OPE-292, `modules/epics.md`, "Modelos por etapa") e, sem ele, o da aba.
 - O painel da aba mostra **Encerrar refinamento** só com a mesa em "Refinando"; os controles (Parar,
   Continuar, Reconectar, Recomeçar, Encerrar) são compartilhados com a barra da mesa
   (`useRefinementControls`, `RefinementDialogs`).

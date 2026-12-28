@@ -56,7 +56,7 @@ export function ModelSettingsPopover({ id, label, liveText = null, className, ch
                     <h2 id={`${id}-title`} className="text-sm font-semibold">
                         Modelos por etapa
                     </h2>
-                    <p className="text-xs text-muted-foreground">Vale a partir do próximo turno. Precedência: mesa &gt; central &gt; padrão global.</p>
+                    <p className="text-xs text-muted-foreground">Vale a partir do próximo turno. Precedência: mesa &gt; épico &gt; central &gt; padrão global.</p>
                 </div>
                 <div className="max-h-[min(70vh,36rem)] space-y-2 overflow-y-auto p-3">{children}</div>
                 <p className="sr-only" aria-live="polite">

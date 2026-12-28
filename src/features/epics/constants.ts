@@ -11,7 +11,7 @@ export const EPIC_UPDATED_EVENT = "epic-updated"
 /** Evento Pusher (`private-app`) quando dependências ou provas de entrega mudam. Payload: `{ taskIds }`. */
 export const TASK_DEPENDENCIES_UPDATED_EVENT = "task-dependencies-updated"
 
-export type EpicChange = "created" | "updated" | "children" | "concluded" | "reopened" | "archived" | "sync" | "operation"
+export type EpicChange = "created" | "updated" | "children" | "concluded" | "reopened" | "archived" | "sync" | "operation" | "models"
 
 /** Limites do GitHub, conferidos antes de gravar. */
 export const EPIC_MAX_CHILDREN = 100
