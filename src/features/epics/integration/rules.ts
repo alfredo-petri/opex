@@ -39,18 +39,18 @@ export function integrationConflict(integration: Pick<IEpicIntegration, "branch"
     return null
 }
 
-type IntegrationIdentity = Pick<IEpicIntegration, "id" | "branch" | "at">
+type IntegrationIdentity = Pick<IEpicIntegration, "id" | "branch" | "at" | "repo">
 
 /** Duas conferências concluídas são equivalentes apenas para o mesmo commit na mesma ponta da integração. */
 export const presenceKey = (fact: { integrationId: string; sha: string; head: string | null; ok: boolean }) =>
     fact.ok && fact.head ? JSON.stringify([fact.integrationId, fact.sha, fact.head]) : undefined
 
 /** O PR entrou direto na integração depois de ela ser configurada (antes disso, só a comparação dos commits comprova). */
-export const mergedInto = (pr: { state: string; baseRef: string; mergedAt: Date | string | null }, integration: IntegrationIdentity) => pr.state === "merged" && pr.baseRef === integration.branch && pr.mergedAt !== null && new Date(pr.mergedAt).getTime() >= new Date(integration.at).getTime()
+export const mergedInto = (pr: Pick<DeliveryPrFact, "repo" | "state" | "baseRef" | "mergedAt">, integration: IntegrationIdentity) => pr.repo.toLowerCase() === integration.repo.toLowerCase() && pr.state === "merged" && pr.baseRef === integration.branch && pr.mergedAt !== null && new Date(pr.mergedAt).getTime() >= new Date(integration.at).getTime()
 
 /** Fato histórico: o PR mais recente da entrega que entrou na integração, direto ou já contido nela. Não diz se ele continua lá. */
 export function integrationRecordOf<T extends DeliveryPrFact>(facts: (Omit<DeliveryFacts, "prs"> & { prs: readonly T[] }) | null | undefined, integration: IntegrationIdentity): T | null {
-    const inside = (pr: T) => mergedInto(pr, integration) || (pr.state === "merged" && Boolean(facts!.evidence?.contained.some((item) => item.integrationId === integration.id && item.sha === pr.mergeSha)))
+    const inside = (pr: T) => mergedInto(pr, integration) || (pr.state === "merged" && pr.repo.toLowerCase() === integration.repo.toLowerCase() && Boolean(facts!.evidence?.contained.some((item) => item.repo === pr.repo && item.integrationId === integration.id && item.sha === pr.mergeSha)))
     const time = (pr: T) => (pr.mergedAt ? new Date(pr.mergedAt).getTime() : 0)
     return (facts?.prs ?? []).filter(inside).reduce<T | null>((last, pr) => (last && time(last) > time(pr) ? last : pr), null)
 }

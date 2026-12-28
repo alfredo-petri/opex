@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   getTask: vi.fn(),
   /** Relato da varredura: por que ela agiu ou esperou. */
   step: vi.fn(),
-  recordMerge: vi.fn(async () => undefined),
+  recordMerge: vi.fn<typeof import('@/features/epics/server/deliveries').recordWorkbenchMerge>(async () => undefined),
   availability: vi.fn(async () => ({ available: true, reason: null })),
   settings: vi.fn(),
   moveTask: vi.fn(async () => undefined),
@@ -50,7 +50,9 @@ vi.mock('@/features/github/client', async () => {
 })
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
-vi.mock('@/features/epics/server/deliveries', () => ({ recordWorkbenchMerge: mocks.recordMerge, refreshDeliveries: vi.fn(async () => undefined), confirmBlockers: vi.fn(async () => undefined) }))
+vi.mock('@/lib/db/models/Github', async () => ({ GithubIssueLink: (await import('../../helpers/memory-model')).memoryModel() }))
+vi.mock('@/features/agentic/server/forks', () => ({ deleteWorkbenchForks: vi.fn(), handleWorkbenchDone: vi.fn() }))
+vi.mock('@/features/epics/server/deliveries', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/features/epics/server/deliveries')>()), recordWorkbenchMerge: mocks.recordMerge, confirmBlockers: vi.fn(async () => undefined) }))
 vi.mock('@/features/refinement/server/service', () => ({ refinementSnapshot: vi.fn(async () => null), releaseRefinementSession: vi.fn(async () => undefined) }))
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -85,7 +87,7 @@ vi.mock('@/features/agentic/server/hub', async (importOriginal) => {
 vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/features/agentic/server/ports', () => ({ releasePreviewPort: vi.fn(async () => undefined), allocatePreviewPort: vi.fn(), waitForPreview: vi.fn() }))
 vi.mock('@/features/agentic/server/timer-sync', () => ({ syncWorkbenchTimer: mocks.syncTimer, accumulateWorkPeriodUsage: vi.fn(), closeOrphanWorkPeriods: vi.fn(async () => 0) }))
-vi.mock('@/features/agentic/server/session-cleanup', () => ({ deleteWorkbenchSession: vi.fn(async () => true), flushPendingSessionDeletions: vi.fn(async () => undefined) }))
+vi.mock('@/features/agentic/server/session-cleanup', () => ({ deleteWorkbenchSession: vi.fn(async () => true), flushPendingSessionDeletions: vi.fn(async () => true) }))
 vi.mock('@/features/agentic/server/queue', () => ({ pumpCentralQueue: mocks.pumpQueue }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: mocks.settings, agenticAvailability: mocks.availability }))
 vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn }))
@@ -104,11 +106,11 @@ vi.mock('@/features/agentic/server/pull-merge-state', async (importOriginal) => 
 })
 
 import { AgenticCentral, AgenticWorkbench, type IAgenticWorkbench } from '@/lib/db/models/Agentic'
-import { Epic, type IEpic } from '@/lib/db/models/Epic'
+import { Epic, TaskDelivery, TaskDependency, type IEpic } from '@/lib/db/models/Epic'
 import type { GitRoute } from '@/features/agentic/git-route'
 import { watchPullRequests } from '@/features/agentic/server/pr-watch'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
-import { handlePrAutoMerge, handlePrMerged, implement, retry, startWorkbench } from '@/features/agentic/server/workflow'
+import { deleteWorkbench, handlePrAutoMerge, handlePrMerged, implement, retry, startWorkbench } from '@/features/agentic/server/workflow'
 import { integrationOf } from '../../helpers/epic-integration'
 
 const benches = AgenticWorkbench as unknown as MemoryModel
@@ -134,7 +136,7 @@ const open = (fields: Record<string, unknown> = {}) =>
 
 beforeEach(async () => {
   vi.clearAllMocks()
-  for (const model of [benches, centrals, epics, ...Object.values(mocks.models)]) model.docs.length = 0
+  for (const model of [benches, centrals, epics, TaskDelivery as unknown as MemoryModel, TaskDependency as unknown as MemoryModel, ...Object.values(mocks.models)]) model.docs.length = 0
   mocks.refs.reset()
   mocks.refs.set(REPO, 'main', ['app-m1', 'app-m2'])
   mocks.refs.set(REPO, BRANCH, ['app-m1', 'app-m2', 'x1'])
@@ -293,6 +295,41 @@ describe('repositório e PR da mesa', () => {
 })
 
 describe('merge', () => {
+  it.each([true, false])('falha ao gravar o merge: preserva a obrigação antes de excluir (sincronização: %s)', async (sync) => {
+    const deliveries = await vi.importActual<typeof import('@/features/epics/server/deliveries')>('@/features/epics/server/deliveries')
+    const gate = await vi.importActual<typeof import('@/features/epics/server/gate')>('@/features/epics/server/gate')
+    const outside = String((await mocks.models.task!.create({ projectId, code: 'OPE-9', epicId: null, taskType: 'feature' }))._id)
+    const key = `task:${taskId}`
+    await TaskDependency.create({ taskId: outside, blockerKey: key, exception: null, parked: null })
+    await open()
+    const id = String(bench()._id)
+    mocks.refs.commit(REPO, BRANCH, 'sha7')
+    mocks.refs.github.addPr(REPO, { number: 7, baseRef: BRANCH })
+    const write = vi.spyOn(TaskDelivery as unknown as MemoryModel, 'updateOne').mockRejectedValueOnce(new Error('banco indisponível'))
+    mocks.recordMerge.mockImplementationOnce(deliveries.recordWorkbenchMerge)
+    await handlePrMerged(id, { mergedAt: new Date(), mergeCommitSha: 'sha7', baseRef: BRANCH })
+    expect(write).toHaveBeenCalledOnce()
+    expect(bench().stage).toBe('done')
+    expect(await TaskDelivery.findOne({ key }).lean()).toBeNull()
+    if (sync) {
+      await deliveries.refreshDeliveries([key])
+      expect(await TaskDelivery.findOne({ key }).lean()).toMatchObject({ prs: [{ number: 7 }], evidence: { routes: [{ target: BRANCH }] } })
+    }
+    await mocks.models.task!.updateOne({ _id: taskId }, { $set: { epicId: null } })
+    if (!sync) {
+      write.mockRejectedValueOnce(new Error('banco indisponível'))
+      await expect(deleteWorkbench(id)).rejects.toMatchObject({ code: 'EPIC_DELIVERY_NOT_SAVED' })
+      expect(bench().stage).toBe('done')
+    }
+    write.mockRestore()
+    await expect(deleteWorkbench(id)).resolves.toEqual({ deleted: true })
+    expect(benches.docs).toHaveLength(0)
+    await expect(gate.assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    mocks.refs.squash(REPO, 31, BRANCH, 'main')
+    await deliveries.refreshDeliveries([key])
+    await expect(gate.assertTaskStartable(outside)).resolves.toBeUndefined()
+  })
+
   it('o destino é conferido de novo logo antes do turno', async () => {
     await open()
     pull('main')

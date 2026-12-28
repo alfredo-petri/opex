@@ -134,6 +134,19 @@ describe('merge na branch do épico', () => {
     await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
   })
 
+  it('reconferir o repositório original preserva o merge de mesmo número no novo projeto', async () => {
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), (await prepareRoute(a)).route)
+    const other = await scene.project('outro', 'o/outro', { prTargetBranch: 'release' })
+    await mocks.models.task!.updateOne({ _id: a }, { $set: { epicId: null, projectId: other } })
+    await recordWorkbenchMerge(a, mergeOf('o/outro', 7, 'release', 'novo'))
+    await refreshDeliveries([`task:${a}`])
+    expect(deliveryOf(a).prs).toMatchObject([
+      { repo: REPO, number: 7, mergeSha: 'entrega' },
+      { repo: 'o/outro', number: 7, mergeSha: 'novo', state: 'merged' },
+    ])
+    await expect(assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+  })
+
   it('excluir a mesa após desvincular mantém o bloqueio até a incorporação final', async () => {
     const route = (await prepareRoute(a)).route
     await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)

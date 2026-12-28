@@ -75,6 +75,9 @@ Desvincular a bloqueadora preserva a rota da mesa: se isolada, uma avulsa depend
 Sem vínculo, a conferência usa o repositório, o PR individual e a branch de origem registrados em `evidence.routes`.
 Excluir a mesa concluída mantém a exigência de prova final ou exceção auditada. Mesmo se a tarefa mudar de projeto,
 a prova exige o repositório original e a branch de destino desse repositório em conjunto.
+Se a gravação falhar no merge, a sincronização recupera a rota da mesa junto com o PR. A exclusão de uma mesa
+isolada com PR mergeado exige preservar essa entrega; uma falha mantém a mesa para nova tentativa.
+Reconferir um repositório preserva os PRs dos demais, inclusive quando os números coincidem.
 Busca a incorporação por ancestralidade ou PR consolidado no destino atual da central original (sem central, na branch padrão
 registrada), inclusive depois da remoção da branch de origem. As provas de destinos anteriores ficam no histórico.
 Cada envio do comando da prévia remota confere os PRs, inclusive ao reconectar um job sem confirmação. Acompanhar um

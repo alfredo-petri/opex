@@ -56,6 +56,7 @@ interface Subject {
     code: string | null
     /** PRs das mesas da tarefa. */
     prs: number[]
+    routes?: Map<number, GitRoute>
 }
 
 function toPr(raw: RawPr | null | undefined, repo: string, via: IDeliveryPr["via"]): IDeliveryPr | null {
@@ -98,7 +99,7 @@ async function subjectsOf(keys: readonly string[]): Promise<Subject[]> {
         ? await Promise.all([
               Project.find({ _id: { $in: [...new Set(own.map((task) => task.projectId))] } }).select({ repo: 1 }).lean(),
               GithubIssueLink.find({ taskId: { $in: taskIds } }).sort({ createdAt: 1 }).lean(),
-              AgenticWorkbench.find({ taskId: { $in: taskIds }, pr: { $ne: null } }).select({ taskId: 1, pr: 1 }).lean(),
+              AgenticWorkbench.find({ taskId: { $in: taskIds }, pr: { $ne: null } }).select({ taskId: 1, pr: 1, gitRoute: 1 }).lean(),
           ])
         : [[], [], []]
     const repoOf = new Map(projects.map((project) => [String(project._id), project.repo]))
@@ -108,8 +109,10 @@ async function subjectsOf(keys: readonly string[]): Promise<Subject[]> {
         const link = linkOf.get(id)
         const repo = (link?.repo ?? repoOf.get(task.projectId))?.toLowerCase()
         if (!repo) return []
-        const prs = workbenches.filter((doc) => doc.taskId === id && doc.pr && repoFromPrUrl(doc.pr.url)?.toLowerCase() === repo).map((doc) => doc.pr!.number)
-        return [{ key: taskKey(id), repo, issue: link?.number ?? null, code: task.code, prs }]
+        const benches = workbenches.filter((doc) => doc.taskId === id && doc.pr && repoFromPrUrl(doc.pr.url)?.toLowerCase() === repo)
+        const routes = new Map<number, GitRoute>()
+        for (const doc of benches) if (doc.gitRoute?.mode === "isolated" && doc.gitRoute.repo.toLowerCase() === repo) routes.set(doc.pr!.number, doc.gitRoute)
+        return [{ key: taskKey(id), repo, issue: link?.number ?? null, code: task.code, prs: benches.map((doc) => doc.pr!.number), routes }]
     })
     for (const ref of refs) if (ref?.kind === "issue") subjects.push({ key: issueRefKey(ref), repo: ref.repo.toLowerCase(), issue: ref.number, code: null, prs: [] })
     return subjects
@@ -132,13 +135,22 @@ async function readBatch(repo: string, subjects: readonly Subject[]): Promise<vo
         )
         const missing = subject.issue !== null && !issue
         // Junta com o que está gravado agora, e não antes da consulta: um merge visto pela mesa nesse intervalo não se perde.
-        await saveDelivery(subject.key, (known) => ({
-            prs: mergeDeliveryPrs(known.prs.filter((pr) => pr.repo.toLowerCase() === repo), read),
-            defaultBranch: repository.defaultBranchRef?.name ?? null,
-            checkedAt: new Date(),
-            error: missing ? `issue ${repo}#${subject.issue} não encontrada` : null,
-            ...(issue ? { issueState: issue.state.toLowerCase() === "closed" ? "closed" : "open", issueStateReason: issue.stateReason?.toLowerCase() ?? null } : {}),
-        }))
+        await saveDelivery(subject.key, (known) => {
+            const prs = mergeDeliveryPrs(known.prs, read)
+            let evidence = known.evidence
+            for (const pr of prs) {
+                const route = pr.repo === repo && pr.state === "merged" && subject.routes?.get(pr.number)
+                if (route) evidence = routeFact(evidence, route, pr) ?? evidence
+            }
+            return {
+                prs,
+                ...(evidence !== known.evidence ? { evidence } : {}),
+                defaultBranch: repository.defaultBranchRef?.name ?? null,
+                checkedAt: new Date(),
+                error: missing ? `issue ${repo}#${subject.issue} não encontrada` : null,
+                ...(issue ? { issueState: issue.state.toLowerCase() === "closed" ? "closed" : "open", issueStateReason: issue.stateReason?.toLowerCase() ?? null } : {}),
+            }
+        })
     }
 }
 
@@ -179,6 +191,7 @@ export async function refreshDeliveries(keys: readonly string[]): Promise<{ chec
             subject.repo = repo
             subject.issue = null
             subject.prs = []
+            subject.routes = undefined
         }
     }
     const byRepo = Map.groupBy(subjects, (subject) => subject.repo)
@@ -269,6 +282,20 @@ export async function pendingDeliveryKeys(): Promise<string[]> {
     const fromEpics = await epicDeliveryKeys(epics.map((epic) => epic.taskId))
     const fromTasks = await unprovenKeys(dependencies.filter((item) => open.has(item.taskId)).map((item) => item.blockerKey))
     return [...new Set([...fromEpics, ...fromTasks])]
+}
+
+/** Última oportunidade de guardar a obrigação de incorporação antes de apagar a mesa. */
+export async function preserveMergedRoute(taskId: string, pr: { number: number; baseRef?: string | null; url: string; mergedAt: Date | null; mergeCommitSha: string | null }, route: GitRoute): Promise<void> {
+    const repo = route.repo.toLowerCase()
+    await saveDelivery(taskKey(taskId), (known) => {
+        const evidence = routeFact(known.evidence, route, { repo, number: pr.number })
+        if (!evidence) return null
+        const recovered = known.prs.some((item) => item.repo === repo && item.number === pr.number && item.state === "merged")
+        if (recovered) return { evidence }
+        if (!pr.baseRef || repoFromPrUrl(pr.url)?.toLowerCase() !== repo) throw new Error("PR sem destino confirmado")
+        const fact: IDeliveryPr = { repo, number: pr.number, url: pr.url, title: "", state: "merged", baseRef: pr.baseRef, mergeSha: pr.mergeCommitSha, mergedAt: pr.mergedAt, via: "workbench" }
+        return { evidence, prs: mergeDeliveryPrs(known.prs, [fact]), checkedAt: new Date() }
+    })
 }
 
 /** Merge visto pela mesa: gravado na hora com a branch de destino; sem ela, a entrega é lida do GitHub. */

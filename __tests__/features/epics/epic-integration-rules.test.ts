@@ -83,6 +83,8 @@ describe('as duas provas', () => {
     const early = pr({ baseRef: 'main', mergedAt: '2026-12-01T10:00:00Z' })
     expect(integrationProofOf(facts([early]), integration())).toMatchObject({ delivered: false, reason: 'not_in_integration', message: expect.stringContaining('Entregue em main') })
     expect(integrationProofOf(facts([early], [{ integrationId: 'i1', branch: 'epic/x', sha: 's7' }]), integration()).delivered).toBe(true)
+    expect(integrationProofOf(facts([pr({ repo: 'o/outro' })]), integration()).delivered).toBe(false)
+    expect(integrationProofOf(facts([early], [{ repo: 'o/outro', integrationId: 'i1', branch: 'epic/x', sha: 's7' }]), integration()).delivered).toBe(false)
   })
 
   it('a branch reutilizada não herda os merges anteriores à configuração, nem os de outra integração', () => {

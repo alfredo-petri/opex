@@ -69,7 +69,9 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
         const taskId = String(task._id)
         const all = (integrationsOf.get(task.epicId!) ?? []).filter((item) => item.projectId === task.projectId)
         const delivery = deliveryOf.get(`task:${taskId}`)
-        const merged = delivery?.prs.filter((pr) => pr.state === "merged" && pr.mergeSha) ?? []
+        const active = activeIntegration(all, task.projectId)
+        const repo = (active ?? all.at(-1))?.repo.toLowerCase()
+        const merged = delivery?.prs.filter((pr) => pr.state === "merged" && pr.mergeSha && (!repo || pr.repo.toLowerCase() === repo)) ?? []
         if (!delivery || !merged.length) return []
         if (!all.length) {
             // Sem integração atual, só o PR individual identificado na rota histórica pode provar a incorporação.
@@ -82,7 +84,7 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
                 return [{ delivery, taskId, repo: route.repo, shas: [{ sha: pr.mergeSha, baseRef: route.target }], active: null, all: [], target }]
             })
         }
-        return [{ delivery, taskId, repo: merged[0]!.repo, shas: merged.map((pr) => ({ sha: pr.mergeSha!, baseRef: pr.baseRef })), active: activeIntegration(all, task.projectId), all, target: targets.get(task.projectId) ?? delivery.defaultBranch }]
+        return [{ delivery, taskId, repo: merged[0]!.repo, shas: merged.map((pr) => ({ sha: pr.mergeSha!, baseRef: pr.baseRef })), active, all, target: targets.get(task.projectId) ?? delivery.defaultBranch }]
     })
 }
 
