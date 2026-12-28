@@ -200,6 +200,12 @@ describe('branch de integração', () => {
     expect((await run('get_epic', { epic })).branches).toMatchObject([{ projectId, repo: REPO, mode: 'Herdar da central', suggestion: expect.stringMatching(/^epic\//) }])
   })
 
+  it('get_epic_promotion só lê: nenhuma ferramenta abre, aprova ou faz o merge final', async () => {
+    const epic = await seedEpic()
+    expect(await run('get_epic_promotion', { epic })).toMatchObject({ readyToConclude: false, repos: [] })
+    expect(epicTools.filter((tool) => tool.name.includes('promotion')).map(({ name, risk }) => [name, risk])).toEqual([['get_epic_promotion', 'read']])
+  })
+
   it('configurar pede confirmação e recusa projeto de fora do épico', async () => {
     const epic = await seedEpic()
     expect(epicTools.find((tool) => tool.name === 'configure_epic_branch')!.risk).toBe('destructive')

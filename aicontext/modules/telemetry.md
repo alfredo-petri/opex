@@ -32,6 +32,11 @@ fala com o Prometheus.
 | `epics.route.resolve` | Servidor | Base e destino de uma filha de épico ao abrir a mesa, com a conferência no GitHub | — |
 | `epics.integration.confirm` | Servidor | Conferência do commit de uma entrega na branch do épico ou no destino final, uma por consulta: `ok` = está lá, `cancelled` = ainda não, `error` = branch ausente ou GitHub sem resposta | — |
 | `epics.integration.first_merge` | Servidor | Primeira entrega em cada branch configurada, contada uma vez; o tempo não se aplica | — |
+| `epics.promotion.compare` | Servidor | Comparação da branch do épico com o destino final | — |
+| `epics.promotion.open` | Servidor | Abertura, reuso ou reabertura do PR final de um repositório | — |
+| `epics.promotion.merge` | Servidor | Da confirmação do dono até o GitHub responder ao merge final | — |
+| `epics.promotion.confirm` | Servidor | Comprovação das tarefas no destino depois do merge final | — |
+| `epics.promotion.cleanup` | Servidor | Limpeza da branch do épico pedida pelo dono | — |
 | `epics.models.save` | Servidor | Troca ou volta à herança do modelo de uma etapa do épico, pela tela ou por um agente | — |
 | `prognostic.findings.open` | Navegador | Da abertura da aba Saúde de uma entrega até os achados aparecerem | `prognostic_findings_open` |
 | `prognostic.proposal.convert` | Servidor | Criação da tarefa e da issue de uma proposta aprovada; a nova tentativa conta de novo | — |
@@ -47,6 +52,14 @@ fala com o Prometheus.
   duração por `role`, `origin` (tela/agente), `action` (save/remove) e `result` (ok/error). A contagem e a duração usam
   a mesma decisão de amostragem, tanto na gravação como nos turnos. Reconexões usam a origem do envio e só contam se
   acompanharem o turno e a origem for conhecida.
+- **Entrega final dos épicos** (OPE-291, `src/lib/telemetry/epic-promotion.ts`): `opex_epic_promotion_steps_total` (`step`:
+  `developed`, `opened`, `reused`, `approved`, `merged`, `delivered`, `cleaned`; cada um uma vez por entrega, com marca gravada no banco),
+  `opex_epic_promotion_duration_ms_total` (`phase`: `owner` = espera do dono, `technical` = o resto, `total`) e
+  `opex_epic_promotion_failures_total` (`action` e `category` fechadas). O sorteio da amostragem é um só por entrega.
+  Esses contadores são **por entrega de repositório**. Quantos **épicos** chegaram lá é `opex_epic_promotion_epics_total` (`milestone`:
+  `developed`, `delivered`): uma vez por épico e ciclo, com a marca em `epics.promotionMarks`, e `delivered` só depois de todos os
+  repositórios comprovados (`src/features/epics/server/promotion/milestones.ts`). `developed` exige a comparação atual de cada repositório
+  com todas as tarefas na branch: prova antiga da integração, repositório ainda não comparado ou leitura com falha não contam.
 - **Turnos dos agentes da mesa** (OPE-292, `src/lib/telemetry/model-turns.ts`): `opex_model_turns_total` (quantidade) e
   `opex_model_turn_duration_ms_total` (soma, em ms), com `role` (etapa), `origin` (nível que definiu o modelo: `workbench`, `epic`,
   `central`...) e `result` (`ok`, `error`, `cancelled`). Sem ids nem nomes de modelo. O fallback não muda a origem.

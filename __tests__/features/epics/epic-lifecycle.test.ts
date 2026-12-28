@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FakeGithub } from '../../helpers/fake-github'
 import type { MemoryModel } from '../../helpers/memory-model'
 
@@ -84,11 +84,13 @@ import { Epic, EpicLock, EpicOperation, TaskDelivery, TaskDependency, TaskRelati
 import { conversionPlan } from '@/features/epics/conversion'
 import { linkVersion } from '@/features/epics/keys'
 import { convertEpicSchema, createEpicSchema, saveStructureSchema, type CreateEpicInput } from '@/features/epics/schemas'
+import { cyclesOf } from '@/features/epics/execution/eligibility'
 import { linkChildren } from '@/features/epics/server/children'
 import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
 import { getEpicGraph } from '@/features/epics/server/graph-view'
 import { previewConversion } from '@/features/epics/server/conversion-preview'
 import { resumeOperation, startOperation } from '@/features/epics/server/operations'
+import { EpicPromotion } from '@/lib/db/models/EpicPromotion'
 import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic } from '@/features/epics/server/service'
 import { reconcileEpic, runEpicsSync, syncEpic } from '@/features/epics/server/sync'
 import { importIssue } from '@/features/epics/server/import'
@@ -96,6 +98,7 @@ import { discoverSubIssues } from '@/features/epics/server/sub-issues'
 import { applyTaskLinks } from '@/features/epics/server/task-links'
 import { issueTaskMarker, NO_TASK_MARKER, reservedTaskOfIssue, toIssueLite } from '@/features/github/logic'
 import { processIssue } from '@/features/github/server/sync'
+import { ARCHIVE_MS, isArchiving } from '@/features/epics/server/promotion/erasing'
 import { deleteTask, moveTask } from '@/features/tasks/server/service'
 import { proposalContentSchema } from '@/features/prognostic-agent/schemas'
 import { approveProposals } from '@/features/prognostic-agent/server/conversion'
@@ -666,6 +669,548 @@ describe('ciclo de vida', () => {
     await settle()
     expect(archived).toMatchObject({ status: 'archived', columnKey: null })
     expect(archived.children.every((child) => child.task.columnId === 'backlog')).toBe(true)
+  })
+
+  describe('arquivar com a branch do épico sendo apagada', () => {
+    const promotions = () => (EpicPromotion as unknown as MemoryModel).docs
+    const epicDoc = () => model(Epic).docs[0]!
+    const erase = (until: number) => void promotions().splice(0, Infinity, { _id: 'limpeza', epicId: String(epicDoc().taskId), status: 'delivered', cleanup: { state: 'retired', erasingUntil: new Date(until) } })
+    /** O que o arquivamento pode mexer: a coluna, a raiz, as filhas e o épico. */
+    const board = () => JSON.stringify([epicDoc().status, epicDoc().columnKey, tasks().map((doc) => [doc.code, doc.columnId, doc.archived]), mocks.models.column!.docs.map((doc) => doc.key)])
+    const input = { removeColumn: true, moveRemainingTo: 'backlog' }
+    afterEach(() => {
+      promotions().length = 0
+      vi.restoreAllMocks()
+    })
+
+    it('recusa sem mexer na coluna nem na raiz; quando o apagamento termina ou a reserva dele vence, arquiva', async () => {
+      const epicId = (await createEpic()).epicTaskId!
+      await settle()
+      const before = board()
+      erase(Date.now() + 60_000)
+      await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED', message: expect.stringContaining('sendo apagada') })
+      expect(board()).toBe(before)
+      expect(epicDoc().archiving ?? null).toBeNull()
+      erase(Date.now() - 1)
+      expect(await archiveEpic(epicId, input, ACTOR)).toMatchObject({ status: 'archived', columnKey: null })
+      expect(epicDoc().archiving).toBeNull()
+    })
+
+    it('a reserva é gravada antes de a coluna sair e vale até a situação mudar', async () => {
+      const epicId = (await createEpic()).epicTaskId!
+      const reserved: boolean[] = []
+      const remove = mocks.models.column!.deleteOne
+      vi.spyOn(mocks.models.column!, 'deleteOne').mockImplementation(async (filter) => {
+        reserved.push(isArchiving(epicDoc() as never))
+        return remove(filter)
+      })
+      const update = mocks.models.task!.updateOne
+      vi.spyOn(mocks.models.task!, 'updateOne').mockImplementation(async (filter, change) => {
+        if ((change.$set as { archived?: boolean } | undefined)?.archived) reserved.push(isArchiving(epicDoc() as never))
+        return update(filter, change)
+      })
+      await archiveEpic(epicId, input, ACTOR)
+      expect(reserved).toEqual([true, true])
+      expect(isArchiving(epicDoc() as never)).toBe(false)
+    })
+
+    it('outro arquivamento em andamento recusa; interrompido, a reserva vence e a ação é retomada', async () => {
+      const epicId = (await createEpic()).epicTaskId!
+      epicDoc().archiving = { id: 'outra-aba', until: new Date(Date.now() + 60_000) }
+      await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+      expect(epicDoc().archiving).toMatchObject({ id: 'outra-aba' })
+      // O processo caiu com a raiz já oculta.
+      tasks().find((doc) => doc._id === epicId)!.archived = true
+      epicDoc().archiving = { id: 'outra-aba', until: new Date(Date.now() - 1) }
+      expect(await archiveEpic(epicId, input, ACTOR)).toMatchObject({ status: 'archived' })
+    })
+
+    describe('tentativa parada que volta depois de a reserva vencer', () => {
+      const root = (epicId: string) => tasks().find((doc) => doc._id === epicId)!
+      const archivedAudits = () => mocks.audit.mock.calls.filter(([entry]) => (entry as { depois?: { situacao?: string } }).depois?.situacao === 'arquivado')
+      const expire = () => void vi.setSystemTime(Date.now() + ARCHIVE_MS + 1)
+      /** Roda `meanwhile` uma vez, no primeiro passo escolhido da tentativa antiga: antes ou depois de ele ser gravado. */
+      const pauseAt = (target: MemoryModel, method: 'updateOne' | 'deleteOne', step: (update: Record<string, unknown>) => boolean, meanwhile: () => Promise<unknown>, when: 'antes' | 'depois') => {
+        const real = target[method] as (...args: unknown[]) => Promise<unknown>
+        let done = false
+        vi.spyOn(target, method).mockImplementation((async (...args: unknown[]) => {
+          if (done || !step(((args[1] as { $set?: Record<string, unknown> })?.$set) ?? {})) return real(...args)
+          done = true
+          if (when === 'antes') await meanwhile()
+          const result = await real(...args)
+          if (when === 'depois') await meanwhile()
+          return result
+        }) as never)
+      }
+      let reopened = ''
+      const archiveAndReopen = (epicId: string, close: object = input) => async () => {
+        expire()
+        await archiveEpic(epicId, close as never, ACTOR)
+        await reopenEpic(epicId, ACTOR)
+        reopened = board()
+      }
+      const expectReopened = (epicId: string, cycle: number) => {
+        const { status, columnKey, archiving, archivedAt } = epicDoc()
+        expect({ status, archiving, archivedAt: archivedAt ?? null }).toEqual({ status: 'active', archiving: null, archivedAt: null })
+        expect(cyclesOf(epicDoc() as never).at(-1)).toMatchObject({ number: cycle, endedAt: null })
+        expect(mocks.models.column!.docs.some((doc) => doc.key === columnKey)).toBe(true)
+        expect(root(epicId)).toMatchObject({ archived: false, columnId: columnKey })
+      }
+
+      beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+      afterEach(() => void vi.useRealTimers())
+
+      it.each([
+        ['com a raiz já oculta', () => mocks.models.task!, 'updateOne', (set: Record<string, unknown>) => set.archived === true, 'depois'],
+        ['logo antes de ocultar a raiz', () => mocks.models.task!, 'updateOne', (set: Record<string, unknown>) => set.archived === true, 'antes'],
+        ['logo antes de a coluna sair', () => mocks.models.column!, 'deleteOne', () => true, 'antes'],
+        ['logo antes de apagar a coluna que o ciclo novo reaproveitou', () => mocks.models.column!, 'deleteOne', () => true, 'antes', { removeColumn: false, moveRemainingTo: null }],
+        ['logo antes de mover a raiz', () => mocks.models.task!, 'updateOne', (set: Record<string, unknown>) => set.columnId === 'todo', 'antes'],
+        ['logo antes de mover a raiz da coluna que o ciclo novo reaproveitou', () => mocks.models.task!, 'updateOne', (set: Record<string, unknown>) => set.columnId === 'todo', 'antes', { removeColumn: false, moveRemainingTo: null }],
+        ['logo antes de o épico soltar a coluna', () => model(Epic), 'updateOne', (set: Record<string, unknown>) => set.columnKey === null, 'antes'],
+        ['logo antes de soltar a coluna, que o ciclo novo reaproveitou', () => model(Epic), 'updateOne', (set: Record<string, unknown>) => set.columnKey === null, 'antes', { removeColumn: false, moveRemainingTo: null }],
+      ] as const)('%s: outra arquiva, o dono reabre, e o ciclo novo segue aberto', async (_name, target, method, step, when, close?: object) => {
+        const epicId = (await createEpic()).epicTaskId!
+        const oldKey = epicDoc().columnKey
+        reopened = ''
+        pauseAt(target(), method, step, archiveAndReopen(epicId, close), when)
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED', message: expect.stringContaining('foi interrompido') })
+        // Nem a chave da coluna, nem o quadro, nem o lugar de cada card mudam depois da reabertura. Só pode sair a coluna antiga, vazia.
+        const withoutOld = (value: string) => (epicDoc().columnKey === oldKey ? value : value.replace(`"${oldKey}",`, ''))
+        expect(reopened).not.toBe('')
+        expect(withoutOld(board())).toBe(withoutOld(reopened))
+        expectReopened(epicId, 2)
+        expect(archivedAudits()).toHaveLength(1)
+      })
+
+      it('sem coluna para soltar, a raiz também não sai da coluna do ciclo novo', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        const key = epicDoc().columnKey
+        epicDoc().columnKey = null
+        reopened = ''
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.columnId === 'todo', archiveAndReopen(epicId), 'antes')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(epicDoc().columnKey).not.toBe(key)
+        expect(reopened).not.toBe('')
+        expect(board()).toBe(reopened)
+      })
+
+      it('outra tentativa começou e falhou no meio: o épico ativo recupera a coluna que esta tirou', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.archived === true, async () => void (epicDoc().archiving = null), 'depois')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expectReopened(epicId, 1)
+      })
+
+      it('concluir: parada antes de soltar a coluna, não solta a do ciclo reaberto', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        for (const child of tasks().filter((doc) => doc.epicId === epicId)) child.columnId = 'done'
+        let before = ''
+        pauseAt(model(Epic), 'updateOne', (set) => set.columnKey === null, async () => {
+          await concludeEpic(epicId, input, ACTOR)
+          await reopenEpic(epicId, ACTOR)
+          before = board()
+        }, 'antes')
+        await expect(concludeEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(before).not.toBe('')
+        expect(board()).toBe(before)
+        expectReopened(epicId, 2)
+      })
+
+      it('com a reserva válida, mas outra coluna no épico: não solta a coluna nova', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        pauseAt(model(Epic), 'updateOne', (set) => set.columnKey === null, async () => {
+          epicDoc().columnKey = 'doing'
+          root(epicId).columnId = 'doing'
+        }, 'antes')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(epicDoc()).toMatchObject({ status: 'active', columnKey: 'doing', archiving: null })
+        expect(root(epicId)).toMatchObject({ archived: false, columnId: 'doing' })
+      })
+
+      describe('parada imediatamente antes de apagar a coluna', () => {
+        const columnOf = (key: unknown) => mocks.models.column!.docs.find((doc) => doc.key === key)
+        const keep = { removeColumn: false, moveRemainingTo: null }
+
+        it('a retomada arquiva mantendo a coluna: a tentativa vencida não a apaga', async () => {
+          const epicId = (await createEpic()).epicTaskId!
+          const key = epicDoc().columnKey
+          let kept = ''
+          pauseAt(mocks.models.column!, 'deleteOne', () => true, async () => {
+            expire()
+            await archiveEpic(epicId, keep, ACTOR)
+            kept = board()
+          }, 'antes')
+          await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+          expect(kept).not.toBe('')
+          expect(board()).toBe(kept)
+          expect(epicDoc()).toMatchObject({ status: 'archived', columnKey: key, removingColumnKey: null })
+          expect(root(epicId).columnId).toBe('todo')
+          expect(columnOf(key)).toBeTruthy()
+          expect(archivedAudits()).toHaveLength(1)
+        })
+
+        it.each([
+          ['antes de apagar a coluna', () => mocks.models.column!, 'deleteOne', () => true],
+          ['antes de mover a raiz', () => mocks.models.task!, 'updateOne', (set: Record<string, unknown>) => set.columnId === 'todo'],
+        ] as const)('%s, e a retomada também cai com a coluna solta: a primeira não apaga nem desfaz a remoção da segunda', async (_name, target, method, step) => {
+          const epicId = (await createEpic()).epicTaskId!
+          const key = epicDoc().columnKey
+          let second: unknown = null
+          pauseAt(target(), method, step, async () => {
+            expire()
+            // O que a segunda tentativa deixa ao cair: a coluna retomada, com marca nova, e solta de novo.
+            await archiveEpic(epicId, keep, ACTOR)
+            Object.assign(epicDoc(), { status: 'active', archivedAt: null, columnKey: null, removingColumnKey: key, removingColumnClaim: columnOf(key)!.claim })
+            second = columnOf(key)!.claim
+          }, 'antes')
+          await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+          expect(second).toBeTruthy()
+          expect(columnOf(key)).toBeTruthy()
+          expect(epicDoc()).toMatchObject({ columnKey: null, removingColumnKey: key, removingColumnClaim: second })
+        })
+
+        it('a exclusão chega antes da retomada: o épico não aponta para a coluna apagada', async () => {
+          const epicId = (await createEpic()).epicTaskId!
+          const key = epicDoc().columnKey
+          let resumed: unknown = null
+          pauseAt(mocks.models.column!, 'deleteOne', () => true, async () => {
+            expire()
+            resumed = await archiveEpic(epicId, keep, ACTOR)
+          }, 'depois')
+          await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+          // Conferido fora da pausa: lá dentro, uma falha viraria a recusa da tentativa antiga.
+          expect(resumed).toMatchObject({ status: 'archived', columnKey: null, removingColumnKey: null })
+          expect(columnOf(key)).toBeUndefined()
+          expect(epicDoc()).toMatchObject({ status: 'archived', columnKey: null })
+        })
+
+        it('a retomada cai antes de trocar a marca da coluna: a próxima ação ainda a troca', async () => {
+          const epicId = (await createEpic()).epicTaskId!
+          const steps: unknown[] = []
+          const key = epicDoc().columnKey
+          pauseAt(mocks.models.column!, 'deleteOne', () => true, async () => {
+            expire()
+            const update = mocks.models.column!.updateOne
+            mocks.models.column!.updateOne = async () => Promise.reject(new Error('queda'))
+            const failure = await archiveEpic(epicId, keep, ACTOR).catch((error: Error) => error.message)
+            mocks.models.column!.updateOne = update
+            steps.push(failure, epicDoc().columnKey, epicDoc().removingColumnKey)
+            steps.push((await archiveEpic(epicId, keep, ACTOR)).status)
+          }, 'antes')
+          await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+          expect(steps).toEqual(['queda', key, key, 'archived'])
+          expect(epicDoc()).toMatchObject({ status: 'archived', columnKey: key, removingColumnKey: null })
+          expect(columnOf(key)).toBeTruthy()
+        })
+      })
+
+      describe('processo caído com a coluna já solta', () => {
+        /** O que a queda deixa no banco: nada do que a tentativa faria depois (desfazer, soltar a reserva) roda. */
+        const crash = async (extra: () => void = () => {}) => {
+          const epicId = (await createEpic()).epicTaskId!
+          const key = String(epicDoc().columnKey)
+          let left = ''
+          pauseAt(mocks.models.task!, 'updateOne', (set) => set.columnId === 'todo', async () => {
+            left = JSON.stringify([epicDoc(), tasks(), mocks.models.column!.docs])
+            throw new Error('queda')
+          }, 'antes')
+          await expect(archiveEpic(epicId, input, ACTOR)).rejects.toThrow('queda')
+          vi.restoreAllMocks()
+          const [epic, taskDocs, columns] = JSON.parse(left) as [Record<string, unknown>, Record<string, unknown>[], Record<string, unknown>[]]
+          const archiving = epic.archiving as { id: string; until: string }
+          Object.assign(epicDoc(), { columnKey: epic.columnKey, removingColumnKey: epic.removingColumnKey, archiving: { ...archiving, until: new Date(archiving.until) } })
+          for (const doc of tasks()) doc.columnId = taskDocs.find((item) => item._id === doc._id)!.columnId
+          expect(mocks.models.column!.docs).toHaveLength(columns.length)
+          expect(epicDoc()).toMatchObject({ status: 'active', columnKey: null, removingColumnKey: key })
+          expect(root(epicId).columnId).toBe(key)
+          extra()
+          expire()
+          return { epicId, key }
+        }
+        const onBoard = (key: string) => mocks.models.column!.docs.some((doc) => doc.key === key)
+
+        it('repetir a ação arquiva e remove a coluna', async () => {
+          const { epicId, key } = await crash()
+          expect((await getEpic(epicId)).removingColumnKey).toBe(key)
+          expect(await archiveEpic(epicId, input, ACTOR)).toMatchObject({ status: 'archived', columnKey: null, removingColumnKey: null })
+          expect(onBoard(key)).toBe(false)
+        })
+
+        it('queda depois de a raiz sair: a coluna vazia também é removida', async () => {
+          const { epicId, key } = await crash(() => void tasks().filter((doc) => doc.kind === 'epic').forEach((doc) => (doc.columnId = 'todo')))
+          await archiveEpic(epicId, input, ACTOR)
+          expect(onBoard(key)).toBe(false)
+          expect(epicDoc()).toMatchObject({ status: 'archived', columnKey: null, removingColumnKey: null })
+        })
+
+        it('concluir retoma a remoção', async () => {
+          const { epicId, key } = await crash()
+          for (const child of tasks().filter((doc) => doc.epicId === epicId)) child.columnId = 'done'
+          expect(await concludeEpic(epicId, input, ACTOR)).toMatchObject({ status: 'concluded', columnKey: null, removingColumnKey: null })
+          expect(onBoard(key)).toBe(false)
+        })
+
+        it('concluir também guarda a coluna antes de mover a raiz', async () => {
+          const epicId = (await createEpic()).epicTaskId!
+          const key = epicDoc().columnKey
+          for (const child of tasks().filter((doc) => doc.epicId === epicId)) child.columnId = 'done'
+          let pending: unknown = null
+          pauseAt(mocks.models.task!, 'updateOne', (set) => set.columnId === 'done', async () => void (pending = [epicDoc().columnKey, epicDoc().removingColumnKey]), 'antes')
+          expect(await concludeEpic(epicId, input, ACTOR)).toMatchObject({ status: 'concluded', columnKey: null, removingColumnKey: null })
+          expect(pending).toEqual([null, key])
+        })
+
+        it('sem pedir a remoção, a coluna volta a ser do épico, e reabrir usa a mesma', async () => {
+          const { epicId, key } = await crash()
+          expect(await archiveEpic(epicId, { removeColumn: false }, ACTOR)).toMatchObject({ status: 'archived', columnKey: key, removingColumnKey: null })
+          await reopenEpic(epicId, ACTOR)
+          expect(epicDoc().columnKey).toBe(key)
+          expectReopened(epicId, 2)
+        })
+
+        it('épico concluído com remoção pendente: reabrir reaproveita a coluna em vez de criar outra', async () => {
+          const { epicId, key } = await crash(() => void Object.assign(epicDoc(), { status: 'concluded', concludedAt: new Date() }))
+          const total = mocks.models.column!.docs.length
+          await reopenEpic(epicId, ACTOR)
+          expect(epicDoc()).toMatchObject({ columnKey: key, removingColumnKey: null })
+          expect(mocks.models.column!.docs).toHaveLength(total)
+          expectReopened(epicId, 2)
+        })
+
+        describe('retomada vencida que volta com outra vigente', () => {
+          type Update = Record<string, unknown> | undefined
+          type Step = [target: MemoryModel, method: 'updateOne' | 'deleteOne', at: (set: Update) => boolean, after?: boolean]
+          const swap: Step = [mocks.models.column!, 'updateOne', (set) => Boolean(set?.claim)]
+          const taken: Step = [model(Epic), 'updateOne', (set) => Boolean(set?.removingColumnClaim && set.columnKey), true]
+          const settle: Step = [model(Epic), 'updateOne', (set) => set?.removingColumnKey === null]
+          const erase: Step = [mocks.models.column!, 'deleteOne', () => true]
+
+          /** Para a primeira retomada em `first` e a segunda em `second`; solta a primeira até o fim e só então a segunda. */
+          const race = async (epicId: string, [first, second]: [Step, Step], next: () => Promise<unknown>, previous: () => Promise<unknown> = () => archiveEpic(epicId, input, ACTOR)) => {
+            const gates = [first, second].map((step) => {
+              const gate = { step, reached: () => {}, open: () => {}, arrival: Promise.resolve(), exit: Promise.resolve(), used: false }
+              gate.arrival = new Promise<void>((resolve) => (gate.reached = resolve))
+              gate.exit = new Promise<void>((resolve) => (gate.open = resolve))
+              return gate
+            })
+            for (const [target, method] of new Map([first, second].map((step) => [`${step[0] === mocks.models.column}${step[1]}`, step] as const)).values()) {
+              const real = target[method] as (...args: unknown[]) => Promise<unknown>
+              vi.spyOn(target, method).mockImplementation((async (...args: unknown[]) => {
+                const index = gates.findIndex((gate) => !gate.used)
+                const gate = gates[index]
+                if (gate && gate.step[0] === target && gate.step[1] === method && gate.step[2]((args[1] as { $set?: Record<string, unknown> })?.$set)) {
+                  gate.used = true
+                  const result = gate.step[3] ? await real(...args) : null
+                  gate.reached()
+                  await gate.exit
+                  if (gate.step[3]) return result
+                }
+                return real(...args)
+              }) as never)
+            }
+            const old = previous().then(() => null, (error: { code?: string }) => error)
+            await gates[0]!.arrival
+            expire()
+            const current = next().then((value) => ({ value }), (error: unknown) => ({ error }))
+            await gates[1]!.arrival
+            gates[0]!.open()
+            const refused = await old
+            gates[1]!.open()
+            return { refused, current: await current }
+          }
+
+          it.each([
+            ['antes de ler a marca, com a vigente apagando a coluna', [taken, erase]],
+            ['antes de trocar a marca, com a vigente apagando a coluna', [swap, erase]],
+            ['antes de trocar a marca, com a vigente prestes a trocá-la', [swap, swap]],
+            ['antes de encerrar a pendência, com a vigente prestes a trocar a marca', [settle, swap]],
+            ['antes de encerrar a pendência, com a vigente prestes a encerrá-la', [settle, settle]],
+            ['antes de encerrar a pendência, com a vigente apagando a coluna', [settle, erase]],
+          ] as [string, [Step, Step]][])('%s: a vigente arquiva e remove a coluna', async (_name, steps) => {
+            const { epicId, key } = await crash()
+            const { refused, current } = await race(epicId, steps, () => archiveEpic(epicId, input, ACTOR))
+            expect(refused).toMatchObject({ code: 'EPIC_LOCKED' })
+            expect(current).toMatchObject({ value: { status: 'archived', columnKey: null, removingColumnKey: null } })
+            expect(onBoard(key)).toBe(false)
+            expect(root(epicId)).toMatchObject({ archived: true, columnId: 'todo' })
+            expect(archivedAudits()).toHaveLength(1)
+          })
+
+          it('conclusão parada antes de retomar não toma a remoção que o arquivamento vigente já refez', async () => {
+            const { epicId, key } = await crash()
+            for (const child of tasks().filter((doc) => doc.epicId === epicId)) child.columnId = 'done'
+            const take: Step = [model(Epic), 'updateOne', (set) => Boolean(set?.removingColumnClaim) && set?.columnKey === key]
+            const { refused, current } = await race(epicId, [take, erase], () => archiveEpic(epicId, input, ACTOR), () => concludeEpic(epicId, input, ACTOR))
+            expect(refused).toMatchObject({ code: 'EPIC_LOCKED' })
+            expect(current).toMatchObject({ value: { status: 'archived', columnKey: null, removingColumnKey: null } })
+            expect(onBoard(key)).toBe(false)
+          })
+
+          it('a exclusão antiga chega entre a leitura e a troca da marca: o épico não aponta para a coluna apagada', async () => {
+            const { epicId, key } = await crash()
+            pauseAt(mocks.models.column!, 'updateOne', (set) => Boolean(set.claim), async () => {
+              const docs = mocks.models.column!.docs
+              docs.splice(docs.findIndex((doc) => doc.key === key), 1)
+            }, 'antes')
+            expect(await archiveEpic(epicId, { removeColumn: false }, ACTOR)).toMatchObject({ status: 'archived', columnKey: null, removingColumnKey: null })
+          })
+
+          it('a vigente mantém a coluna: ela continua do épico', async () => {
+            const { epicId, key } = await crash()
+            const { refused, current } = await race(epicId, [swap, swap], () => archiveEpic(epicId, { removeColumn: false }, ACTOR))
+            expect(refused).toMatchObject({ code: 'EPIC_LOCKED' })
+            expect(current).toMatchObject({ value: { status: 'archived', columnKey: key, removingColumnKey: null } })
+            expect(onBoard(key)).toBe(true)
+          })
+        })
+
+        it('a coluna já é de outro épico: não é removida nem tem os cards movidos', async () => {
+          const { epicId, key } = await crash()
+          model(Epic).docs.push({ _id: 'outro', taskId: 'f'.repeat(24), status: 'active', columnKey: key, columnName: 'Outro', color: '#8000FF', icon: 'target' })
+          const other = await seedTask('APP-900', { columnId: key })
+          expect(await archiveEpic(epicId, input, ACTOR)).toMatchObject({ status: 'archived', columnKey: null, removingColumnKey: null })
+          expect(onBoard(key)).toBe(true)
+          expect(tasks().find((doc) => doc._id === other)!.columnId).toBe(key)
+          expect(model(Epic).docs.find((doc) => doc._id === 'outro')!.columnKey).toBe(key)
+        })
+
+        it('a coluna já saiu do quadro: a pendência é encerrada e o épico não aponta para ela', async () => {
+          const { epicId, key } = await crash(() => {
+            for (const doc of tasks()) if (doc.kind === 'epic') doc.columnId = 'todo'
+          })
+          mocks.models.column!.docs.splice(mocks.models.column!.docs.findIndex((doc) => doc.key === key), 1)
+          expect(await archiveEpic(epicId, { removeColumn: false }, ACTOR)).toMatchObject({ status: 'archived', columnKey: null, removingColumnKey: null })
+        })
+      })
+
+      it('falha ao mover a raiz: a coluna solta volta a ser do épico', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        const key = epicDoc().columnKey
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.columnId === 'todo', () => Promise.reject(new Error('banco fora')), 'antes')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toThrow('banco fora')
+        expect(epicDoc()).toMatchObject({ status: 'active', columnKey: key, removingColumnKey: null, archiving: null })
+        expectReopened(epicId, 1)
+      })
+
+      it('parada no último card, antes de mover a raiz: não tira a coluna nem oculta a raiz do ciclo novo', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        await seedTask('APP-900', { columnId: epicDoc().columnKey }, null)
+        let before = ''
+        const key = epicDoc().columnKey
+        const last = () => tasks().filter((doc) => doc.columnId === key && doc._id !== epicId).length === 1
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.columnId === 'backlog' && last(), async () => {
+          await archiveAndReopen(epicId)()
+          before = board()
+        }, 'depois')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(before).not.toBe('')
+        expect(board()).toBe(before)
+        expectReopened(epicId, 2)
+      })
+
+      it('parada enquanto a coluna saía: a raiz do ciclo novo nem chega a ser ocultada', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        pauseAt(mocks.models.column!, 'deleteOne', () => true, archiveAndReopen(epicId), 'depois')
+        const update = vi.spyOn(mocks.models.task!, 'updateOne')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(update.mock.calls.filter(([, change]) => (change.$set as { archived?: boolean } | undefined)?.archived === true)).toHaveLength(1)
+        expectReopened(epicId, 2)
+      })
+
+      it('concluir enquanto o arquivamento está parado: o épico fica concluído, com a raiz visível', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        for (const child of tasks().filter((doc) => doc.epicId === epicId)) child.columnId = 'done'
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.archived === true, () => concludeEpic(epicId, input, ACTOR), 'depois')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(epicDoc()).toMatchObject({ status: 'concluded', archiving: null, columnKey: null })
+        expect(root(epicId)).toMatchObject({ archived: false, columnId: 'done' })
+      })
+
+      it('sem mover a coluna, a raiz do ciclo novo também fica visível', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.archived === true, archiveAndReopen(epicId), 'antes')
+        await expect(archiveEpic(epicId, { removeColumn: false, moveRemainingTo: null } as never, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expectReopened(epicId, 2)
+      })
+
+      it('reabrir um épico concluído tira a vez do arquivamento, mesmo com a reserva ainda no prazo', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        Object.assign(epicDoc(), { status: 'concluded', concludedAt: new Date() })
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.archived === true, () => reopenEpic(epicId, ACTOR), 'depois')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expectReopened(epicId, 2)
+        expect(archivedAudits()).toHaveLength(0)
+      })
+
+      it('com outra tentativa em andamento ou já concluída, não grava nem desfaz nada dela', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        const other = { id: 'outra-aba', until: new Date(Date.now() + 10 * ARCHIVE_MS) }
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.archived === true, async () => void (epicDoc().archiving = other), 'depois')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(epicDoc()).toMatchObject({ status: 'active', archiving: other })
+        expect(root(epicId).archived).toBe(true)
+
+        vi.restoreAllMocks()
+        Object.assign(epicDoc(), { archiving: null })
+        root(epicId).archived = false
+        pauseAt(mocks.models.task!, 'updateOne', (set) => set.archived === true, async () => {
+          expire()
+          await archiveEpic(epicId, input, ACTOR)
+        }, 'depois')
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(epicDoc()).toMatchObject({ status: 'archived', archiving: null })
+        expect(root(epicId).archived).toBe(true)
+      })
+
+      it('sem ninguém ter agido, a reserva vencida também recusa e devolve a raiz e a coluna; repetir arquiva', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        // Desfazer também é reservado: nenhum outro arquivamento começa no meio.
+        const update = mocks.models.task!.updateOne
+        const reserved: boolean[] = []
+        vi.spyOn(mocks.models.task!, 'updateOne').mockImplementation(async (filter, change) => {
+          const archived = (change.$set as { archived?: boolean } | undefined)?.archived
+          if (archived === false) reserved.push(isArchiving(epicDoc() as never))
+          const result = await update(filter, change)
+          if (archived && !reserved.length) expire()
+          return result
+        })
+        await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+        expect(reserved).toEqual([true])
+        expectReopened(epicId, 1)
+        expect(await archiveEpic(epicId, input, ACTOR)).toMatchObject({ status: 'archived' })
+      })
+
+      it('mover muitos cards devagar renova a reserva em vez de perdê-la', async () => {
+        const epicId = (await createEpic()).epicTaskId!
+        for (let number = 900; number < 904; number++) await seedTask(`APP-${number}`, { columnId: epicDoc().columnKey }, null)
+        const update = mocks.models.task!.updateOne
+        let moved = 0
+        vi.spyOn(mocks.models.task!, 'updateOne').mockImplementation(async (filter, change) => {
+          if ((change.$set as { columnId?: string } | undefined)?.columnId === 'backlog') {
+            moved++
+            vi.setSystemTime(Date.now() + ARCHIVE_MS * 0.6)
+          }
+          return update(filter, change)
+        })
+        expect(await archiveEpic(epicId, input, ACTOR)).toMatchObject({ status: 'archived' })
+        expect(moved).toBeGreaterThanOrEqual(4)
+      })
+    })
+
+    it('reserva vencida no caminho e limpeza começada: devolve a raiz e a coluna antes do 409', async () => {
+      const epicId = (await createEpic()).epicTaskId!
+      const update = mocks.models.task!.updateOne
+      vi.spyOn(mocks.models.task!, 'updateOne').mockImplementation(async (filter, change) => {
+        if ((change.$set as { archived?: boolean } | undefined)?.archived) erase(Date.now() + 60_000)
+        return update(filter, change)
+      })
+      await expect(archiveEpic(epicId, input, ACTOR)).rejects.toMatchObject({ code: 'EPIC_LOCKED' })
+      const { status, columnKey, archiving } = epicDoc()
+      expect({ status, archiving }).toEqual({ status: 'active', archiving: null })
+      expect(mocks.models.column!.docs.some((doc) => doc.key === columnKey)).toBe(true)
+      expect(tasks().find((doc) => doc._id === epicId)).toMatchObject({ archived: false, columnId: columnKey })
+    })
   })
 
   it('a tarefa principal não muda de coluna nem é excluída com filhas', async () => {

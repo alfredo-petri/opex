@@ -13,6 +13,8 @@ export interface ITaskBoardColumn {
     icon: string
     description: string | null
     wipLimit: number | null
+    /** Trocada quando um épico retoma a coluna: a exclusão só vale para quem leu a marca atual (OPE-291). */
+    claim?: string | null
     createdAt: Date
 }
 
@@ -24,6 +26,7 @@ const TaskBoardColumnSchema = new Schema<ITaskBoardColumn>(
         icon: { type: String, required: true },
         description: { type: String, default: null },
         wipLimit: { type: Number, default: null },
+        claim: { type: String, default: null },
         createdAt: { type: Date, default: () => new Date() },
     },
     { collection: "task_board_columns", versionKey: false },

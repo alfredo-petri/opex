@@ -44,7 +44,11 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         const review = await scanPullRequestsForReview().catch((error: unknown) => `Agente Revisor com falha: ${error instanceof Error ? error.message : String(error)}`)
         const summary = await watchPullRequests()
         const started = await pumpPrReviews().catch(() => 0)
-        return `${summary}. ${review}${started ? `; ${started} iniciada(s)` : ""}`
+        // Entregas finais dos épicos (OPE-291): por último e à parte, para uma falha não tocar nas mesas.
+        const promotions = await import("@/features/epics/server/promotion/watch")
+            .then(({ watchPromotions }) => watchPromotions())
+            .catch((error: unknown) => `Entregas finais com falha: ${error instanceof Error ? error.message : String(error)}`)
+        return `${summary}. ${review}${started ? `; ${started} iniciada(s)` : ""}. ${promotions}`
     },
     [AGENTIC_QUEUE_JOB_ID]: async () => {
         const { pumpAllCentralQueues } = await import("@/features/agentic/server/queue")

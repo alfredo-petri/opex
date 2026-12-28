@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
@@ -9,7 +10,7 @@ import { getLocalUser } from "@/lib/local-user"
 import { logger } from "@/lib/logger"
 import { DEFAULT_COLUMN_COLOR, normalizeColor } from "@/lib/colors"
 import type { ColumnIcon } from "@/features/tasks/board"
-import { assertColumnUnused, createColumn, deleteColumn, getBoard, updateColumn } from "@/features/tasks/server/columns"
+import { assertColumnUnused, claimColumn, createColumn, deleteColumn, getBoard, readColumnClaim, updateColumn } from "@/features/tasks/server/columns"
 import { moveTask, setTaskArchived, updateTask } from "@/features/tasks/server/service"
 import { pushTaskToIssue } from "@/features/github/server/task-sync"
 import { EPIC_AUDIT_ENTITY, EPIC_ERROR, EPIC_SYNC_STALE_MS, type RelationSyncState } from "../constants"
@@ -29,6 +30,7 @@ import { withLinksLock } from "./lock"
 import { dependencyStatesFor, toTaskRef } from "./gate"
 import { relationState, worstState } from "./relation-sync"
 import type { EpicCommandSource } from "../execution/constants"
+import { ARCHIVE_MS, isArchiving, isErasingBranch } from "./promotion/erasing"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
 /** Épicos: leitura (lista, detalhe e progresso) e ciclo de vida (editar, concluir, reabrir e arquivar). */
@@ -139,7 +141,7 @@ export const epicRefOf = (epic: IEpic, root: Pick<LeanTask, "_id" | "code" | "ti
 export function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto {
     const id = String(item.root._id)
     const issue = context.states.get(taskKey(id))?.issue
-    const children = item.children.map((child) => ({ ...childState(child, context), fromAnalysis: context.fromAnalysis.has(String(child._id)) }))
+    const children = item.children.map((child) => ({ ...childState(child, context), fromAnalysis: context.fromAnalysis.has(String(child._id)), integrated: context.states.get(taskKey(String(child._id)))?.integrated?.delivered ?? null }))
     const checkedAt = item.epic.checkedAt ? new Date(item.epic.checkedAt) : null
     const states: RelationSyncState[] = item.children.map((child) => childSync(child, id, context).sync)
     if (issue) {
@@ -150,13 +152,14 @@ export function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto 
     return {
         ...epicRefOf(item.epic, item.root),
         columnKey: item.epic.columnKey,
+        removingColumnKey: item.epic.removingColumnKey ?? null,
         columnName: item.epic.columnName,
         projectId: item.root.projectId,
         progress: epicProgress(children),
         development: developmentState({
             status: item.epic.status,
             cycle: cyclesOf(item.epic).at(-1)!.number,
-            children: children.filter(countsInProgress).map(({ delivered, active, concluded, fromAnalysis }) => ({ delivered, started: active || concluded, fromAnalysis })),
+            children: children.filter(countsInProgress).map(({ delivered, integrated, active, concluded, fromAnalysis }) => ({ delivered, integrated, active, started: active || concluded, fromAnalysis })),
         }),
         monitoring: context.monitoring.get(id) ?? "disabled",
         sync: worstState(states),
@@ -298,21 +301,85 @@ export async function ensureEpicColumn(epic: Pick<IEpic, "columnKey" | "columnNa
     return column.key
 }
 
+const epicChanged = () => new DomainError(409, "O épico mudou durante a ação. Confira a situação dele e tente de novo.", EPIC_ERROR.locked)
+
+/**
+ * Remoção de coluna interrompida: a coluna volta a ser do épico, para a ação atual removê-la ou ficar com ela. Se ela saiu do
+ * quadro ou já é de outro épico, só a pendência é encerrada. Quem decide entre retomar e a exclusão de uma tentativa antiga é a
+ * marca da coluna: trocada aqui, a exclusão não acontece mais; se a exclusão veio antes, a coluna já não existe. A pendência só
+ * sai depois da troca, para uma queda entre as gravações também ser retomada. Cada retomada tem a própria marca, gravada primeiro
+ * no épico: a que foi substituída não troca a marca da coluna nem encerra a pendência da seguinte.
+ */
+async function reclaimColumn(epicId: string, epic: IEpic, held?: ReturnType<typeof heldBy>): Promise<IEpic> {
+    const key = epic.removingColumnKey
+    if (!key || (epic.columnKey && epic.columnKey !== key)) return epic
+    const taken = await Epic.exists({ columnKey: key, taskId: { $ne: epicId } })
+    const owned = taken ? null : key
+    const claim = randomUUID()
+    const reclaimed = await Epic.updateOne(
+        { taskId: epicId, ...(held ?? {}), columnKey: epic.columnKey, removingColumnKey: key, removingColumnClaim: epic.removingColumnClaim ?? null },
+        { $set: { columnKey: owned, removingColumnClaim: claim } },
+    )
+    if (!reclaimed.matchedCount) throw epicChanged()
+    const mine = { taskId: epicId, columnKey: owned, removingColumnKey: key, removingColumnClaim: claim }
+    const found = await readColumnClaim(key)
+    // Conferida depois da leitura: se outra retomada entrar daqui em diante, a marca lida já não será a da coluna quando ela a soltar.
+    if (!(await Epic.exists(mine))) throw epicChanged()
+    // Se a marca já não é a lida, uma retomada antiga a trocou neste intervalo: a exclusão pendente também não vale mais.
+    if (found !== undefined) await claimColumn(key, found, claim)
+    const columnKey = (await readColumnClaim(key)) === undefined ? null : owned
+    const settled = await Epic.updateOne(mine, { $set: { columnKey, removingColumnKey: null, removingColumnClaim: null } })
+    if (!settled.matchedCount) throw epicChanged()
+    return { ...epic, columnKey, removingColumnKey: null, removingColumnClaim: null }
+}
+
+/** Coluna que a ação vai remover, com a marca lida enquanto ela ainda era do épico. */
+interface OwnedColumn {
+    key: string
+    claim: string | null
+}
+
+/** O épico solta a coluna, que fica pendente até sair do quadro. */
+const releasedFields = ({ key, claim }: OwnedColumn) => ({ columnKey: null, removingColumnKey: key, removingColumnClaim: claim })
+
+/** Confere se a ação ainda pode continuar e, com `column`, solta essa coluna do épico na mesma gravação. Lança se perdeu a vez. */
+type HoldEpic = (column?: OwnedColumn) => Promise<void>
+
+/** Sem reserva (conclusão): só solta a coluna que a ação encontrou, nunca a de um ciclo seguinte. */
+async function releaseColumn(epicId: string, column: OwnedColumn): Promise<void> {
+    const { matchedCount } = await Epic.updateOne({ taskId: epicId, columnKey: column.key }, { $set: releasedFields(column) })
+    if (!matchedCount) throw epicChanged()
+}
+
 /** Tira a tarefa principal e os cards restantes da coluna do épico e a remove. Se não der, a principal volta para ela. */
-async function detachColumn({ root }: EpicRoot, key: string, destination: string, actorId: string, remainingTo: string | null): Promise<void> {
+async function detachColumn({ root }: EpicRoot, key: string, destination: string, actorId: string, remainingTo: string | null, hold?: HoldEpic): Promise<void> {
     const id = String(root._id)
-    if (remainingTo) for (const task of await DevTask.find({ columnId: key, _id: { $ne: root._id } }).sort({ order: 1 }).select({ _id: 1 }).lean()) await moveTask(String(task._id), { targetColumn: remainingTo }, actorId)
-    await moveTask(id, { targetColumn: destination }, actorId, { epic: true })
-    await Epic.updateOne({ taskId: id }, { $set: { columnKey: null } })
+    if (remainingTo)
+        for (const task of await DevTask.find({ columnId: key, _id: { $ne: root._id } }).sort({ order: 1 }).select({ _id: 1 }).lean()) {
+            await hold?.()
+            await moveTask(String(task._id), { targetColumn: remainingTo }, actorId)
+        }
+    // A coluna é solta antes de a principal sair: quem perdeu a vez para aqui, sem mexer na coluna nem na principal do ciclo novo.
+    // Ela fica pendente até sair do quadro: se o processo cair no meio, `reclaimColumn` retoma a remoção.
+    const column = { key, claim: (await readColumnClaim(key)) ?? null }
+    const removal = { taskId: id, columnKey: null, removingColumnKey: key, removingColumnClaim: column.claim }
+    await (hold ? hold(column) : releaseColumn(id, column))
     try {
-        await deleteColumn(key, actorId)
+        await moveTask(id, { targetColumn: destination }, actorId, { epic: true, fromColumn: root.columnId })
+        await deleteColumn(key, actorId, column.claim).catch((error: unknown) => {
+            if (!(error instanceof DomainError && error.code === "COLUMN_NOT_FOUND")) throw error
+        })
     } catch (error) {
-        if (error instanceof DomainError && error.code === "COLUMN_NOT_FOUND") return
-        // Um card entrou na coluna no meio do caminho: ela continua sendo do épico.
-        await Epic.updateOne({ taskId: id }, { $set: { columnKey: key } })
-        await moveTask(id, { targetColumn: key }, actorId, { epic: true })
-        throw error
+        // Um card entrou na coluna no meio do caminho: ela continua sendo do épico, se ele não ganhou outra ao ser reaberto.
+        const { matchedCount } = await Epic.updateOne(removal, { $set: { columnKey: key, removingColumnKey: null, removingColumnClaim: null } })
+        // Outra ação retomou esta mesma coluna: se o épico segue ativo nela, a principal que saiu daqui volta.
+        const kept = !matchedCount && Boolean(await Epic.exists({ taskId: id, columnKey: key, status: "active" }))
+        if (matchedCount || kept) await moveTask(id, { targetColumn: key }, actorId, { epic: true })
+        if (matchedCount) throw error
+        await hold?.()
+        throw epicChanged()
     }
+    await Epic.updateOne(removal, { $set: { removingColumnKey: null, removingColumnClaim: null } })
 }
 
 /** Confere tudo o que pode recusar a remoção da coluna, antes de mudar qualquer coisa. */
@@ -331,13 +398,14 @@ async function planClose({ epic, root }: EpicRoot, input: CloseEpicInput, fallba
     return { destination, remainingTo: target }
 }
 
-/** Devolve se a coluna do épico foi mesmo removida. */
-async function closeColumn(loaded: EpicRoot, input: CloseEpicInput, plan: Awaited<ReturnType<typeof planClose>>, actorId: string): Promise<boolean> {
+/** Devolve se a coluna do épico foi mesmo removida. `hold` confere, antes de cada passo, se a ação ainda pode continuar. */
+async function closeColumn(loaded: EpicRoot, input: CloseEpicInput, plan: Awaited<ReturnType<typeof planClose>>, actorId: string, hold?: HoldEpic): Promise<boolean> {
+    await hold?.()
     if (input.removeColumn && loaded.epic.columnKey) {
-        await detachColumn(loaded, loaded.epic.columnKey, plan.destination!, actorId, plan.remainingTo)
+        await detachColumn(loaded, loaded.epic.columnKey, plan.destination!, actorId, plan.remainingTo, hold)
         return true
     }
-    if (plan.destination) await moveTask(String(loaded.root._id), { targetColumn: plan.destination }, actorId, { epic: true })
+    if (plan.destination) await moveTask(String(loaded.root._id), { targetColumn: plan.destination }, actorId, { epic: true, fromColumn: loaded.root.columnId })
     return false
 }
 
@@ -362,11 +430,11 @@ async function stopMonitoring(epicId: string, actorId: string, cancelActive: boo
     }
 }
 
-/** Põe o épico ativo de volta na coluna dele (recriada, se já tinha saído). */
-async function restoreColumn(epicId: string, actorId: string): Promise<void> {
+/** Põe o épico de volta na coluna dele (recriada, se já tinha saído), se a situação ainda for a de antes. */
+async function restoreColumn(epicId: string, actorId: string, status: IEpic["status"] = "active"): Promise<void> {
     const { epic } = await loadEpic(epicId)
-    if (epic.status !== "active") return
-    const columnKey = await ensureEpicColumn(epic, actorId)
+    if (epic.status !== status) return
+    const columnKey = await ensureEpicColumn(await reclaimColumn(epicId, epic), actorId)
     await Epic.updateOne({ taskId: epicId }, { $set: { columnKey } })
     await moveTask(epicId, { targetColumn: columnKey }, actorId, { epic: true })
 }
@@ -377,8 +445,9 @@ async function restoreColumn(epicId: string, actorId: string): Promise<void> {
  * trava da filiação: se entrou uma tarefa pendente no caminho, o épico segue ativo e volta para a coluna dele.
  */
 export async function concludeEpic(epicId: string, input: CloseEpicInput, actorId: string): Promise<EpicDetailDto> {
-    const loaded = await loadEpic(epicId)
+    const found = await loadEpic(epicId)
     await assertConcludable(epicId)
+    const loaded = { ...found, epic: await reclaimColumn(epicId, found.epic) }
     const project = await Project.findById(loaded.root.projectId).lean()
     const plan = await planClose(loaded, input, project?.closedColumnKey ?? null)
     const colunaRemovida = await closeColumn(loaded, input, plan, actorId)
@@ -386,7 +455,7 @@ export async function concludeEpic(epicId: string, input: CloseEpicInput, actorI
         await withLinksLock(async () => {
             const delivered = await assertConcludable(epicId)
             const { epic } = await loadEpic(epicId)
-            await Epic.updateOne({ taskId: epicId }, { $set: { status: "concluded", concludedAt: new Date(), ...closingFields(epic, delivered, "Épico concluído") } })
+            await Epic.updateOne({ taskId: epicId }, { $set: { status: "concluded", concludedAt: new Date(), archiving: null, ...closingFields(epic, delivered, "Épico concluído") } })
         })
     } catch (error) {
         await restoreColumn(epicId, actorId).catch((cause: unknown) => logger.warn({ err: cause, epicId }, "[epicos] O épico não concluído ficou sem a coluna dele"))
@@ -406,12 +475,12 @@ export async function concludeEpic(epicId: string, input: CloseEpicInput, actorI
 export async function reopenEpic(epicId: string, actorId: string, reason: string | null = null, source: EpicCommandSource = "tela"): Promise<EpicDetailDto> {
     const { epic, root } = await loadEpic(epicId)
     if (epic.status === "active") throw new DomainError(409, "O épico já está ativo", EPIC_ERROR.notActive)
-    const columnKey = await ensureEpicColumn(epic, actorId)
+    const columnKey = await ensureEpicColumn(await reclaimColumn(epicId, epic), actorId)
     const cycle = await withLinksLock(async () => {
         const { epic: current } = await loadEpic(epicId)
         if (current.status === "active") throw new DomainError(409, "O épico já está ativo", EPIC_ERROR.notActive)
         const fields = reopeningFields(current, actorId, reason)
-        await Epic.updateOne({ taskId: epicId }, { $set: { status: "active", concludedAt: null, archivedAt: null, columnKey, ...fields } })
+        await Epic.updateOne({ taskId: epicId }, { $set: { status: "active", concludedAt: null, archivedAt: null, archiving: null, columnKey, ...fields } })
         return fields.cycles.at(-1)!.number
     })
     if (root.archived) await setTaskArchived(epicId, false, actorId, { epic: true })
@@ -422,20 +491,86 @@ export async function reopenEpic(epicId: string, actorId: string, reason: string
     return getEpic(epicId)
 }
 
+const erasing = () => new DomainError(409, "A branch do épico está sendo apagada. Tente arquivar de novo em instantes.", EPIC_ERROR.locked)
+
+/**
+ * Reserva o arquivamento antes de mudar qualquer coisa: com a branch sendo apagada, recusa sem ter tocado em nada; depois
+ * daqui, nenhuma limpeza começa. Se o processo cair, a reserva vence e a mesma ação pode ser repetida.
+ */
+const reserveArchiving = (epicId: string, id: string): Promise<EpicRoot> =>
+    withLinksLock(async () => {
+        const loaded = await loadEpic(epicId)
+        if (loaded.epic.status === "archived") throw new DomainError(409, "O épico já está arquivado", EPIC_ERROR.notActive)
+        if (isArchiving(loaded.epic)) throw new DomainError(409, "O épico já está sendo arquivado. Tente de novo em instantes.", EPIC_ERROR.locked)
+        if (await isErasingBranch(epicId)) throw erasing()
+        await Epic.updateOne({ taskId: epicId }, { $set: { archiving: { id, until: new Date(Date.now() + ARCHIVE_MS) } } })
+        return loaded
+    })
+
+const lostArchiving = () => new DomainError(409, "O arquivamento foi interrompido: o épico mudou ou a ação demorou demais. Confira a situação dele e tente de novo.", EPIC_ERROR.locked)
+
+/** Reserva vencida não volta a valer, e toda mudança de situação a limpa: quem ficou parado não age sobre a decisão seguinte. */
+const heldBy = (epicId: string, id: string) => ({ taskId: epicId, "archiving.id": id, "archiving.until": { $gt: new Date() } })
+
+/** Confere e renova a reserva antes de cada passo, para mover muitos cards não a deixar vencer. */
+async function holdArchiving(epicId: string, id: string, column?: OwnedColumn): Promise<void> {
+    const { matchedCount } = await Epic.updateOne(
+        { ...heldBy(epicId, id), ...(column ? { columnKey: column.key } : {}) },
+        { $set: { "archiving.until": new Date(Date.now() + ARCHIVE_MS), ...(column ? releasedFields(column) : {}) } },
+    )
+    if (!matchedCount) throw lostArchiving()
+}
+
+const saveArchived = (epicId: string, id: string, delivered: string[]): Promise<void> =>
+    withLinksLock(async () => {
+        // A limpeza e o arquivamento só se cruzam aqui se a trava de um deles venceu.
+        if (await isErasingBranch(epicId)) throw erasing()
+        const { epic } = await loadEpic(epicId)
+        const { matchedCount } = await Epic.updateOne(heldBy(epicId, id), { $set: { status: "archived", archivedAt: new Date(), archiving: null, ...closingFields(epic, delivered, "Épico arquivado") } })
+        if (!matchedCount) throw lostArchiving()
+    })
+
+/**
+ * A tarefa principal volta às listas e à coluna do épico, se ela saiu. Se outra tentativa arquivou ou está arquivando, nada
+ * muda. Se o épico foi reaberto ou concluído nesse meio tempo, a decisão mais nova fica: só volta o que esta tentativa tirou dela.
+ */
+async function undoArchiving(epicId: string, id: string, columnRemoved: boolean, actorId: string): Promise<void> {
+    const current = await withLinksLock(async () => {
+        const { epic } = await loadEpic(epicId)
+        if (epic.status === "archived" || (isArchiving(epic) && epic.archiving?.id !== id)) return null
+        // Reserva de novo, para nenhum arquivamento começar enquanto este é desfeito.
+        await Epic.updateOne({ taskId: epicId }, { $set: { archiving: { id, until: new Date(Date.now() + ARCHIVE_MS) } } })
+        return epic
+    })
+    if (!current) return
+    if ((await loadEpic(epicId)).root.archived) await setTaskArchived(epicId, false, actorId, { epic: true })
+    const unchanged = current.archiving?.id === id
+    if (columnRemoved && (unchanged || (current.status === "active" && !current.columnKey))) await restoreColumn(epicId, actorId, current.status)
+}
+
 /** Arquiva o épico: a tarefa principal sai das listas e as filhas mantêm o vínculo e a coluna em que estão. */
 export async function archiveEpic(epicId: string, input: CloseEpicInput, actorId: string): Promise<EpicDetailDto> {
-    const loaded = await loadEpic(epicId)
-    if (loaded.epic.status === "archived") throw new DomainError(409, "O épico já está arquivado", EPIC_ERROR.notActive)
-    const project = await Project.findById(loaded.root.projectId).lean()
-    const plan = await planClose(loaded, input, loaded.epic.concludedAt ? (project?.closedColumnKey ?? null) : (project?.entryColumnKey ?? null))
-    // Como na conclusão: a situação muda por último, para a ação poder ser repetida.
-    const colunaRemovida = input.removeColumn ? await closeColumn(loaded, input, plan, actorId) : false
-    await setTaskArchived(epicId, true, actorId, { epic: true })
-    const delivered = deliveredOf((await getEpic(epicId)).children)
-    await withLinksLock(async () => {
-        const { epic } = await loadEpic(epicId)
-        await Epic.updateOne({ taskId: epicId }, { $set: { status: "archived", archivedAt: new Date(), ...closingFields(epic, delivered, "Épico arquivado") } })
-    })
+    const reservation = randomUUID()
+    let loaded = await reserveArchiving(epicId, reservation)
+    const hold: HoldEpic = (column) => holdArchiving(epicId, reservation, column)
+    let colunaRemovida = false
+    try {
+        loaded = { ...loaded, epic: await reclaimColumn(epicId, loaded.epic, heldBy(epicId, reservation)) }
+        const project = await Project.findById(loaded.root.projectId).lean()
+        const plan = await planClose(loaded, input, loaded.epic.concludedAt ? (project?.closedColumnKey ?? null) : (project?.entryColumnKey ?? null))
+        // Como na conclusão: a situação muda por último, para a ação poder ser repetida.
+        colunaRemovida = input.removeColumn ? await closeColumn(loaded, input, plan, actorId, hold) : false
+        try {
+            await hold()
+            await setTaskArchived(epicId, true, actorId, { epic: true })
+            await saveArchived(epicId, reservation, deliveredOf((await getEpic(epicId)).children))
+        } catch (error) {
+            await undoArchiving(epicId, reservation, colunaRemovida, actorId).catch((cause: unknown) => logger.warn({ err: cause, epicId }, "[epicos] O arquivamento que falhou não foi desfeito por inteiro"))
+            throw error
+        }
+    } finally {
+        await Epic.updateOne({ taskId: epicId, "archiving.id": reservation }, { $set: { archiving: null } })
+    }
     await audit(loaded.root, actorId, { situacao: loaded.epic.status === "concluded" ? "concluído" : "ativo" }, { situacao: "arquivado", colunaRemovida })
     await stopMonitoring(epicId, actorId, true)
     await publishEpicUpdated(epicId, "archived")

@@ -5,6 +5,7 @@ import { DomainError } from "@/lib/api/route"
 import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask, type IDevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, type IEpic, type IEpicIntegration } from "@/lib/db/models/Epic"
+import { EpicPromotion } from "@/lib/db/models/EpicPromotion"
 import { Project } from "@/lib/db/models/Project"
 import { telemetry } from "@/lib/telemetry/server"
 import { toRouteDto } from "@/features/agentic/git-route"
@@ -148,6 +149,8 @@ async function changeBlockers(context: RepoContext): Promise<string[]> {
     const open = await AgenticWorkbench.find({ "gitRoute.integrationId": { $in: live.map((item) => item.id) }, stage: { $ne: "done" } }).select({ taskCode: 1 }).lean()
     if (open.length) blockers.push(`Há mesas abertas usando ${(activeIntegration(live, projectId) ?? current).branch}: ${open.map((doc) => doc.taskCode).join(", ")}. Conclua ou exclua essas mesas antes.`)
     if (current.state === "creating" && Date.now() - new Date(current.at).getTime() < CREATION_GRACE_MS) blockers.push(`A branch ${current.branch} está sendo criada agora. Aguarde um minuto.`)
+    const final = await EpicPromotion.findOne({ integrationId: { $in: live.map((item) => item.id) }, status: "open", "pull.state": "open" }).select({ prNumber: 1, branch: 1 }).lean()
+    if (final) blockers.push(`O PR final #${final.prNumber} de ${final.branch} está aberto. Faça o merge ou feche-o antes de trocar a branch.`)
     if (!(await AgenticCentral.exists({ projectId }))) blockers.push(`O projeto não tem central`)
     return epic.status === "active" ? blockers : [...blockers, "O épico não está ativo"]
 }

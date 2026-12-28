@@ -102,6 +102,8 @@ vi.mock('@/lib/db/models/EpicBranches', async () => {
   const { memoryModel } = await import('./helpers/memory-model')
   return { EpicBranchSync: memoryModel(), EpicEnvironment: memoryModel() }
 })
+// Entrega final dos épicos (OPE-291): em memória, com os padrões e o índice único da coleção.
+vi.mock('@/lib/db/models/EpicPromotion', async () => ({ EpicPromotion: (await import('./helpers/epic-promotion')).promotionModel() }))
 // Agente Prognóstico (OPE-278): o grafo e a execução dos épicos consultam as propostas; sem análises por padrão.
 vi.mock('@/lib/db/models/Prognostic', async () => (await import('./helpers/prognostic')).prognosticModels())
 // Acompanhamento contínuo (OPE-279): nenhum épico acompanhado por padrão; as coleções ficam em memória.

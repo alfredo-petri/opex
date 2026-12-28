@@ -156,7 +156,7 @@ function GraphContent({ graph, readOnly = false, onReady, onRelayout }: EpicGrap
 
     const executionQuery = useEpicExecution(epic.id, !readOnly)
     const execution = executionQuery.data
-    const attention = useEpicAttention(graph, execution?.tasks, selected?.key ?? null)
+    const attention = useEpicAttention(graph, execution?.tasks, selected?.key ?? null, !readOnly)
     const startable = useMemo(() => execution && startableIds(execution, graph.nodes), [execution, graph.nodes])
     const deliveryPicking = useEpicPicking(nodes, startable)
     const healthMode = !readOnly && view.mode === "health"
