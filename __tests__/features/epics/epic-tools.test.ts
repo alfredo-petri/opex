@@ -223,10 +223,11 @@ describe('modelos por etapa (OPE-292)', () => {
   it('define, consulta e volta a herdar com model null', async () => {
     const epic = await seedEpic()
     const planning = (result: Result) => (result.roles as { role: string }[]).find((item) => item.role === 'planning')
-    expect(planning(await run('set_epic_model', { epic, role: 'planning', model: 'openai/gpt-5', variant: 'high' }))).toMatchObject({ definedInEpic: true, model: 'openai/gpt-5', variant: 'high' })
+    expect(await run('set_epic_model', { epic, role: 'planning', model: 'openai/gpt-5', variant: 'high' })).toMatchObject({ role: 'planning', definedInEpic: true, model: 'openai/gpt-5', variant: 'high' })
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ modelo: 'openai/gpt-5 (high)', origem: 'agente' }) }))
     expect(planning(await run('get_epic_models', { epic }))).toMatchObject({ definedInEpic: true })
-    expect(planning(await run('set_epic_model', { epic, role: 'planning', model: null, variant: null }))).toMatchObject({ definedInEpic: false, inherited: { source: 'global' } })
+    expect(await run('set_epic_model', { epic, role: 'planning', model: null, variant: null })).toMatchObject({ role: 'planning', definedInEpic: false })
+    expect(planning(await run('get_epic_models', { epic }))).toMatchObject({ definedInEpic: false, inherited: { source: 'global' } })
   })
 
   it('o Guia da entrega não é etapa do épico', async () => {

@@ -315,7 +315,11 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
 - **Tela** (`EpicModelsTab`, aba do Editar épico): cada troca é gravada na hora, com resposta otimista e reversão só daquela etapa
   na falha. Atalhos **Modelos por etapa** nas ações da raiz do grafo (e na folha do celular) e no painel da raiz. O Agente
   Adversário só aparece quando revisa alguma central do épico ou já tem modelo salvo.
-- Entregas em projetos com centrais diferentes: se os valores herdados divergem, a tela mostra uma linha por projeto (`byCentral`).
+- Se modelo, variante ou origem divergem, a tela mostra uma linha por projeto (`byCentral`). `agentic-updated` da central
+  ou das configurações dos agentes atualiza a herança com a aba aberta.
+- Definir um modelo exige validação no OpenCode (409 se desconectado). Remover a escolha dispensa conexão.
+  O PUT e `set_epic_model` confirmam a etapa gravada (`epic`, `role`, `definedInEpic`, `model`, `variant`).
+  A tela consulta o resumo separadamente; falha nessa leitura preserva a troca confirmada.
 - Épico concluído ou arquivado: a aba é só para consulta (409 `EPIC_NOT_ACTIVE` ao gravar), mas os modelos continuam valendo para
   as mesas que ficaram abertas.
 - Servidor: `server/model-overrides.ts` (leitura do turno, sem importar o fluxo da mesa) e `server/models.ts` (consulta e gravação,

@@ -12,7 +12,8 @@ import { publishAppEvent } from "@/lib/pusher/channels"
 import { loggerFor } from "@/lib/logger"
 import { measureModelTurn } from "@/lib/telemetry/model-turns"
 import { getLocalUser } from "@/lib/local-user"
-import { parseCentralConfig } from "@/features/agentic/logic"
+import { applyModelOverride, parseCentralConfig, turnModelOf } from "@/features/agentic/logic"
+import type { AgentConfig } from "@/features/agentic/schemas"
 import { asReconnectOutcome, type ReconnectOutcome } from "@/features/agentic/reconnect"
 import { classifyLostRun, isAliveElsewhere, isStoppedSince, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, type RestartOutcome } from "@/features/agentic/restart-recovery"
 import { AttachUnavailableError, launchInBackground } from "@/features/agentic/server/attach"
@@ -23,7 +24,7 @@ import { deliverLiveMessage, liveChatEnabled } from "@/features/agentic/server/l
 import { fallbackNotice, runWithFallback } from "@/features/agentic/server/model-fallback"
 import { holdTurnAgent, releaseTurnAgent } from "@/features/agentic/server/turn-agent"
 import type { FormReplyInput, PermissionReplyInput } from "@/features/agentic/schemas"
-import type { WorkbenchEventPayload } from "@/features/agentic/types"
+import type { ModelSourceDto, WorkbenchEventPayload } from "@/features/agentic/types"
 import {
     abortWorkbenchRun,
     clearWorkbenchActive,
@@ -433,6 +434,19 @@ async function publishUserInput(id: string, userText: string | null | undefined,
     publishWorkbenchEvent(id, { type: "user", text: userText || "Arquivos anexados", ...(shown.length ? { files: shown } : {}) })
 }
 
+/**
+ * Agente e origem do próximo turno, lidos de novo a cada solicitação. "Modelo do Refinamento" trocado na mesa (OPE-137): vale
+ * para os turnos enquanto a mesa refina. Sem ele, vale o do épico da tarefa, com ou sem mesa (OPE-292).
+ */
+async function nextTurnAgent(taskId: string): Promise<{ agent: AgentConfig; origin: ModelSourceDto }> {
+    const [{ settings }, link, epic] = await Promise.all([loadTaskRefinementSettings(), linkedWorkbench(taskId), taskEpicModels(taskId)])
+    const chosen = inRefinementStage(link) ? link.refinementModel : null
+    const override = chosen ?? epic.refinement ?? null
+    // Fallbacks do Agente Refinador (OPE-181): com a troca da mesa ou do épico, o modelo trocado vira o principal e a lista continua atrás dele.
+    const agent = applyModelOverride({ agent: settings.agent, model: settings.model, variant: settings.variant, fallbacks: settings.fallbacks ?? [] }, override)
+    return { agent, origin: chosen ? "workbench" : override ? "epic" : "refiner" }
+}
+
 async function executeTurn(id: string, text: string, controller: AbortController, options: TurnExecutionOptions = {}): Promise<void> {
     const doc = await loadRefinement(id)
     const task = await getTask(doc.taskId)
@@ -440,16 +454,10 @@ async function executeTurn(id: string, text: string, controller: AbortController
     const central = await resolveCentral(task)
     const client = await getOpencodeClient()
     const attach = options.attach === true
-    // "Modelo do Refinamento" trocado na mesa (OPE-137): vale para os turnos enquanto a mesa refina. Sem ele, vale o do
-    // épico da tarefa, com ou sem mesa (OPE-292).
-    const [link, epic] = await Promise.all([linkedWorkbench(doc.taskId), taskEpicModels(doc.taskId)])
-    const chosen = inRefinementStage(link) ? link.refinementModel : null
-    const override = chosen ?? epic.refinement ?? null
-    const origin = chosen ? "workbench" : override ? "epic" : "refiner"
-    // Fallbacks do Agente Refinador (OPE-181): com a troca da mesa ou do épico, o modelo trocado vira o principal e a lista continua atrás dele.
-    const agent = { agent: settings.agent, model: override?.model ?? settings.model, variant: override ? override.variant : settings.variant, fallbacks: settings.fallbacks ?? [] }
-    // O apontamento de horas da mesa em "Refinando" segue o modelo deste turno até o fim.
-    holdTurnAgent(id, "refining", agent)
+    let next = await nextTurnAgent(doc.taskId)
+    // O apontamento de horas da mesa em "Refinando" segue o modelo deste turno até o fim. Na reconexão, o do envio.
+    const saved = attach ? turnModelOf(doc.turnModel, "refining") : null
+    holdTurnAgent(id, "refining", saved ?? next.agent)
     // Reconectar acompanha a sessão existente; um turno normal (re)usa a gravada ou cria uma nova.
     const directory = doc.sessionDirectory ?? central.directory
     const sessionId = attach ? (doc.sessionId as string) : await ensureSession(client, doc, directory)
@@ -476,6 +484,15 @@ async function executeTurn(id: string, text: string, controller: AbortController
         const { hooks, accumulated, tolerance } = turnHooks(doc)
         // O attach vale só para o primeiro turno: as consolidações são turnos novos normais.
         const attachThisTurn = attach && attempt === 0
+        // Consolidação = solicitação nova: uma troca feita durante a resposta anterior já vale nela.
+        if (attempt > 0) next = await nextTurnAgent(doc.taskId)
+        const agent = attachThisTurn && saved ? { ...next.agent, agent: saved.agent, model: saved.model, variant: saved.variant } : next.agent
+        const origin = attachThisTurn ? (saved?.source ?? null) : next.origin
+        if (!attachThisTurn) {
+            holdTurnAgent(id, "refining", agent)
+            await TaskRefinement.updateOne({ _id: id }, { $set: { turnModel: { stage: "refining", agent: agent.agent, model: agent.model, variant: agent.variant, source: next.origin } } })
+            await publishRefinement(doc.taskId)
+        }
         log.info({ refinementId: id, agent: agent.agent, model: agent.model, attempt, attach: attachThisTurn }, `${REFINEMENT_STAGE_LABEL} ${doc.taskCode}: turno iniciado`)
         let tries = 0
         result = await measureModelTurn(
@@ -556,7 +573,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
                 ? REFINEMENT_SPEC_SAVE_ERROR
                 : REFINEMENT_SPEC_MISSING_ERROR
             : (result.message ?? "O agente não concluiu o refinamento")
-    await TaskRefinement.updateOne({ _id: id }, { $set: { runState, resolved, finalizing: false, error, lastText: textOut, pendingForms: [], pendingPermissions: [] } })
+    await TaskRefinement.updateOne({ _id: id }, { $set: { runState, resolved, finalizing: false, error, lastText: textOut, turnModel: null, pendingForms: [], pendingPermissions: [] } })
     refinementRun(doc, { ok: succeeded, error: succeeded ? null : error, durationMs: result.durationMs ?? null, costUsd: result.costUsd ?? null })
     if (resolved) refinementMetric(doc, "refinement-completed", { dedupKey: `refinement-completed:${id}`, data: { durationMs: Date.now() - new Date(doc.startedAt ?? doc.createdAt ?? Date.now()).getTime() } })
     if (resolved) {
@@ -589,7 +606,7 @@ async function launchTurn(id: string, text: string, options: LaunchOptions = {})
     try {
         // Turno novo começa um episódio novo: marca o início do turno e limpa a causa da parada e o
         // desfecho da reconexão anterior (o ciclo automático do cliente reinicia do zero).
-        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), runOwner: currentRunOwner(), restart: null, stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
+        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), turnModel: null, runOwner: currentRunOwner(), restart: null, stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
     } catch (error) {
         clearWorkbenchActive(id, controller)
         throw error

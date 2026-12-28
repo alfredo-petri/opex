@@ -9,6 +9,8 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { appChannel } from "@/lib/pusher/channel-names"
 import { patchTasksInCache, TASKS_QUERY_KEY } from "@/features/tasks/hooks/useTasks"
 import { TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
+import { AGENTIC_UPDATED_EVENT } from "@/features/agentic/constants"
+import { workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
 import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
 import type { ObservabilityUpdatedEvent } from "@/features/observability/types"
 import { PROGNOSTIC_MONITOR_EVENT } from "@/features/prognostic-agent/monitor/constants"
@@ -80,12 +82,17 @@ export function useEpicsRealtime(): void {
         const onObservability = (event: ObservabilityUpdatedEvent) => {
             if (event?.part === "project") void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "detail"] })
         }
+        const onSettings = (payload: unknown) => {
+            if (!workbenchEventTarget(payload)) void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "models"] })
+        }
+        channel.bind(AGENTIC_UPDATED_EVENT, onSettings)
         channel.bind(TASKS_UPDATED_EVENT, onTasks)
         channel.bind(OBSERVABILITY_UPDATED_EVENT, onObservability)
         channel.bind(EPIC_UPDATED_EVENT, onEpic)
         channel.bind(PROGNOSTIC_MONITOR_EVENT, onEpic)
         channel.bind(TASK_DEPENDENCIES_UPDATED_EVENT, onDependencies)
         return () => {
+            channel.unbind(AGENTIC_UPDATED_EVENT, onSettings)
             channel.unbind(TASKS_UPDATED_EVENT, onTasks)
             channel.unbind(OBSERVABILITY_UPDATED_EVENT, onObservability)
             channel.unbind(EPIC_UPDATED_EVENT, onEpic)

@@ -3,7 +3,7 @@ import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { AgenticCentral } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, type IEpic } from "@/lib/db/models/Epic"
-import { telemetry } from "@/lib/telemetry/server"
+import { measureEpicModelSave } from "@/lib/telemetry/model-turns"
 import { WORKBENCH_MODEL_ROLE_INFO, WORKBENCH_MODEL_ROLES, type WorkbenchModelRole } from "@/features/agentic/constants"
 import { inheritedRoleAgent, modelOverridesOf, parseCentralConfig, toModelChoice, type AdversaryAgent, type ModelOverride, type RefinerAgent } from "@/features/agentic/logic"
 import type { AgenticSettings, CentralConfig, WorkbenchModelInput } from "@/features/agentic/schemas"
@@ -56,11 +56,10 @@ function roleModel(role: WorkbenchModelRole, override: ModelOverride | null, { s
     const inherited = centrals.map(({ project, config }) => ({ project, ...inheritedRoleAgent(settings, config, role, {}, refiner, adversary) }))
     const lines = inherited.map(({ project, agent, source }) => ({ project, model: agent.model, variant: agent.model ? agent.variant : null, source }))
     const first = lines[0]!
-    const diverges = lines.some((line) => !sameModel(line, first))
-    const sameSource = lines.every((line) => line.source === first.source)
+    const diverges = lines.some((line) => !sameModel(line, first) || line.source !== first.source)
     // Sem um valor único, `inherited` fica vazio e quem lê usa `byCentral`.
     const base = diverges ? { agent: null, model: null, variant: null } : inherited[0]!.agent
-    return { role, choice: toModelChoice(base, override, !diverges && sameSource ? first.source : undefined, "epic"), byCentral: diverges ? lines : null }
+    return { role, choice: toModelChoice(base, override, diverges ? undefined : first.source, "epic"), byCentral: diverges ? lines : null }
 }
 
 async function toDto(loaded: EpicRoot, saved: IEpic["modelOverrides"]): Promise<EpicModelsDto> {
@@ -82,12 +81,12 @@ const auditText = (override: ModelOverride | null) => (override ? describeModel(
  * Troca o modelo de uma etapa das mesas do épico; `model: null` volta a herdar da central. Vale a partir do próximo turno
  * das mesas que herdam do épico. Cada etapa é gravada sozinha, então duas telas não se sobrescrevem.
  */
-export async function setEpicModel(epicId: string, input: WorkbenchModelInput, actorId: string, source: EpicCommandSource = "tela"): Promise<EpicModelsDto> {
-    return telemetry.measure("epics.models.save", async () => {
+export async function setEpicModel(epicId: string, input: WorkbenchModelInput, actorId: string, source: EpicCommandSource = "tela") {
+    return measureEpicModelSave(input.role, source, input.model ? "save" : "remove", async () => {
         const { role } = input
         await loadActiveEpic(epicId)
         const { label } = WORKBENCH_MODEL_ROLE_INFO[role]
-        const override = await validatedModelOverride(input, label)
+        const override = await validatedModelOverride(input, label, true)
         const { loaded, before } = await withLinksLock(async () => {
             const loaded = await loadActiveEpic(epicId)
             const before = modelOverridesOf(loaded.epic.modelOverrides)[role] ?? null
@@ -107,6 +106,7 @@ export async function setEpicModel(epicId: string, input: WorkbenchModelInput, a
             })
             await publishEpicUpdated(epicId, "models")
         }
-        return getEpicModels(epicId)
+        // O resumo depende de outras consultas. O PUT confirma só a etapa persistida.
+        return { epic: loaded.root.code, role, definedInEpic: Boolean(override), model: override?.model ?? null, variant: override?.variant ?? null }
     })
 }

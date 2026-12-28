@@ -461,7 +461,7 @@ const writeTools = [
             "Define o modelo (e a variante) de uma etapa para todas as mesas do épico que não têm troca própria: refinement, planning, implementation, adversarial, build, pr ou fork. Vale a partir do próximo turno; o turno em andamento termina com o modelo atual. `model: null` volta a herdar da central. Só em épico ativo. Para uma mesa só, use set_workbench_model.",
         input: workbenchModelSchema.extend({ epic: epicRef }),
         summarize: (input) => (input.model ? `Usar ${input.model}${input.variant ? ` (${input.variant})` : ""} no papel ${input.role} das mesas do épico ${input.epic}` : `Voltar o papel ${input.role} do épico ${input.epic} ao modelo herdado`),
-        execute: async ({ epic, ...input }, context) => slimModels(await setEpicModel(await epicIdOf(epic), input, context.actorId, "agente")),
+        execute: async ({ epic, ...input }, context) => setEpicModel(await epicIdOf(epic), input, context.actorId, "agente"),
     }),
     defineTool({
         name: "pause_epic_execution",

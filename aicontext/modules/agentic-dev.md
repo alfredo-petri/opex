@@ -1600,8 +1600,10 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
   **modelo** do papel) > Configurações Padrão. A regra é uma só, `inheritedRoleAgent` (`logic.ts`), usada pelo turno, pelas
   telas, pelo fork e pelo apontamento de horas; o parâmetro do épico é obrigatório. No Refinamento e no Agente Adversário a
   base abaixo do épico é a aba do agente. O **Guia da entrega** não tem modelo por épico: segue central > padrão.
-- **Leitura do épico**: no início de cada etapa (`loadAll` → `taskEpicModels`), pelo épico atual da tarefa; vale até o fim dela,
-  inclusive nas correções dentro do build. Entrega transferida ou desvinculada muda de herança no próximo turno. Se o épico não
+- **Modelo em uso**: a mesa, o fork e o refinamento guardam em `turnModel` o agente, modelo, variante e origem do envio.
+  A reconexão preserva a escolha. Se a configuração mudar durante a resposta, a barra distingue **Neste turno** e **Próximo turno**.
+- **Leitura do épico**: a cada nova solicitação, inclusive ao corrigir o build ou consolidar o refinamento.
+  Entrega transferida ou desvinculada muda de herança no próximo turno. Se o épico não
   puder ser lido, a etapa **falha com o motivo** em vez de rodar com o modelo da central. O modelo do épico vira o principal e os
   fallbacks do papel continuam atrás dele.
 - **Troca modelo e variante; o agente não muda** (o da etapa na mesa; no fork, o do modo Plan/Build).

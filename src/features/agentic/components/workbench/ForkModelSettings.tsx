@@ -6,7 +6,7 @@ import { useSetForkModel } from "../../hooks/useForks"
 import type { ForkDto, WorkbenchDto } from "../../types"
 import { ModelRoleSection } from "./ModelRoleSection"
 import { ModelSettingsControl } from "./ModelSettingsControl"
-import { MODEL_SOURCE_LABELS } from "./model-settings"
+import { modelTexts } from "./model-settings"
 import { WorkbenchModelSections, pendingRoleOf, pendingText } from "./WorkbenchModelSections"
 
 const FORK_HIDDEN_ROLES = ["adversarial"] as const
@@ -30,7 +30,7 @@ export function ForkModelSettings({ workbench, fork, buttonClassName }: { workbe
             testId="fork-model-settings"
             buttonLabel="Configurar modelos do fork e das etapas"
             models={models}
-            inUse={{ label: "Modelo do fork", choice, sourceText: choice.source ? MODEL_SOURCE_LABELS[choice.source] : undefined, highlighted: choice.overridden }}
+            {...modelTexts("Modelo do fork", choice, fork.turnModel)}
             liveText={liveText}
             className={buttonClassName}
         >

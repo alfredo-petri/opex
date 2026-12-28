@@ -107,6 +107,13 @@ export interface ModelChoiceDto {
     inheritedSource?: ModelSourceDto
 }
 
+/** Modelo solicitado no turno em andamento; difere do modelo efetivo quando a configuração muda durante o turno (OPE-292). */
+export interface TurnModelDto {
+    model: string | null
+    variant: string | null
+    source: ModelSourceDto
+}
+
 /**
  * Modelos da mesa por papel; o "Refinamento" só existe enquanto a mesa está no refinamento (OPE-137) e o
  * "Agente Adversário" só quando a revisão adversária se aplica à mesa (OPE-187).
@@ -165,6 +172,8 @@ export interface WorkbenchDto {
     forksDonePrompt: { count: number; at: string } | null
     /** Modelo efetivo de cada papel da conversa principal (`null` quando a central não pôde ser lida). */
     models: WorkbenchModelsDto | null
+    /** Modelo do turno em andamento na conversa principal (`null` = nenhum agente trabalhando agora). */
+    turnModel?: TurnModelDto | null
     /** Chat durante a execução (padrão global + ajuste da central): mensagens com o agente trabalhando. */
     liveChat: boolean
     /** O Agente Adversário se aplica a esta mesa (ativo e a central no escopo): passo "Revisão adversária" na trilha. */
@@ -231,6 +240,8 @@ export interface ForkDto {
     readOnly: boolean
     /** Modelo efetivo do fork (papel Fork da conversa ou o trocado; `null` quando a central não pôde ser lida). */
     model: ModelChoiceDto | null
+    /** Modelo da resposta em andamento (`null` = o fork não está respondendo). */
+    turnModel?: TurnModelDto | null
     /** Chat durante a execução (padrão global + ajuste da central). */
     liveChat: boolean
     forkedFromStage: WorkbenchStage

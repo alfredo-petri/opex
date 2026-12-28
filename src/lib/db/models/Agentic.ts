@@ -111,6 +111,16 @@ export interface IModelOverride {
     variant: string | null
 }
 
+/** Modelo solicitado no turno do agente em andamento (OPE-292): não muda com trocas feitas durante ele. */
+export interface ITurnModel {
+    stage: string
+    agent: string | null
+    model: string | null
+    variant: string | null
+    /** Nível que definiu o modelo (`ModelSourceDto`). */
+    source: string
+}
+
 export interface IForkNote {
     forkId: string
     number: number
@@ -282,6 +292,7 @@ export interface IAgenticWorkbench {
     forkSeq: number
     /** Modelo/variante trocados na mesa por papel (planning, implementation, build, pr); ausente = modelo do papel. */
     modelOverrides?: Partial<Record<string, IModelOverride>> | null
+    turnModel?: ITurnModel | null
     /** Resumos de forks integrados ao contexto da conversa principal. */
     forkNotes: IForkNote[]
     /** `false` quando os resumos não puderam ser gravados como instrução da sessão: vão no próximo prompt. */
@@ -369,6 +380,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         pendingTurn: { type: Schema.Types.Mixed, default: null },
         forkSeq: { type: Number, default: 0 },
         modelOverrides: { type: Schema.Types.Mixed, default: null },
+        turnModel: { type: Schema.Types.Mixed, default: null },
         forkNotes: { type: [Schema.Types.Mixed] as unknown as IForkNote[], default: [] },
         forkNotesSynced: { type: Boolean, default: true },
         forksDonePrompt: { type: Schema.Types.Mixed, default: null },
@@ -434,6 +446,7 @@ export interface IAgenticFork {
     pendingModeNote?: string | null
     /** Modelo/variante trocados neste fork; `null` = modelo do papel Fork da conversa. */
     modelOverride?: IModelOverride | null
+    turnModel?: ITurnModel | null
     /** Etapa da mesa quando o fork foi aberto. */
     forkedFromStage: string
     /** Resumo proposto para integração (em revisão enquanto `integrating`). */
@@ -475,6 +488,7 @@ const AgenticForkSchema = new Schema<IAgenticFork>(
         readOnly: { type: Boolean, default: false },
         pendingModeNote: { type: String, default: null },
         modelOverride: { type: Schema.Types.Mixed, default: null },
+        turnModel: { type: Schema.Types.Mixed, default: null },
         forkedFromStage: { type: String, required: true },
         summary: { type: String, default: null },
         integration: { type: Schema.Types.Mixed, default: null },

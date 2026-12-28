@@ -9,6 +9,8 @@ import { modelName } from "./model-settings"
 interface ModelInUseProps {
     /** "Modelo do Plano", "Modelo do fork", "Agente Adversário"... (dica e leitor de tela). */
     label: string
+    /** "Neste turno" / "Próximo turno", visível antes do modelo quando os dois divergem. */
+    moment?: string
     choice: { model: string | null; variant: string | null }
     /** Origem do valor ("definido nesta mesa", "da central"...). */
     sourceText?: string
@@ -16,21 +18,23 @@ interface ModelInUseProps {
     highlighted?: boolean
     models?: AiModelDto[]
     className?: string
+    testId?: string
 }
 
 /** Texto do modelo e da variante em uso (só leitura): ícone + nome do modelo e, com variante, ícone + variante. */
-export function ModelInUse({ label, choice, sourceText, highlighted = false, models, className }: ModelInUseProps) {
+export function ModelInUse({ label, moment, choice, sourceText, highlighted = false, models, className, testId = "model-in-use" }: ModelInUseProps) {
     const name = modelName(choice.model, models)
     const variant = choice.model ? choice.variant : null
-    const description = `${label}: ${name}${variant ? ` (${variant})` : ""}${sourceText ? `, ${sourceText}` : ""}`
+    const description = `${label}${moment ? ` (${moment.toLowerCase()})` : ""}: ${name}${variant ? ` (${variant})` : ""}${sourceText ? `, ${sourceText}` : ""}`
     return (
         <span
             role="status"
             aria-label={description}
             title={description}
-            data-testid="model-in-use"
+            data-testid={testId}
             className={cn("flex min-w-0 items-center gap-2 text-xs text-muted-foreground", highlighted && "text-primary", className)}
         >
+            {moment && <span className="shrink-0">{moment}:</span>}
             <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                     key={`${choice.model ?? ""}|${variant ?? ""}`}

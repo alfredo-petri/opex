@@ -22,7 +22,7 @@ import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-stat
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
 import { WORKBENCH_MODEL_ROLE_INFO, AGENTIC_AUDIT_WORKBENCH, PENDING_TURN_LABELS, RUNNING_STAGES, STAGE_ROLE, WORKBENCH_MODEL_ROLE_LABELS, WORKBENCH_STAGE_LABELS, type PendingTurnAction, type WorkbenchModelRole, type WorkbenchStage } from "../constants"
-import { activeRunId, asAgenticFlow, canRun, conflictUntried, isRefinementStage, pullHasConflict, repoFromPrUrl, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, inheritedRoleAgent, modelOverridesOf, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, type ModelOverride, type ModelOverrides, type WorkbenchAction } from "../logic"
+import { activeRunId, asAgenticFlow, canRun, conflictUntried, isRefinementStage, pullHasConflict, repoFromPrUrl, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, inheritedRoleAgent, modelOverridesOf, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, runningTurnModel, turnModelOf, type ModelOverride, type ModelOverrides, type TurnModel, type WorkbenchAction } from "../logic"
 import {
     branchNameFor,
     buildFixPrompt,
@@ -234,7 +234,10 @@ async function workbenchDto(doc: IAgenticWorkbench): Promise<WorkbenchDto> {
     const models = await workbenchModels(doc, adversarial ? { agent: await adversary.adversaryAgent() } : undefined)
     const sentinel = await sentinelModule()
     const sentinelSummary = await sentinel.workbenchSentinelSummary(id, await sentinel.sentinelExecutionsFor(doc.centralId))
-    return toWorkbenchDto(doc, await buildQueuePosition(id), doc.pendingTurn ? await slotQueuePosition(id) : null, models, await liveChatEnabled(doc.centralId), adversarial, await (await architectModule()).workbenchArchitect(doc), sentinelSummary)
+    // Em "Refinando" (OPE-137) o turno vivo é o do refinamento da tarefa.
+    const turn = doc.stage === "refining" && doc.runState === "running" ? await TaskRefinement.findOne({ taskId: doc.taskId }, { runState: 1, turnModel: 1 }).lean() : doc
+    const dto = toWorkbenchDto(doc, await buildQueuePosition(id), doc.pendingTurn ? await slotQueuePosition(id) : null, models, await liveChatEnabled(doc.centralId), adversarial, await (await architectModule()).workbenchArchitect(doc), sentinelSummary)
+    return { ...dto, turnModel: turn ? runningTurnModel(turn, doc.stage) : null }
 }
 
 export async function getWorkbench(id: string): Promise<WorkbenchDto> {
@@ -1154,7 +1157,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         restart: null,
         // Reconectar preserva o turno original (o "Tentar novamente" e o marco de tempo continuam
         // válidos) e a causa da parada; um turno novo começa um episódio novo (limpa o desfecho).
-        ...(turn.attach ? {} : { lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text, ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}) }, turnStartedAt: chainStartedAt, stepStartedAt: chainStartedAt, stopRequestedAt: null, reconnect: null, restartRedo: options.redo ? { stage: turn.stage } : null }),
+        ...(turn.attach ? {} : { lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text, ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}) }, turnStartedAt: chainStartedAt, stepStartedAt: chainStartedAt, turnModel: null, stopRequestedAt: null, reconnect: null, restartRedo: options.redo ? { stage: turn.stage } : null }),
         ...(options.feedback !== undefined ? { pendingFeedback: options.feedback } : {}),
         ...(loaded.doc.verification && !turn.attach && ['planning','implementing'].includes(turn.stage)?{verification:{...loaded.doc.verification,status:'stale',waitingFix:false},publishedSha:null}:{}),
         ...options.extraSet,
@@ -1227,7 +1230,7 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
         let loaded: Loaded
         try {
             loaded = await loadAll(id)
-            await holdStageAgent(loaded, turn.stage)
+            await holdStageAgent(loaded, turn.stage, turn.attach === true)
         } catch (error) {
             // Reconexão: quem chamou devolve a mesa ao estado anterior e tenta de novo.
             if (turn.attach) throw error
@@ -1338,8 +1341,16 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
 }
 
 /** Fixa o agente e o modelo da etapa que começa (apontamento de horas): trocas no meio dela só valem no próximo turno. */
-async function holdStageAgent({ doc, config, epicModels }: Loaded, stage: WorkbenchStage): Promise<void> {
-    holdTurnAgent(String(doc._id), stage, workbenchTurnAgent((await loadAgenticSettings()).settings, config, doc, STAGE_ROLE[stage] ?? "planning", epicModels))
+async function holdStageAgent({ doc, config, epicModels }: Loaded, stage: WorkbenchStage, attach: boolean): Promise<void> {
+    // Reconexão: vale o modelo solicitado no envio, mesmo que a configuração tenha mudado depois.
+    const saved = attach ? turnModelOf(doc.turnModel, stage) : null
+    holdTurnAgent(String(doc._id), stage, saved ?? workbenchTurnAgent((await loadAgenticSettings()).settings, config, doc, STAGE_ROLE[stage] ?? "planning", epicModels))
+}
+
+/** Grava o modelo solicitado no turno (ou limpa, `null`): a tela o separa da configuração que vale no próximo turno. */
+async function saveTurnModel(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, turnModel: TurnModel | null): Promise<void> {
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { turnModel } })
+    await publishAgentic({ centralId: doc.centralId, workbenchId: String(doc._id), taskId: doc.taskId })
 }
 
 /** A etapa não pôde ler a mesa ou as configurações (inclusive as do épico): ela falha com o motivo, pronta para Tentar novamente. */
@@ -1365,10 +1376,17 @@ async function runStageAgent(
     const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
     const { settings } = await loadAgenticSettings()
     const role = STAGE_ROLE[step.stage] ?? "planning"
-    // Modelo da mesa ou do épico para o papel da etapa, lido no início do turno (o agente continua o configurado).
-    const agent = workbenchTurnAgent(settings, loaded.config, loaded.doc, role, loaded.epicModels)
-    const origin = workbenchOverrides(loaded.doc)[role] ? "workbench" : inheritedRoleAgent(settings, loaded.config, role, loaded.epicModels).source
+    // Modelo da mesa ou do épico para o papel da etapa, lido de novo a cada solicitação (inclusive na correção do build, que
+    // começa muito depois da etapa). A reconexão acompanha a solicitação já enviada: valem o modelo e a origem dela.
+    const { doc, config, epicModels } = step.stage === "building" && !step.attach ? await loadAll(id) : loaded
+    const saved = step.attach ? turnModelOf(doc.turnModel, step.stage) : null
+    const configured = workbenchTurnAgent(settings, config, doc, role, epicModels)
+    const agent = saved ? { ...configured, agent: saved.agent, model: saved.model, variant: saved.variant } : configured
+    const source = workbenchOverrides(doc)[role] ? "workbench" : inheritedRoleAgent(settings, config, role, epicModels).source
+    // Turno enviado antes de o modelo ser gravado: a origem é desconhecida e ele não entra na métrica.
+    const origin = step.attach ? (saved?.source ?? null) : source
     holdTurnAgent(id, step.stage, agent)
+    if (!step.attach) await saveTurnModel(doc, { stage: step.stage, agent: agent.agent, model: agent.model, variant: agent.variant, source })
     const restricted=!isPluginDoc(loaded.doc)&&verificationSettings(loaded.config.git,settings.verification).enabled
     if(!step.attach && !isPluginDoc(loaded.doc) && client.session?.update)await client.session.update({sessionID:sessionId,permissions:restricted?validationPermissions():[]})
     log.step(`${WORKBENCH_STAGE_LABELS[step.stage]}: turno iniciado`, { workbenchId: id, agent: agent.agent, model: agent.model })
@@ -1411,6 +1429,8 @@ async function runStageAgent(
         (turn) => turn,
     )
     await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pendingPermissions: [], pendingForms: [] } })
+    // Entre a preparação, o build e a correção nenhum turno roda: a barra volta à configuração vigente.
+    if (!result.unattached) await saveTurnModel(loaded.doc, null)
     await flushWorkbenchEvents(id)
     log[result.outcome === "succeeded" ? "success" : "warn"](`${WORKBENCH_STAGE_LABELS[step.stage]}: ${result.outcome === "succeeded" ? "concluído" : (result.message ?? result.outcome)}`, {
         workbenchId: id,
@@ -1861,8 +1881,10 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
         // Sem troca na mesa, vale o do épico (OPE-292).
         modelOverride: overrides.adversarial ?? loaded.epicModels.adversarial ?? null,
         modelOrigin: overrides.adversarial ? "workbench" : loaded.epicModels.adversarial ? "epic" : "adversary",
+        onRequest: ({ agent, model, variant }, source) => saveTurnModel(doc, { stage: "adversarial_review", agent, model, variant, source }),
         resumeSince: turn.resumeSince ?? null,
     })
+    await saveTurnModel(doc, null)
     await flushWorkbenchEvents(id)
     const notice = (level: "info" | "warn" | "success" | "error", message: string) => publishWorkbenchEvent(id, { type: "notice", level, message })
     log[outcome.kind === "failed" ? "warn" : "info"](`${WORKBENCH_STAGE_LABELS.adversarial_review}: ${outcome.kind}`, { workbenchId: id, message: outcome.message })

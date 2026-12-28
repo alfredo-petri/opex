@@ -54,7 +54,7 @@ vi.mock('@/features/agentic/server/centrals', () => ({
 vi.mock('@/features/agentic/server/hub', () => ({
   prepareHub: mocks.prepareHub,
   publishWorkbenchEvent: mocks.publish,
-  isWorkbenchActive: () => false,
+  isWorkbenchActive: vi.fn(() => false),
   tryMarkWorkbenchActive: vi.fn(() => true),
   clearWorkbenchActive: vi.fn(),
   abortWorkbenchRun: vi.fn(),
@@ -273,13 +273,27 @@ describe('modelos do épico (OPE-292)', () => {
 
   it('trocar no épico com o agente respondendo não muda o turno atual: vale a partir do próximo', async () => {
     const wb = await workbench()
+    const { isWorkbenchActive } = await import('@/features/agentic/server/hub')
+    const { tryMarkWorkbenchActive, clearWorkbenchActive } = await import('@/features/agentic/server/hub')
+    vi.mocked(tryMarkWorkbenchActive).mockImplementationOnce(() => {
+      vi.mocked(isWorkbenchActive).mockReturnValue(true)
+      return true
+    })
+    vi.mocked(clearWorkbenchActive).mockImplementationOnce(() => { vi.mocked(isWorkbenchActive).mockReturnValue(false) })
+    let during: Awaited<ReturnType<typeof getWorkbench>> | undefined
     mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string }) => {
       if (request.stage !== 'implementing') return succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```')
       epicOf.mockResolvedValue({ implementation: EPIC, pr: EPIC })
+      during = await getWorkbench(wb._id)
       return succeeded('ok')
     })
     await implement(wb._id)
     await waitForStage('pr_open')
+    expect(during).toMatchObject({
+      turnModel: { model: 'anthropic/sonnet', variant: null },
+      models: { implementation: { ...EPIC, source: 'epic' } },
+    })
+    expect((await getWorkbench(wb._id)).turnModel).toBeNull()
     expect(agentOf('implementing')).toEqual({ agent: 'build', model: 'anthropic/sonnet', variant: null })
     expect(agentOf('opening_pr')).toEqual({ agent: 'build', ...EPIC })
   })

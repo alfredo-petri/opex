@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   applies: vi.fn(async () => true),
   round: vi.fn(),
+  reviewTurn: vi.fn(),
   prepareUserFix: vi.fn(async () => 'CORRIJA F1'),
   recordSkip: vi.fn(async () => undefined),
   recordRerun: vi.fn(async () => undefined),
@@ -29,11 +30,26 @@ const mocks = vi.hoisted(() => ({
 // Métricas dos agentes (OPE-122): o registro dos fatos é mockado (sem banco nem consulta real).
 // OPE-178: o contexto da mesa (cabeçalho/MCP `opex_mesa`) é coberto em workflow-workbench-context.test.ts; aqui o prompt fica como o da etapa.
 vi.mock('@/features/agentic/server/workbench-context', () => ({ syncWorkbenchContext: vi.fn(async () => ({ header: '', fallback: null, mcp: false })) }))
+vi.mock('@/features/agentic/server/developer-memories', () => ({ syncDeveloperMemories: async () => null, registerDeveloperMemoryMcpAt: vi.fn() }))
+vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchWorkbenchChanged: vi.fn() }))
+vi.mock('@/features/adversarial-agent/server/attachments', () => ({ listTaskAttachments: async () => [], loadPromptFiles: async () => [] }))
 vi.mock('@/features/agent-metrics/server/record', () => ({ recordWorkbenchEvent: vi.fn(async () => undefined), recordPrReviewReplanned: vi.fn(async () => undefined), recordAgentEvent: vi.fn(), recordAgentRun: vi.fn() }))
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: vi.fn(async () => undefined), AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', CRIAR: 'CRIAR' } }))
 // Builder Machine desativada: o build e a limpeza seguem no servidor.
 vi.mock('@/features/local-docker/server/active', () => ({ isBuilderMachineActive: async () => false }))
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, loggerFor: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
+vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: mocks.reviewTurn }))
+vi.mock('@/features/adversarial-agent/server/models', async () => ({
+  AdversarialReview: (await import('../../helpers/memory-model')).memoryModel(), adversarialDb: vi.fn(),
+}))
+vi.mock('@/features/adversarial-agent/server/reviews', () => ({ publishReviews: vi.fn(), removeReviewSession: vi.fn(), workbenchReviews: async () => [] }))
+vi.mock('@/features/adversarial-agent/server/settings', async () => {
+  const { DEFAULT_ADVERSARIAL_SETTINGS } = await import('@/features/adversarial-agent/schemas')
+  return { loadAdversarialSettings: async () => ({ settings: { ...DEFAULT_ADVERSARIAL_SETTINGS, enabled: true, agent: { agent: 'review', model: 'openai/gpt-5', variant: null, fallbacks: [] } } }) }
+})
+vi.mock('@/features/ai/server/agent-memory-context', () => ({ adversarialMemoryContext: async () => ({ source: 'none', block: '' }) }))
+vi.mock('@/features/ai/server/self-memory/settings', () => ({ selfMemoryEnabled: async () => false }))
+vi.mock('@/features/ai/server/self-memory/mcp', () => ({ ensureAgentMemoryMcp: async () => ({ ok: true }) }))
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({
   runOpencodeShell: mocks.shell,
@@ -139,6 +155,29 @@ beforeEach(() => {
 })
 
 describe('fim da implementação com o agente adversário', () => {
+  it.each([false, true])('envia a escolha com a identidade do Adversário (remover escolha da mesa: %s)', async (remove) => {
+    const { runAdversaryRound } = await import('@/features/adversarial-agent/server/review')
+    const { taskEpicModels } = await import('@/features/epics/server/model-overrides')
+    const { setWorkbenchModel } = await import('@/features/agentic/server/workflow')
+    const own = { model: 'anthropic/opus', variant: 'high' }
+    const epic = { model: 'openai/o3', variant: 'low' }
+    vi.mocked(taskEpicModels).mockResolvedValue({ adversarial: epic })
+    mocks.round.mockImplementationOnce(runAdversaryRound)
+    mocks.reviewTurn.mockResolvedValue(succeeded('```json\n{"summary":"OK","findings":[],"previous":[]}\n```'))
+    mocks.getTask.mockRejectedValue(new Error('sem tarefa'))
+    try {
+      const wb = await workbench({ modelOverrides: { adversarial: own } })
+      if (remove) await setWorkbenchModel(wb._id, { role: 'adversarial', model: null, variant: null })
+      await implement(wb._id)
+      await waitFor('build_queued')
+      expect(mocks.reviewTurn).toHaveBeenCalledOnce()
+      expect(mocks.reviewTurn.mock.calls[0]![1].agent).toMatchObject({ agent: 'review', ...(remove ? epic : own) })
+    } finally {
+      vi.mocked(taskEpicModels).mockResolvedValue({})
+      mocks.getTask.mockReset()
+    }
+  })
+
   it('aprovado: revisa com a resposta do implementador e segue para a fila do build', async () => {
     mocks.round.mockResolvedValue({ kind: 'proceed', level: 'success', message: 'Aprovado' })
     const wb = await workbench()

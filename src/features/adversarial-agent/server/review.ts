@@ -8,6 +8,7 @@ import { flushWorkbenchEvents, publishWorkbenchEvent } from "@/features/agentic/
 import { fallbackNotice, runWithFallback } from "@/features/agentic/server/model-fallback"
 import { applyModelOverride, type ModelOverride } from "@/features/agentic/logic"
 import { measureModelTurn } from "@/lib/telemetry/model-turns"
+import type { AgentConfig } from "@/features/agentic/schemas"
 import type { ModelSourceDto, WorkbenchEventPayload } from "@/features/agentic/types"
 import { getTask } from "@/features/tasks/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
@@ -56,6 +57,8 @@ export interface AdversaryRoundInput {
     modelOverride?: ModelOverride | null
     /** De onde veio o modelo da rodada (telemetria, OPE-292). */
     modelOrigin?: ModelSourceDto
+    /** Modelo solicitado na rodada, antes do envio (a mesa mostra o modelo em uso — OPE-292). */
+    onRequest?: (agent: AgentConfig, origin: ModelSourceDto) => Promise<void>
     /** Retomada no reinício (OPE-281): aproveita a rodada concluída desde este instante, se a mesa não chegou a avançar. */
     resumeSince?: Date | null
 }
@@ -274,11 +277,14 @@ export async function runAdversaryRound(input: AdversaryRoundInput): Promise<Adv
         const text = applied ? prompt : `${instructions}\n\n---\n${prompt}`
         const opencode = client
         const sid = sessionId
+        const requested = applyModelOverride(settings.agent, input.modelOverride ?? null)
+        const origin = input.modelOrigin ?? "adversary"
+        await input.onRequest?.(requested, origin)
         const result: TurnResult = await measureModelTurn(
-            { role: "adversarial", origin: input.modelOrigin ?? "adversary" },
+            { role: "adversarial", origin },
             () =>
                 runWithFallback(
-                    applyModelOverride(settings.agent, input.modelOverride ?? null),
+                    requested,
                     text,
                     (agent, body) =>
                         runAgentTurn(

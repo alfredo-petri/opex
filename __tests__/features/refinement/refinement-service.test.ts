@@ -428,12 +428,16 @@ describe('turno e conclusão', () => {
     })
 
     it('turno sem a especificação dispara a consolidação automática e conclui sem exigir Continuar', async () => {
+        const first = { model: 'openai/a', variant: 'low' }
+        const second = { model: 'openai/b', variant: 'high' }
+        vi.mocked(taskEpicModels).mockResolvedValueOnce({ refinement: first }).mockResolvedValueOnce({ refinement: second })
         mocks.run
             .mockResolvedValueOnce({ outcome: 'succeeded', text: 'Tudo esclarecido!', message: null, costUsd: 0, durationMs: 1 })
             .mockResolvedValueOnce({ outcome: 'succeeded', text: SPEC, message: null, costUsd: 0, durationMs: 1 })
         await startRefinement('t1')
         await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2), { timeout: 3000 })
         // A segunda rodada é a consolidação, sem novas perguntas.
+        expect(mocks.run.mock.calls.map((call) => (call[1] as { agent: unknown }).agent)).toMatchObject([first, second])
         const secondText = (mocks.run.mock.calls[1]![1] as { text: string }).text
         expect(secondText).toContain('NÃO faça novas perguntas')
         await vi.waitFor(() => expect(mocks.updateTask).toHaveBeenCalledWith('t1', { technicalSpec: '- critério de aceite\n- localização: /tarefas\n- edge case: vazio' }, 'local'))

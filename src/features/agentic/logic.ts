@@ -7,7 +7,7 @@ import { modelChainOf } from "@nandobfer/integracoes/ia/agents"
 import { withCentralSentinelDefaults } from "@/features/sentinel-agent/schemas"
 import { centralConfigSchema, DEFAULT_AGENTIC_CI, defaultCentralConfig, type AgentConfig, type AgenticCi, type AgenticColumns, type AgenticPorts, type AgenticSettings, type CentralConfig } from "./schemas"
 
-import type { ModelChoiceDto, ModelSourceDto, WorkbenchKind, WorkbenchModelsDto } from "./types"
+import type { ModelChoiceDto, ModelSourceDto, TurnModelDto, WorkbenchKind, WorkbenchModelsDto } from "./types"
 
 /** Regras puras do desenvolvimento agêntico (cliente e servidor). */
 
@@ -67,6 +67,28 @@ export function asModelOverride(value: unknown): ModelOverride | null {
     return { model, variant: typeof variant === "string" && variant ? variant : null }
 }
 
+/** Modelo solicitado num turno (gravado no envio): vale para o apontamento, a tela e a telemetria até o turno terminar. */
+export interface TurnModel {
+    stage: string
+    agent: string | null
+    model: string | null
+    variant: string | null
+    source: ModelSourceDto
+}
+
+/** Modelo gravado no envio do turno desta etapa (`null` = nenhum, ou de outra etapa). */
+export function turnModelOf(raw: unknown, stage: string): TurnModel | null {
+    if (!raw || typeof raw !== "object") return null
+    const saved = raw as TurnModel
+    return saved.stage === stage && typeof saved.source === "string" ? saved : null
+}
+
+/** Modelo do turno em andamento para a tela (`null` = nenhum turno do agente rodando nesta etapa). */
+export function runningTurnModel(doc: { runState: string; turnModel?: unknown }, stage: string): TurnModelDto | null {
+    const saved = doc.runState === "running" ? turnModelOf(doc.turnModel, stage) : null
+    return saved ? { model: saved.model, variant: saved.model ? saved.variant : null, source: saved.source } : null
+}
+
 /** Modelos por papel definidos num nível (mesa ou épico); papel ausente = herda do nível acima. */
 export type ModelOverrides = Partial<Record<WorkbenchModelRole, ModelOverride>>
 
@@ -98,7 +120,7 @@ export function modelSource(central: Pick<CentralConfig, "agents">, role: AgentR
 export function optimisticModelChoice(current: ModelChoiceDto, input: { model: string | null; variant: string | null }, level: ModelSourceDto): ModelChoiceDto {
     if (input.model) return { ...current, model: input.model, variant: input.variant, overridden: true, source: level }
     const inherited = current.inherited ?? { model: current.model, variant: current.variant }
-    return { ...current, ...inherited, overridden: false, source: current.inheritedSource ?? current.source }
+    return { ...current, ...inherited, overridden: false, source: current.inheritedSource ?? (current.source === level ? undefined : current.source) }
 }
 
 /** Agente do turno com a troca de modelo aplicada: substitui modelo e variante e mantém o agente. */
@@ -113,13 +135,14 @@ const choiceOf = (agent: AgentConfig) => ({ model: agent.model, variant: agent.m
  * Modelo efetivo de um papel para a tela: o do papel ou o trocado, com o valor herdado (sem a troca)
  * e a origem. `source`/`overrideSource` seguem a precedência fork > mesa > épico > central > global.
  */
-export function toModelChoice(base: AgentConfig, override: ModelOverride | null, baseSource?: ModelSourceDto, overrideSource: ModelSourceDto = "workbench"): ModelChoiceDto {
+export function toModelChoice(base: AgentConfig, override: ModelOverride | null, baseSource?: ModelSourceDto, overrideSource?: ModelSourceDto): ModelChoiceDto {
     const effective = applyModelOverride(base, override)
     return {
         ...choiceOf(effective),
         overridden: Boolean(override),
         inherited: choiceOf(base),
-        ...(baseSource ? { source: override ? overrideSource : baseSource, inheritedSource: baseSource } : {}),
+        ...(baseSource ? { inheritedSource: baseSource } : {}),
+        ...(baseSource || (override && overrideSource) ? { source: override ? overrideSource ?? "workbench" : baseSource } : {}),
     }
 }
 

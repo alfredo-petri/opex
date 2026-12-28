@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     permission: { reply: vi.fn() },
   },
   runTurn: vi.fn(),
+  count: vi.fn(),
   publish: vi.fn(),
   publishAgentic: vi.fn(async () => undefined),
   loadCentral: vi.fn(),
@@ -54,6 +55,10 @@ vi.mock('@/lib/logger', () => {
 vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({ getOpencodeClient: vi.fn(async () => mocks.client) }))
 vi.mock('@/features/agentic/server/reconnect', () => ({ probeReconnect: mocks.probe }))
+vi.mock('@/lib/telemetry/server', async (original) => {
+  const { telemetry } = await original<typeof import('@/lib/telemetry/server')>()
+  return { telemetry: { ...telemetry, counter: (name: string) => name === 'opex_model_turns_total' ? mocks.count : telemetry.counter(name) } }
+})
 vi.mock('@/lib/ai/opencode-run', () => ({ runAgentTurn: mocks.runTurn, steerAgentTurn: mocks.steer }))
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -716,6 +721,25 @@ describe('OPE-281: fork que caiu com o reinício do Opex', () => {
     mocks.probe.mockResolvedValue({ outcome: 'attached', follow: true, message: null })
   })
   afterEach(() => vi.unstubAllEnvs())
+
+  it('reconecta com a escolha do envio e emite um único resultado na origem inicial', async () => {
+    const { taskEpicModels } = await import('@/features/epics/server/model-overrides')
+    const { telemetry } = await import('@/lib/telemetry/server')
+    const settings = vi.spyOn(telemetry, 'settings').mockReturnValue({ ...telemetry.settings(), enabled: true, sampleRate: 1 })
+    const { id } = await lostFork({ turnModel: { stage: 'fork', agent: 'plan', model: 'central/a', variant: 'high', source: 'central' } })
+    vi.mocked(taskEpicModels).mockResolvedValue({ fork: { model: 'epic/b', variant: null } })
+    try {
+      await markLostFork(id)
+      expect(await recoverFork(id)).toBe('resumed')
+      await settle(id)
+      expect(mocks.runTurn).toHaveBeenCalledOnce()
+      expect(mocks.runTurn.mock.calls[0]![1]).toMatchObject({ attach: true, agent: { model: 'central/a', variant: 'high' } })
+      expect(mocks.count.mock.calls.filter(([, value]) => value === 1)).toEqual([[{ role: 'fork', origin: 'central', result: 'ok' }, 1]])
+    } finally {
+      settings.mockRestore()
+      vi.mocked(taskEpicModels).mockResolvedValue({})
+    }
+  })
 
   it('acompanha a sessão existente sem reenviar a mensagem', async () => {
     const { id } = await lostFork()

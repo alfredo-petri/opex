@@ -46,10 +46,10 @@ export function useSetEpicModel(epicId: string, role: WorkbenchModelRole) {
     const mutationKey = [EPICS_QUERY_KEY, "models-save", epicId]
     /** A última gravação em curso é quem confere com o servidor, para uma leitura antiga não apagar outra troca. */
     const last = () => queryClient.isMutating({ mutationKey }) === 1
-    return useMutation<EpicModelsDto, unknown, Omit<WorkbenchModelInput, "role">, EpicRoleModelDto | undefined>({
+    return useMutation<WorkbenchModelInput, unknown, Omit<WorkbenchModelInput, "role">, EpicRoleModelDto | undefined>({
         mutationKey,
         scope: { id: `epic-model-${epicId}-${role}` },
-        mutationFn: async (input) => unwrapApi((await api.put<ApiResponse<EpicModelsDto>>(`/epics/${epicId}/models`, { role, ...input })).data),
+        mutationFn: async (input) => unwrapApi((await api.put<ApiResponse<WorkbenchModelInput>>(`/epics/${epicId}/models`, { role, ...input })).data),
         onMutate: async (input) => {
             await queryClient.cancelQueries({ queryKey: key })
             const before = queryClient.getQueryData<EpicModelsDto>(key)?.roles.find((item) => item.role === role)
@@ -61,7 +61,10 @@ export function useSetEpicModel(epicId: string, role: WorkbenchModelRole) {
             if (before) queryClient.setQueryData<EpicModelsDto>(key, (current) => replaceRole(current, before))
         },
         onSuccess: (saved, input) => {
-            if (last()) queryClient.setQueryData(key, saved)
+            queryClient.setQueryData<EpicModelsDto>(key, (current) => {
+                const item = current?.roles.find((entry) => entry.role === role)
+                return item ? replaceRole(current, { ...item, choice: optimisticModelChoice(item.choice, saved, "epic") }) : current
+            })
             const title = WORKBENCH_MODEL_ROLE_LABELS[role]
             toast.success(input.model ? `${title} definido no épico: vale a partir do próximo turno` : `${title} volta a ser herdado: vale a partir do próximo turno`)
         },

@@ -8,6 +8,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 /** Aba "Modelos por etapa" do épico: troca na hora, reversão, somente leitura e centrais diferentes (OPE-292). */
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), success: vi.fn() }))
+const channel = vi.hoisted(() => ({ bind: vi.fn(), unbind: vi.fn() }))
+vi.mock('@/lib/pusher/client', () => ({ acquireChannel: () => channel, releaseChannel: vi.fn(), isPusherClientAvailable: () => true }))
 const MODELS = [
   { id: 'anthropic/opus', name: 'Claude Opus', group: 'Anthropic', variants: [] },
   { id: 'openai/gpt-5', name: 'GPT-5', group: 'OpenAI', variants: [] },
@@ -32,6 +34,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/features/ai/components/m
 }))
 
 import { EpicModelsTab } from '@/features/epics/components/fields/EpicModelsTab'
+import { useEpicsRealtime } from '@/features/epics/hooks/useEpics'
 import type { EpicModelsDto, EpicRoleModelDto } from '@/features/epics/types'
 
 const OPUS = { model: 'anthropic/opus', variant: null }
@@ -45,12 +48,17 @@ const reply = (data: unknown) => ({ data: { success: true, data } })
 const section = (name: string) => within(screen.getByRole('region', { name }))
 const customize = (name: string) => fireEvent.click(section(name).getByRole('radio', { name: 'Personalizar neste épico' }))
 
+function Editor() {
+  useEpicsRealtime()
+  return <EpicModelsTab epicId="e1" />
+}
+
 async function show(data = dto()) {
   mocks.get.mockResolvedValue(reply(data))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <EpicModelsTab epicId="e1" />
+      <Editor />
     </QueryClientProvider>,
   )
   await screen.findByRole('region', { name: 'Planejamento' })
@@ -59,6 +67,30 @@ async function show(data = dto()) {
 beforeEach(() => vi.clearAllMocks())
 
 describe('EpicModelsTab', () => {
+  it('acompanha a central e a volta ao padrão global sem fechar a aba', async () => {
+    await show()
+    const notify = channel.bind.mock.calls.find(([event]) => event === 'agentic-updated')![1]
+    const item = role('planning')
+    const base = { model: 'openai/gpt-5', variant: null }
+    mocks.get.mockResolvedValue(reply(dto({ roles: [{ ...item, choice: { ...item.choice, ...base, inherited: base } }] })))
+    act(() => notify({ centralId: 'c1' }))
+    await screen.findByText('GPT-5 · da central')
+    mocks.get.mockResolvedValue(reply(dto({ roles: [{ ...item, choice: { ...item.choice, source: 'global', inheritedSource: 'global' } }] })))
+    act(() => notify({ scope: 'settings' }))
+    await screen.findByText('Claude Opus · do padrão global')
+  })
+
+  it('mantém a escolha confirmada se falhar o GET seguinte', async () => {
+    await show()
+    mocks.put.mockResolvedValue(reply({ role: 'planning', model: 'openai/gpt-5', variant: null }))
+    mocks.get.mockRejectedValue(new Error('leitura'))
+    customize('Planejamento')
+    fireEvent.click(section('Planejamento').getByRole('button', { name: 'escolher GPT-5' }))
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
+    expect(mocks.success).toHaveBeenCalledOnce()
+    expect(section('Planejamento').getByText('atual openai/gpt-5')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
   it('mostra o valor herdado com a origem e avisa quando a troca passa a valer', async () => {
     await show()
     expect(section('Planejamento').getByText('Claude Opus · da central')).toBeTruthy()
@@ -79,7 +111,7 @@ describe('EpicModelsTab', () => {
 
     const saved = dto({ roles: [role('planning', 'openai/gpt-5'), role('build')] })
     mocks.get.mockResolvedValue(reply(saved))
-    await act(async () => answer(reply(saved)))
+    await act(async () => answer(reply({ role: 'planning', model: 'openai/gpt-5', variant: null })))
     await waitFor(() => expect(mocks.success).toHaveBeenCalled())
     expect(section('Planejamento').getByText('atual openai/gpt-5')).toBeTruthy()
   })

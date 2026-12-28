@@ -103,10 +103,10 @@ export async function forkModel(doc: Pick<IAgenticFork, "centralId" | "taskId" |
 }
 
 /** Troca pedida → troca a gravar (`null` = voltar ao modelo do papel), conferida no OpenCode. */
-export async function validatedModelOverride(input: ModelOverrideInput, label: string): Promise<ModelOverride | null> {
+export async function validatedModelOverride(input: ModelOverrideInput, label: string, strict = false): Promise<ModelOverride | null> {
     if (!input.model) return null
     const override: ModelOverride = { model: input.model, variant: input.variant ?? null }
-    await assertAgentConfigs([{ label, config: { agent: null, ...override } }], false)
+    await assertAgentConfigs([{ label, config: { agent: null, ...override } }], strict)
     return override
 }
 

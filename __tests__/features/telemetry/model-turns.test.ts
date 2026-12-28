@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** Turnos por papel, origem do modelo e resultado (OPE-292): só valores fechados, nada quando a coleta está desligada. */
 
-const mocks = vi.hoisted(() => ({ enabled: true, counts: [] as [string, Record<string, string>, number][] }))
+const mocks = vi.hoisted(() => ({ enabled: true, rate: 1, counts: [] as [string, Record<string, string>, number][] }))
 vi.mock('@/lib/telemetry/server', () => ({
   telemetry: {
-    settings: () => ({ enabled: mocks.enabled, sampleRate: 1 }),
+    settings: () => ({ enabled: mocks.enabled, sampleRate: mocks.rate }),
     counter: (name: string) => (labels: Record<string, string>, value = 1) => void mocks.counts.push([name, labels, value]),
   },
 }))
@@ -18,11 +18,23 @@ const counted = () => mocks.counts.filter(([name, , value]) => name === 'opex_mo
 
 beforeEach(() => {
   mocks.enabled = true
+  mocks.rate = 1
   mocks.counts.length = 0
 })
 afterEach(() => vi.restoreAllMocks())
 
 describe('measureModelTurn', () => {
+  it('amostragem zero não emite; uma decisão vale para contagem e duração', async () => {
+    mocks.rate = 0
+    await turn({ outcome: 'succeeded' })
+    expect(mocks.counts).toEqual([])
+    mocks.rate = 0.5
+    const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0.1).mockReturnValue(0.9)
+    await turn({ outcome: 'succeeded' })
+    expect(random).toHaveBeenCalledOnce()
+    expect(counted()).toHaveLength(1)
+    expect(mocks.counts.at(-1)?.[0]).toBe('opex_model_turn_duration_ms_total')
+  })
   it.each([['succeeded', 'ok'], ['failed', 'error'], ['interrupted', 'cancelled']] as const)('%s conta como %s, com a duração em ms', async (outcome, result) => {
     vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValueOnce(350)
     await turn({ outcome })

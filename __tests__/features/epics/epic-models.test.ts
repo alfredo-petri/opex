@@ -6,6 +6,7 @@ import type { MemoryModel } from '../../helpers/memory-model'
 const mocks = vi.hoisted(() => ({
   models: {} as Record<string, MemoryModel>,
   audit: vi.fn(),
+  count: vi.fn(),
   publish: vi.fn(),
   afterResponse: vi.fn(),
   assertAgentConfigs: vi.fn(async () => undefined),
@@ -13,6 +14,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.unmock('@/features/epics/server/model-overrides')
+vi.mock('@/lib/telemetry/server', () => ({ telemetry: {
+  measure: (_name: string, run: () => Promise<unknown>) => run(),
+  settings: () => ({ enabled: true, sampleRate: 1 }),
+  histogram: () => vi.fn(),
+  counter: (name: string) => (labels: unknown, value: number) => mocks.count(name, labels, value),
+} }))
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/logger', () => {
   const logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }
@@ -85,8 +92,9 @@ describe('gravar e voltar a herdar', () => {
     const dto = await set(id, 'planning', GPT)
 
     expect(saved()).toEqual({ planning: GPT })
-    expect(mocks.assertAgentConfigs).toHaveBeenCalledWith([{ label: 'Planejamento', config: { agent: null, ...GPT } }], false)
-    expect(dto.roles.find((item) => item.role === 'planning')!.choice).toMatchObject({ ...GPT, overridden: true, source: 'epic', inherited: { model: 'central/model', variant: null }, inheritedSource: 'central' })
+    expect(mocks.assertAgentConfigs).toHaveBeenCalledWith([{ label: 'Planejamento', config: { agent: null, ...GPT } }], true)
+    expect(dto).toMatchObject({ role: 'planning', ...GPT, definedInEpic: true })
+    expect((await role(id, 'planning'))!.choice).toMatchObject({ ...GPT, overridden: true, source: 'epic', inherited: { model: 'central/model', variant: null }, inheritedSource: 'central' })
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ entidadeId: id, antes: { codigo: 'OPE-1', etapa: 'Planejamento', modelo: 'herda da central' }, depois: { codigo: 'OPE-1', etapa: 'Planejamento', modelo: 'openai/gpt-5 (high)', origem: 'tela' } }))
     expect(mocks.publish).toHaveBeenCalledWith('epic-updated', { epicId: id, change: 'models' })
     expect(mocks.afterResponse).not.toHaveBeenCalled()
@@ -104,6 +112,36 @@ describe('gravar e voltar a herdar', () => {
     await set(id, 'build', GPT)
     expect(mocks.audit).not.toHaveBeenCalled()
     expect(mocks.publish).not.toHaveBeenCalled()
+  })
+
+  it('desconectado: recusa definir e permite remover sem consultar o catálogo', async () => {
+    const { id } = await newEpic()
+    await set(id, 'build', GPT)
+    mocks.assertAgentConfigs.mockRejectedValueOnce(Object.assign(new Error('desconectado'), { status: 409 }))
+    await expect(set(id, 'planning', GPT)).rejects.toMatchObject({ status: 409 })
+    expect(saved()).toEqual({ build: GPT })
+    await set(id, 'build', { model: null, variant: null })
+    expect(mocks.assertAgentConfigs).toHaveBeenCalledTimes(2)
+    expect(saved()).toEqual({})
+  })
+
+  it('confirma antes da leitura das centrais; mede cada gravação, remoção e erro de persistência uma vez', async () => {
+    const { id } = await newEpic()
+    const read = vi.spyOn(mocks.models.central!, 'find').mockImplementationOnce(() => { throw new Error('leitura') })
+    await expect(set(id, 'planning', GPT)).resolves.toMatchObject(GPT)
+    await expect(getEpicModels(id)).rejects.toThrow('leitura')
+    read.mockRestore()
+    expect(saved()).toEqual({ planning: GPT })
+    await setEpicModel(id, { role: 'planning', model: null, variant: null }, 'local', 'agente')
+    const write = vi.spyOn(epics, 'updateOne').mockRejectedValueOnce(new Error('gravação'))
+    await expect(set(id, 'pr', GPT)).rejects.toThrow('gravação')
+    write.mockRestore()
+    expect(saved()).toEqual({})
+    expect(mocks.count.mock.calls).toEqual([
+      { role: 'planning', origin: 'tela', action: 'save', result: 'ok' },
+      { role: 'planning', origin: 'agente', action: 'remove', result: 'ok' },
+      { role: 'pr', origin: 'tela', action: 'save', result: 'error' },
+    ].flatMap(labels => [['opex_epic_model_changes_total', labels, 1], ['opex_epic_model_change_duration_ms_total', labels, expect.any(Number)]]))
   })
 
   it('duas etapas trocadas ao mesmo tempo não se sobrescrevem', async () => {
@@ -143,6 +181,16 @@ describe('leitura do turno', () => {
 })
 
 describe('valor herdado', () => {
+  it('separa origens diferentes para o mesmo modelo e mantém a origem da troca explícita', async () => {
+    await newCentral('api', 'global/model')
+    await newCentral('web')
+    const { id } = await newEpic('active', ['api', 'web'])
+    await set(id, 'planning', GPT)
+    expect(await role(id, 'planning')).toMatchObject({
+      choice: { ...GPT, source: 'epic' },
+      byCentral: [{ project: 'api', source: 'central' }, { project: 'web', source: 'global' }],
+    })
+  })
   it('centrais iguais mostram um valor; diferentes, uma linha por projeto', async () => {
     await newCentral('api', 'central/model')
     await newCentral('web', 'central/model')

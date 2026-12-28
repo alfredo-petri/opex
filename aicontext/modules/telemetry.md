@@ -39,6 +39,10 @@ fala com o Prometheus.
   viram label.
 - As operações do navegador também somam em `app_operation_release_total`, com `operation`, `outcome` e `release_age`: quantas
   versões a aba está atrás do servidor (`0` a `5`, ou `other` quando não dá para saber).
+- **Modelos do épico**: `opex_epic_model_changes_total` e `opex_epic_model_change_duration_ms_total` contam ações e somam
+  duração por `role`, `origin` (tela/agente), `action` (save/remove) e `result` (ok/error). A contagem e a duração usam
+  a mesma decisão de amostragem, tanto na gravação como nos turnos. Reconexões usam a origem do envio e só contam se
+  acompanharem o turno e a origem for conhecida.
 - **Turnos dos agentes da mesa** (OPE-292, `src/lib/telemetry/model-turns.ts`): `opex_model_turns_total` (quantidade) e
   `opex_model_turn_duration_ms_total` (soma, em ms), com `role` (etapa), `origin` (nível que definiu o modelo: `workbench`, `epic`,
   `central`...) e `result` (`ok`, `error`, `cancelled`). Sem ids nem nomes de modelo. O fallback não muda a origem.

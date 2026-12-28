@@ -5,7 +5,7 @@ import { STAGE_MODEL_ROLE, WORKBENCH_MODEL_ROLE_LABELS } from "../../constants"
 import { useSetWorkbenchModel } from "../../hooks/useAgentic"
 import type { WorkbenchDto } from "../../types"
 import { ModelSettingsControl } from "./ModelSettingsControl"
-import { MODEL_SOURCE_LABELS } from "./model-settings"
+import { modelTexts } from "./model-settings"
 import { WorkbenchModelSections, pendingRoleOf, pendingText } from "./WorkbenchModelSections"
 
 /** Etapas sem turno a configurar: texto e botão ocultos. */
@@ -24,7 +24,7 @@ export function WorkbenchModelSettings({ workbench, buttonClassName }: { workben
     if (!workbench.models || HIDDEN_STAGES.includes(workbench.stage)) return null
     const role = STAGE_MODEL_ROLE[workbench.stage]
     const choice = role ? workbench.models[role] : null
-    const inUse = choice && role ? { label: WORKBENCH_MODEL_ROLE_LABELS[role], choice, sourceText: choice.source ? MODEL_SOURCE_LABELS[choice.source] : undefined, highlighted: choice.overridden } : null
+    const texts = choice && role ? modelTexts(WORKBENCH_MODEL_ROLE_LABELS[role], choice, workbench.turnModel) : null
     const pendingRole = pendingRoleOf(mutation)
     return (
         <ModelSettingsControl
@@ -32,7 +32,8 @@ export function WorkbenchModelSettings({ workbench, buttonClassName }: { workben
             testId="workbench-model-settings"
             buttonLabel="Configurar modelos por etapa"
             models={models}
-            inUse={inUse}
+            inUse={texts?.inUse ?? null}
+            next={texts?.next}
             liveText={pendingText(pendingRole)}
             className={buttonClassName}
         >

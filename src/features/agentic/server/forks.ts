@@ -53,7 +53,7 @@ import {
     type ForkAction,
     type ForkParentView,
 } from "../fork-logic"
-import { applyModelOverride, asModelOverride, resolveAgent } from "../logic"
+import { applyModelOverride, asModelOverride, resolveAgent, runningTurnModel, turnModelOf } from "../logic"
 import { branchNameFor, composeProjectFor, worktreePathFor, type WorkbenchContext } from "../prompts"
 import type { CentralConfig, FormReplyInput, ModelOverrideInput, PermissionReplyInput } from "../schemas"
 import type { ForkDto, ModelChoiceDto, WorkbenchDto, WorkbenchEventPayload } from "../types"
@@ -156,6 +156,7 @@ function toForkDto(doc: IAgenticFork, model: ModelChoiceDto | null = null, liveC
         mode: effectiveForkMode(doc.mode, doc.readOnly),
         readOnly: doc.readOnly === true,
         model,
+        turnModel: runningTurnModel(doc, "fork"),
         liveChat,
         forkedFromStage: asStage(doc.forkedFromStage),
         summary: doc.summary ?? null,
@@ -429,7 +430,10 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
     // Agente do turno pelo modo atual (Plan = `plan`); modelo e variante: troca deste fork > Fork da mesa >
     // épico > central > global (relidos a cada mensagem, inclusive na consolidação do resumo).
     const configured = applyModelOverride(forkBaseAgent(settings, config, workbench, epic), asModelOverride(fork.modelOverride))
-    const agent = { ...configured, agent: forkTurnAgent(effectiveForkMode(fork.mode, fork.readOnly), configured.agent) }
+    // A reconexão acompanha a mensagem já enviada: valem o modelo e a origem gravados no envio dela.
+    const saved = attach ? turnModelOf(fork.turnModel, "fork") : null
+    const agent = { ...configured, ...(saved ? { model: saved.model, variant: saved.variant, agent: saved.agent } : { agent: forkTurnAgent(effectiveForkMode(fork.mode, fork.readOnly), configured.agent) }) }
+    const source = forkModelChoice(settings, config, workbench, fork, epic).source ?? "global"
     const client = await getOpencodeClient()
     const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(id, event)
     const sessionId = fork.sessionId
@@ -438,9 +442,13 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
     const restricted=editable && verificationSettings(config.git,settings.verification).enabled
     if(editable && client.session?.update)await client.session.update({sessionID:sessionId,permissions:restricted?validationPermissions():[]})
     log.info({ forkId: id, workbenchId: fork.workbenchId, agent: agent.agent, model: agent.model, attach }, `Fork ${fork.number} ${fork.taskCode}: turno iniciado`)
+    if (!attach) {
+        await AgenticFork.updateOne({ _id: id }, { $set: { turnModel: { stage: "fork", agent: agent.agent, model: agent.model, variant: agent.variant, source } } })
+        await publishFork(fork)
+    }
     // Modelo/provedor falhou: segue com os modelos de fallback do papel Fork da conversa (só nesta mensagem).
     const result = await measureModelTurn(
-        { role: "fork", origin: forkModelChoice(settings, config, workbench, fork, epic).source },
+        { role: "fork", origin: attach ? (saved?.source ?? null) : source },
         () =>
             runWithFallback(
                 agent,
@@ -468,7 +476,7 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
     if (result.unattached) throw new AttachUnavailableError(result.message ?? undefined)
     options.onAttached?.()
     const current = (await AgenticFork.findById(id).select({ status: 1 }).lean()) as unknown as Pick<IAgenticFork, "status"> | null
-    const set: Record<string, unknown> = { runState: result.outcome === "succeeded" ? "idle" : result.outcome === "interrupted" ? "interrupted" : "failed", error: result.outcome === "succeeded" ? null : (result.message ?? "O agente não concluiu a resposta"), pendingForms: [], pendingPermissions: [] }
+    const set: Record<string, unknown> = { runState: result.outcome === "succeeded" ? "idle" : result.outcome === "interrupted" ? "interrupted" : "failed", error: result.outcome === "succeeded" ? null : (result.message ?? "O agente não concluiu a resposta"), turnModel: null, pendingForms: [], pendingPermissions: [] }
     if (current?.status === "integrating" && result.outcome === "succeeded") {
         const summary = extractForkSummary(result.text)
         if (summary) set.summary = summary
@@ -520,7 +528,7 @@ async function launchForkTurn(fork: IAgenticFork, text: string, options: { userT
             // Mesmo turno: preserva a mensagem e o início dele. Um Parar ou um turno novo no meio do caminho vence.
             const claimed = await AgenticFork.updateOne({ _id: fork._id, runState: fork.runState, status: fork.status, sessionId: fork.sessionId, turnStartedAt: fork.turnStartedAt ?? null, stopRequestedAt: fork.stopRequestedAt ?? null }, { $set: running })
             if (claimed.modifiedCount !== 1) throw new DomainError(409, "O fork mudou enquanto a reconexão começava", "FORK_BUSY")
-        } else await AgenticFork.updateOne({ _id: fork._id }, { $set: { ...options.set, ...running, lastPrompt: { text, ...(fileIds ? { fileIds } : {}) }, turnStartedAt: new Date(), stopRequestedAt: null, pendingForms: [], pendingPermissions: [] } })
+        } else await AgenticFork.updateOne({ _id: fork._id }, { $set: { ...options.set, ...running, lastPrompt: { text, ...(fileIds ? { fileIds } : {}) }, turnStartedAt: new Date(), turnModel: null, stopRequestedAt: null, pendingForms: [], pendingPermissions: [] } })
     } catch (error) {
         clearWorkbenchActive(id, controller)
         throw error
