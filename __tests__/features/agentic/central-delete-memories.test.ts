@@ -17,7 +17,7 @@ vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => und
 vi.mock('@/lib/db/models/Project', () => ({ Project: {} }))
 vi.mock('@/lib/db/models/Agentic', async () => ({
   AgenticBuildJob: (await import('../../helpers/memory-model')).memoryModel(),
-  AgenticCentral: { findById: () => ({ lean: async () => ({ _id: CENTRAL, projectName: 'opex', config: {} }) }), updateOne: async () => ({ matchedCount: 1 }), deleteOne: mocks.centralDeleteOne },
+  AgenticCentral: { findById: () => ({ lean: async () => ({ _id: CENTRAL, projectId: 'projeto-1', projectName: 'opex', config: {} }) }), updateOne: async () => ({ matchedCount: 1 }), deleteOne: mocks.centralDeleteOne },
   AgenticWorkbench: { countDocuments: async () => mocks.active, find: () => ({ select: () => ({ lean: async () => [] }) }), deleteMany: mocks.deleteWorkbenches, exists: async () => null },
   AgenticEvent: { deleteMany: async () => undefined },
 }))
@@ -31,10 +31,15 @@ vi.mock('@/features/ai/server/agent-memory-service', () => ({ archiveCentralMemo
 
 import { BUILD_JOB_RETRY_MS, holdBuildJob, processPendingBuildJobs, releaseBuildJob } from '@/features/agentic/server/build-job-cleanup'
 import { deleteCentral } from '@/features/agentic/server/centrals'
+import { EpicEnvironment } from '@/lib/db/models/EpicBranches'
+import type { MemoryModel } from '../../helpers/memory-model'
+
+const environments = EpicEnvironment as unknown as MemoryModel
 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.active = 0
+  environments.docs.length = 0
 })
 
 describe('excluir central', () => {
@@ -71,5 +76,21 @@ describe('excluir central', () => {
     mocks.active = 1
     await expect(deleteCentral(CENTRAL, 'local')).rejects.toMatchObject({ status: 409 })
     expect(mocks.archiveCentralMemories).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no ar', { status: 'running', port: 3170 }],
+    ['ainda na fila, sem porta', { status: 'queued', port: null }],
+  ])('OPE-290: ambiente de teste de épico %s impede a exclusão', async (_label, fields) => {
+    await environments.create({ projectId: 'projeto-1', epicId: 'epico', ...fields })
+    await expect(deleteCentral(CENTRAL, 'local')).rejects.toMatchObject({ code: 'CENTRAL_IN_USE' })
+    expect(mocks.centralDeleteOne).not.toHaveBeenCalled()
+  })
+
+  it('OPE-290: ambiente encerrado ou de outro projeto não impede', async () => {
+    await environments.create({ projectId: 'projeto-1', epicId: 'epico', status: 'stopped', port: null })
+    await environments.create({ projectId: 'projeto-2', epicId: 'epico', status: 'running', port: 3170 })
+    await deleteCentral(CENTRAL, 'local')
+    expect(mocks.centralDeleteOne).toHaveBeenCalled()
   })
 })

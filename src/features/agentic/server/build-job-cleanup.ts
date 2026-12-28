@@ -17,18 +17,26 @@ export const BUILD_JOB_RETRY_MS = 10 * 60_000
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** Registra o job a limpar. Chamado ANTES de a mesa deixar de apontar para ele; repetir só renova a folga. */
-export async function holdBuildJob(workbenchId: string, jobId: string): Promise<void> {
-    await AgenticBuildJob.updateOne({ _id: jobId }, { $set: { workbenchId, nextAttemptAt: new Date(Date.now() + BUILD_JOB_GRACE_MS) } }, { upsert: true })
+export async function holdBuildJob(workbenchId: string, jobId: string, destination: string | null = null): Promise<void> {
+    await AgenticBuildJob.updateOne({ _id: jobId }, { $set: { workbenchId, ...(destination ? { destination } : {}), nextAttemptAt: new Date(Date.now() + BUILD_JOB_GRACE_MS) } }, { upsert: true })
+}
+
+/** Executor do servidor em que o job rodou; noutro servidor, apagar confirmaria uma pasta que nunca existiu lá. */
+async function runnerAt(destination: string) {
+    const { pinnedOpexRunner } = await import("@/features/environments/server/servers")
+    const pinned = await pinnedOpexRunner()
+    if (pinned.destination !== destination) throw new Error("o Servidor do Opex mudou")
+    return pinned.run
 }
 
 /** Apaga o job no host e, só com a confirmação, o registro dele. Nunca lança. */
-export async function releaseBuildJob(workbenchId: string, jobId: string): Promise<boolean> {
+export async function releaseBuildJob(workbenchId: string, jobId: string, destination: string | null = null): Promise<boolean> {
     try {
         // Antes da tentativa: vale também se ela falhar ou o app cair no meio.
         await AgenticBuildJob.updateOne({ _id: jobId }, { $set: { nextAttemptAt: new Date(Date.now() + BUILD_JOB_RETRY_MS) } })
         // O app caiu entre o registro e a gravação do fim do build: a retomada da mesa ainda precisa do resultado no host.
         if (await AgenticWorkbench.exists({ _id: workbenchId, "previewBuild.job": jobId })) return false
-        if (!(await releasePreviewBuild(jobId))) throw new Error("o host não confirmou")
+        if (!(await (destination ? releasePreviewBuild(jobId, await runnerAt(destination)) : releasePreviewBuild(jobId)))) throw new Error("o host não confirmou")
         await AgenticBuildJob.deleteOne({ _id: jobId })
         return true
     } catch (error) {
@@ -46,7 +54,7 @@ export async function processPendingBuildJobs(limit = 5): Promise<number> {
             .limit(limit)
             .lean()
         // Em paralelo: com o host fora do ar, a espera é a de uma tentativa só.
-        const released = await Promise.all(due.map((job) => releaseBuildJob(job.workbenchId, job._id)))
+        const released = await Promise.all(due.map((job) => releaseBuildJob(job.workbenchId, job._id, job.destination)))
         return released.filter(Boolean).length
     } catch (error) {
         logger.warn({ err: errorText(error) }, "[agentic-build-job] Falha ao retomar as limpezas pendentes")

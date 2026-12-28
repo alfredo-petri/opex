@@ -270,7 +270,7 @@ describe('resumos por hora', () => {
       ...['projects', 'overview', 'series', 'operations', 'compare', 'evidence', 'associations'].map((query) => `observability.${query}.read`),
       'observability.project.save', 'observability.project.check', 'observability.detail.open',
       'epics.health.open', 'epics.health.read',
-      'epics.integration.configure', 'epics.route.resolve', 'epics.integration.confirm', 'epics.integration.first_merge',
+      'epics.integration.configure', 'epics.route.resolve', 'epics.integration.confirm', 'epics.integration.first_merge', 'epics.branches.compare', 'epics.sync.run', 'epics.environment.publish', 'epics.environment.stop',
       ...['compare', 'open', 'merge', 'confirm', 'cleanup'].map((action) => `epics.promotion.${action}`),
       'epics.models.save',
       'prognostic.findings.open', 'prognostic.proposal.convert', 'prognostic.monitor.check', 'prognostic.cycle.compare',

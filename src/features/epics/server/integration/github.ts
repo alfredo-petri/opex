@@ -60,3 +60,54 @@ export async function mergedPulls(repo: string, head: string, base: string): Pro
     const query = new URLSearchParams({ state: "closed", head: `${repo.split("/")[0]}:${head}`, base, per_page: "100" })
     return (await githubPaginate<GithubMergedPull>(`/repos/${repo}/pulls?${query}`, { label: "épicos: PRs da integração", maxPages: 3 })).filter((pull) => pull.merged_at)
 }
+
+export interface GithubCompare {
+    status: "ahead" | "behind" | "identical" | "diverged"
+    ahead_by: number
+    total_commits: number
+    commits: { sha: string; html_url: string; commit: { message: string; author: { name?: string; date?: string } | null } }[]
+}
+
+/** Commits de `head` que `base` não tem. */
+export const compareCommits = (repo: string, base: string, head: string) => githubRequest<GithubCompare>(`/repos/${repo}/compare/${encodeRef(base)}...${encodeRef(head)}?per_page=100`, { label: "épicos: comparar branches" })
+
+/** Merge no servidor do GitHub: nunca reescreve `base`. `null` = o commit já estava nela. */
+export async function mergeCommit(repo: string, base: string, sha: string, message: string): Promise<string | null> {
+    const merged = await githubRequest<{ sha: string } | null>(`/repos/${repo}/merges`, { method: "POST", body: { base, head: sha, commit_message: message }, label: "épicos: sincronizar branch" })
+    return merged?.sha ?? null
+}
+
+export interface GithubPull {
+    number: number
+    html_url: string
+    state: "open" | "closed"
+    merged: boolean
+    /** `null` = o GitHub ainda está calculando. */
+    mergeable: boolean | null
+    head: { sha: string; ref: string }
+    /** Quem edita o PR pode trocar a base a qualquer momento. */
+    base: { ref: string }
+}
+
+export const createPull = (repo: string, input: { title: string; body: string; head: string; base: string }) => githubRequest<GithubPull>(`/repos/${repo}/pulls`, { method: "POST", body: input, label: "épicos: abrir PR da sincronização" })
+
+export const readPull = (repo: string, number: number) => githubRequest<GithubPull>(`/repos/${repo}/pulls/${number}`, { label: "épicos: PR da sincronização" })
+
+/** PR aberto que sai de `head` para `base`. */
+export async function openPull(repo: string, head: string, base: string): Promise<GithubPull | null> {
+    const query = new URLSearchParams({ state: "open", head: `${repo.split("/")[0]}:${head}`, base })
+    return (await githubRequest<GithubPull[]>(`/repos/${repo}/pulls?${query}`, { label: "épicos: PR da sincronização" }))[0] ?? null
+}
+
+export const closePull = (repo: string, number: number) => githubRequest(`/repos/${repo}/pulls/${number}`, { method: "PATCH", body: { state: "closed" }, label: "épicos: fechar PR da sincronização" })
+
+export const deleteBranch = (repo: string, branch: string) => githubRequest(`/repos/${repo}/git/refs/heads/${encodeRef(branch)}`, { method: "DELETE", label: "épicos: apagar branch auxiliar" })
+
+/** Apaga uma branch auxiliar do Opex só quando nada se perde: o conteúdo dela já está em `target` ou é o próprio `source`. */
+export async function removeHelperBranch(repo: string, helper: string, target: string, source: string | null = null): Promise<boolean> {
+    const head = await branchHead(repo, helper).catch((error: unknown) => (isNotFound(error) ? null : Promise.reject(error)))
+    if (!head) return true
+    if (head !== source && !(await containsCommit(repo, head, target))) return false
+    await deleteBranch(repo, helper)
+    return true
+}

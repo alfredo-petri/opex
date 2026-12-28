@@ -26,6 +26,11 @@ export function fakeRefs() {
     // O histórico de um commit continua conhecido depois de a branch andar ou sumir.
     commits.forEach((sha, index) => histories.set(sha, new Set([...(histories.get(sha) ?? []), ...commits.slice(0, index + 1)])))
   }
+  /** Merge: só o commit novo conhece os dois lados; o histórico dos que já existiam não muda. */
+  const land = (repo: string, branch: string, commits: string[]) => {
+    branches.set(keyOf(repo, branch), commits)
+    histories.set(commits.at(-1)!, new Set(commits))
+  }
   const missing = () => new GithubError('Not Found', 'NOT_FOUND', 404)
 
   const refs = {
@@ -48,6 +53,8 @@ export function fakeRefs() {
       failure = null
     },
     set,
+    /** Merge feito fora da API: a branch passa a ter estes commits, e só o último é novo. */
+    land,
     commit: (repo: string, branch: string, ...shas: string[]) => set(repo, branch, [...branches.get(keyOf(repo, branch))!, ...shas]),
     remove: (repo: string, branch: string) => void branches.delete(keyOf(repo, branch)),
     has: (repo: string, branch: string) => branches.has(keyOf(repo, branch)),
@@ -76,7 +83,7 @@ export function fakeRefs() {
       const pull = refs.pullOf(repo, number)!
       const base = branches.get(keyOf(repo, pull.base.ref))!
       const sha = `merge${number}`
-      set(repo, pull.base.ref, [...base, ...branches.get(keyOf(repo, pull.head.ref))!.filter((item) => !base.includes(item)), sha])
+      land(repo, pull.base.ref, [...base, ...branches.get(keyOf(repo, pull.head.ref))!.filter((item) => !base.includes(item)), sha])
       refs.pull(repo, number, { state: 'closed', merged_at: at, mergeSha: sha, head: pull.head })
       return sha
     },
@@ -99,6 +106,11 @@ export function fakeRefs() {
       if (!access) throw missing()
       if (!kind) return { default_branch: 'main', permissions: { push } }
       if (kind === 'git/refs') {
+        if (method === 'DELETE') {
+          const own = decodeURIComponent(rest.replace('/heads/', ''))
+          if (!refs.has(repo, own)) throw missing()
+          return void refs.remove(repo, own)
+        }
         const branch = String(options.body!.ref).replace('refs/heads/', '')
         if (branches.has(keyOf(repo, branch))) throw new GithubError('Reference already exists', 'REJECTED', 422)
         const sha = String(options.body!.sha)
@@ -120,7 +132,7 @@ export function fakeRefs() {
         if (target.includes(head!)) return null
         const own = [...opened.values()].map((item) => refs.pullOf(repo, Number(item.number))).find((item) => item?.state === 'open' && item.head.sha === head && item.base.ref === base)
         const sha = own ? refs.mergePull(repo, own.number) : `merge-${head}`
-        if (!own) set(repo, base!, [...target, ...[...history].filter((item) => !target.includes(item)), sha])
+        if (!own) land(repo, base!, [...target, ...[...history].filter((item) => !target.includes(item)), sha])
         if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
         return { sha }
       }
@@ -144,6 +156,15 @@ export function fakeRefs() {
       if (kind === 'pulls' && rest) {
         // Sub-recursos (revisões, comentários): listas vazias.
         const [number, sub] = rest.slice(1).split('/')
+        if (sub === 'merge' && method === 'PUT') {
+          const own = refs.pullOf(repo, Number(number))
+          if (!own) throw missing()
+          if (own.mergeable === false) throw new GithubError('Pull Request is not mergeable', 'REJECTED', 405)
+          if (own.head.sha !== options.body!.sha) throw new GithubError('Head branch was modified', 'REJECTED', 409)
+          const sha = refs.mergePull(repo, Number(number))
+          if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
+          return { sha }
+        }
         if (sub) return []
         const pull = opened.get(`${repo}#${number}`)
         if (pull && method === 'PATCH') {
@@ -151,6 +172,8 @@ export function fakeRefs() {
           if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
           return refs.pullOf(repo, Number(number))
         }
+        // PR aberto pela API: a leitura traz a ponta atual da branch.
+        if (pull?.viaApi) return { ...refs.pullOf(repo, Number(number)), merged: Boolean(pull.merged_at), mergeable: pull.mergeable === undefined ? true : pull.mergeable }
         if (pull) return pull
         throw missing()
       }
@@ -163,7 +186,7 @@ export function fakeRefs() {
           const { title, body, head, base } = options.body as Record<string, string>
           if (listed(() => true).some((pr) => pr.state === 'open' && pr.head.ref === head && pr.base.ref === base)) throw new GithubError('A pull request already exists', 'REJECTED', 422)
           const number = nextPull++
-          refs.pull(repo, number, { state: 'open', title, body, head: { ref: head }, base: { ref: base } })
+          refs.pull(repo, number, { state: 'open', title, body, viaApi: true, head: { ref: head }, base: { ref: base } })
           if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
           return refs.pullOf(repo, number)
         }
@@ -183,14 +206,25 @@ export function fakeRefs() {
       if (!/latestOpinionatedReviews|updateRefs|\{ id \} \}/.test(query)) return github.graphql(query, variables)
       const repo = `${variables.owner}/${variables.name}`
       if (query.includes('updateRefs')) {
-        const [update] = variables.updates as { name: string; beforeOid: string }[]
+        const updates = (variables.updates as { name: string; beforeOid: string; afterOid: string }[]).map((item) => ({ ...item, branch: item.name.replace('refs/heads/', ''), gone: /^0+$/.test(item.afterOid) }))
         const target = String(variables.repository)
-        const branch = update!.name.replace('refs/heads/', '')
-        calls.push({ path: `deleteRef:${target}:${branch}`, method: 'DELETE' })
-        const problem = failure?.(`deleteRef:${branch}`, 'DELETE')
+        const paths = updates.map(({ branch, gone }) => `${gone ? 'deleteRef' : 'updateRef'}:${target}:${branch}`)
+        for (const [index, path] of paths.entries()) calls.push({ path, method: updates[index]!.gone ? 'DELETE' : 'PATCH' })
+        const problem = updates.map(({ branch, gone }) => failure?.(`${gone ? 'deleteRef' : 'updateRef'}:${branch}`, gone ? 'DELETE' : 'PATCH')).find(Boolean)
         if (problem && !problem.after) throw new GithubError(problem.message ?? 'GitHub indisponível', problem.code, problem.status)
-        if (refs.head(target, branch) !== update!.beforeOid) options.onErrors?.([{ message: 'beforeOid não confere' }])
-        else refs.remove(target, branch)
+        // Todas ou nenhuma, como no GitHub.
+        if (updates.some((item) => refs.head(target, item.branch) !== item.beforeOid)) options.onErrors?.([{ message: 'beforeOid não confere' }])
+        else {
+          for (const { branch, afterOid, gone } of updates) {
+            if (gone) refs.remove(target, branch)
+            else branches.set(keyOf(target, branch), [...histories.get(afterOid)!].filter((item) => item !== afterOid).concat(afterOid))
+          }
+          // Um PR aberto cuja ponta chegou à base aparece como mergeado.
+          for (const [key, item] of opened) {
+            const pull = key.startsWith(`${target}#`) && item.head ? refs.pullOf(target, Number(item.number)) : null
+            if (pull?.state === 'open' && updates.some((update) => update.branch === pull.base.ref && histories.get(update.afterOid)?.has(pull.head.sha))) refs.pull(target, pull.number, { state: 'closed', merged_at: '2026-12-28T12:00:00Z', head: pull.head })
+          }
+        }
         if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
         return { updateRefs: null }
       }

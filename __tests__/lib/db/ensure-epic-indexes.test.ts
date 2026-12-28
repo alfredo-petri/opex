@@ -8,6 +8,10 @@ vi.mock('@/lib/db/models/Epic', () => {
   return { Epic: model('Epic'), EpicOperation: model('EpicOperation'), TaskDelivery: model('TaskDelivery'), TaskDependency: model('TaskDependency'), TaskRelationSync: model('TaskRelationSync') }
 })
 vi.mock('@/lib/db/models/EpicPromotion', () => ({ EpicPromotion: { createIndexes: async () => void mocks.created.push('EpicPromotion') } }))
+vi.mock('@/lib/db/models/EpicBranches', () => {
+  const model = (name: string) => ({ createIndexes: async () => void mocks.created.push(name) })
+  return { EpicBranchSync: model('EpicBranchSync'), EpicEnvironment: model('EpicEnvironment') }
+})
 
 import { ensureEpicIndexes } from '@/lib/db/migrations/ensure-epic-indexes'
 
@@ -16,11 +20,18 @@ beforeEach(() => void (mocks.created.length = 0))
 describe('ensureEpicIndexes', () => {
   it('cria os índices de todas as coleções dos épicos, inclusive a das entregas finais', async () => {
     await ensureEpicIndexes()
-    expect(mocks.created.sort()).toEqual(['Epic', 'EpicOperation', 'EpicPromotion', 'TaskDelivery', 'TaskDependency', 'TaskRelationSync'])
+    expect(mocks.created.sort()).toEqual(['Epic', 'EpicBranchSync', 'EpicEnvironment', 'EpicOperation', 'EpicPromotion', 'TaskDelivery', 'TaskDependency', 'TaskRelationSync'])
   })
 
   it('o índice é único e só vale para a entrega aberta', async () => {
     const { EpicPromotion } = await vi.importActual<typeof import('@/lib/db/models/EpicPromotion')>('@/lib/db/models/EpicPromotion')
     expect(EpicPromotion.schema.indexes()).toContainEqual([{ integrationId: 1 }, expect.objectContaining({ unique: true, partialFilterExpression: { status: 'open' } })])
+  })
+
+  it('uma sincronização aberta por branch, um ambiente por repositório e uma porta por ambiente (OPE-290)', async () => {
+    const { EpicBranchSync, EpicEnvironment } = await vi.importActual<typeof import('@/lib/db/models/EpicBranches')>('@/lib/db/models/EpicBranches')
+    expect(EpicBranchSync.schema.indexes()).toContainEqual([{ openKey: 1 }, expect.objectContaining({ unique: true })])
+    expect(EpicEnvironment.schema.indexes()).toContainEqual([{ epicId: 1, projectId: 1 }, expect.objectContaining({ unique: true })])
+    expect(EpicEnvironment.schema.indexes()).toContainEqual([{ port: 1 }, expect.objectContaining({ unique: true })])
   })
 })

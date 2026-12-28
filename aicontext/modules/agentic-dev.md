@@ -119,7 +119,7 @@ caem nos padrões em `parseCentralConfig`). Abas (`?aba=`, "Descartar alteraçõ
   diretório da central confere `git rev-parse --show-toplevel`, `git ls-remote` das branches base e
   de destino, `gh auth status`, `docker compose version`, o arquivo do compose e a pasta dos
   worktrees; mais feature/OpenCode e o vínculo do repositório (aviso). Grava `lastTest`.
-- Excluir a central só sem mesas em andamento (apaga as concluídas e a saída delas e **arquiva o canal
+- Excluir a central só sem mesas em andamento e sem ambiente de teste de épico do projeto no servidor (OPE-290) (apaga as concluídas e a saída delas e **arquiva o canal
   das memórias da central** no Engramind — `archiveCentralMemories`, recuperável, melhor esforço que
   nunca bloqueia a exclusão; a auditoria da central traz `canalMemoriasArquivado`).
 
@@ -264,7 +264,8 @@ padrão `preview.yml`) e serviço Compose (`previewService`, padrão `app`) no m
   dispara publicação de prévia. Workflow: suíte completa (4 shards) em paralelo com o build → artefato
   com checksum/manifest, baixado só quando o run inteiro termina com `success` (`modules/deployment.md`).
 - A porta permanece reservada no banco, dentro da faixa efetiva da central (`resolveCentralPorts`, também
-  gravada em `min`/`max` do estado da tentativa). O GitHub não escolhe portas.
+  gravada em `min`/`max` do estado da tentativa). O GitHub não escolhe portas. Os ambientes de teste dos épicos (OPE-290) usam a mesma
+  faixa, do fim para o começo: cada lado grava a reserva, confere a outra coleção e desiste da porta que já estiver lá.
   Estado `remote-preview-<tentativa>.json` fora do worktree, na pasta do backup, guarda tentativa, SHA, runId
   e confirmação de publicação. A URL do run aparece no log da aba Build e o selo **GitHub Action** do
   resumo do build vira o link do run (nova aba) quando o log traz a URL (OPE-214); reconexão retoma o mesmo job do script, que por sua vez retoma o run registrado. O agendador existente e a reconciliação de turnos continuam cobrindo reinícios.
@@ -411,7 +412,8 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
     pasta. Se o app reiniciar ou o host não responder, a rotina `agentic-queue-pump` conclui a limpeza (folga de 1 min), em
     qualquer etapa da mesa, sem refazer o build nem chamar o agente. O registro não depende da mesa: outro build, a exclusão da
     mesa e a da central não apagam a pendência. São até 5 por passada, da mais antiga para a mais nova; cada tentativa adia a
-    seguinte em 10 min, então um job que sempre falha não segura os outros.
+    seguinte em 10 min, então um job que sempre falha não segura os outros. Job de um ambiente de teste de épico (OPE-290) guarda o
+    servidor em que rodou (`destination`) e só é apagado nele.
   - **Job confirmado:** o job é reservado com `previewBuild.jobConfirmed: false`, que vira `true` quando o host responde que
     ele começou (`onFollowing`). Com `true`, ou sem o campo (mesas antigas), a retomada **só acompanha** (`follow`) e nunca
     inicia o comando. Com `false`, ela **repete o início com o mesmo `jobId`**: o host inicia o comando que nunca chegou e

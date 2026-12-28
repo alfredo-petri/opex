@@ -19,8 +19,9 @@ import { agenticKey } from "./useAgentic"
 export const buildsKey = (workbenchId: string) => agenticKey("builds", workbenchId)
 const base = (workbenchId: string) => `/agentic/workbenches/${workbenchId}/builds`
 
-export const useWorkbenchBuilds = (workbenchId: string) =>
-    useQuery({ queryKey: buildsKey(workbenchId), queryFn: async () => unwrapApi((await api.get<ApiResponse<WorkbenchBuildDto[]>>(base(workbenchId))).data) })
+/** `path`: onde ficam os builds de quem não é mesa (ambiente de teste do épico). */
+export const useWorkbenchBuilds = (workbenchId: string, path: string = base(workbenchId)) =>
+    useQuery({ queryKey: buildsKey(workbenchId), queryFn: async () => unwrapApi((await api.get<ApiResponse<WorkbenchBuildDto[]>>(path)).data) })
 
 /** Onde o log é desenhado (o terminal). */
 export interface BuildLogSink {
@@ -39,7 +40,7 @@ const STALE_MS = 45_000
  * OPE-188: o `snapshot` também é pedido em JSON (`?snapshot=1`), em paralelo, e desenha o log enquanto o
  * stream não entregou nada (inspeções de rede seguram o stream por segundos).
  */
-export function useBuildLogStream(workbenchId: string, buildId: string | null, sink: BuildLogSink): { view: BuildLogViewState; connected: boolean; error: boolean; retry: () => void } {
+export function useBuildLogStream(workbenchId: string, buildId: string | null, sink: BuildLogSink, path: string = base(workbenchId)): { view: BuildLogViewState; connected: boolean; error: boolean; retry: () => void } {
     const [state, setState] = useState<{ key: string | null; view: BuildLogViewState; connected: boolean; error: boolean }>({ key: null, view: INITIAL_BUILD_LOG_VIEW, connected: false, error: false })
     const [attempt, setAttempt] = useState(0)
     const sinkRef = useRef(sink)
@@ -50,7 +51,7 @@ export function useBuildLogStream(workbenchId: string, buildId: string | null, s
 
     useEffect(() => {
         if (!buildId || !key) return
-        const url = withBasePath(`/api${base(workbenchId)}/${buildId}/log`)
+        const url = withBasePath(`/api${path}/${buildId}/log`)
         let disposed = false
         let controller: AbortController | null = null
         let retry: ReturnType<typeof setTimeout> | null = null
@@ -131,7 +132,7 @@ export function useBuildLogStream(workbenchId: string, buildId: string | null, s
             if (retry) clearTimeout(retry)
             if (watchdog) clearTimeout(watchdog)
         }
-    }, [workbenchId, buildId, key])
+    }, [path, buildId, key])
 
     const current = state.key === key ? state : { view: INITIAL_BUILD_LOG_VIEW, connected: false, error: false }
     return { view: current.view, connected: current.connected, error: current.error, retry: () => setAttempt((value) => value + 1) }

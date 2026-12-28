@@ -74,6 +74,8 @@ const OPEX_JOB_RUNNERS: Record<string, InternalJobRunner> = {
         const deleted = await processPendingSessionDeletions()
         // Jobs de build da prévia que ficaram no host (o app caiu ou o host não respondeu).
         await (await import("@/features/agentic/server/build-job-cleanup")).processPendingBuildJobs()
+        // Ambientes de teste dos épicos (OPE-290): retoma publicação ou encerramento cujo processo caiu.
+        await (await import("@/features/epics/server/environment/resume")).resumeEnvironments().catch((error: unknown) => logger.warn({ err: error }, "[epics] Falha ao retomar os ambientes de teste"))
         // Sessões de refinamentos concluídos ainda pendentes de exclusão no OpenCode.
         const refinementDeleted = await processPendingRefinementSessionDeletions()
         const { processPendingReviewSessionDeletions } = await import("@/features/pr-review/server/session-cleanup")

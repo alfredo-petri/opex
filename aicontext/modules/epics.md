@@ -1,4 +1,4 @@
-# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-289, OPE-291, OPE-292)
+# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-289, OPE-290, OPE-291, OPE-292)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -143,6 +143,108 @@ atualizada com o destino continua com ele, fora do Opex.
 - **Ao iniciar**: os diálogos de início mostram a rota de cada repositório e só liberam o botão com ela na tela (`useStartRoute`); se a
   consulta falha, há "Tentar novamente".
 - **Estados**: "Integrada no épico" no grafo e na lista. Concluir o épico com entregas só na branch dele é permitido, com aviso.
+
+### Sincronização e ambiente de teste (OPE-290)
+
+Para cada repositório com branch própria, o épico **recebe o destino final** (Sincronizar) e **sobe o estado consolidado** (Publicar
+ambiente de teste), sem mesa para a raiz e sem o épico concluído. Regras puras em `branches/`, servidor em `server/branches/` e
+`server/environment/`, coleções `epic_branch_syncs` e `epic_environments` (`EpicBranches.ts`).
+
+**Sincronização** (sempre do destino final para a branch do épico, nunca o contrário):
+
+- **Comparar** lê as duas pontas e compara pelos commits, nos dois sentidos. A **revisão** traz também os arquivos em conflito e as mesas
+  abertas que saem da branch, e devolve um `token` com os dois commits. Se uma ponta avançar, a confirmação recusa com 409
+  `EPIC_BRANCHES_CHANGED`. Nada a trazer responde "já está atualizada", sem commit novo.
+- **Sem conflito** (`land.ts`): o merge commit é montado numa branch auxiliar (`epic-merge/…`) e a branch do épico avança para ele por
+  `updateRefs`, **só se a ponta dela ainda for a revisada**; se outro commit chegou, nada é gravado (409 `EPIC_BRANCHES_CHANGED`).
+  `POST /merges` direto não serve: ele não aceita a ponta esperada do destino. Sem force-push nem rebase.
+- **Com conflito ou branch protegida**: abre um PR a partir da branch auxiliar `epic-sync/…`, criada no commit do destino final. Se a
+  origem fosse a própria branch final, resolver o conflito pelo GitHub gravaria nela. **Concluir** exige a mesma integração, o mesmo destino
+  final e o PR ainda entre as duas branches da operação, e leva o conteúdo do PR à branch do épico pelo mesmo `land.ts`: a base do PR nunca
+  decide onde o Opex grava, então trocá-la no GitHub não leva nada ao destino final. Branch do épico protegida se conclui pelo PR, no GitHub.
+  **Cancelar** fecha o PR. A auxiliar só é apagada quando não há resolução que se perderia. Nome, título e texto não
+  levam código de tarefa: o PR não pode virar prova de entrega.
+- **Concluir ou cancelar, nunca os dois** (`claim.ts`): quem decide reserva a operação (`holder`, 90 s sem notícia) antes de ler ou gravar no
+  GitHub, e o outro pedido recebe 409 `EPIC_BRANCHES_BUSY`. Se a conclusão parou além do prazo, o cancelamento assume e apaga a auxiliar
+  do merge: ela faz parte da mesma troca condicionada, então uma gravação atrasada é recusada pelo GitHub. Se o conteúdo já tinha chegado,
+  a operação é registrada como concluída e o cancelamento é recusado.
+- PR concluído por squash ou rebase não traz o histórico: a operação falha com o motivo (`EPIC_SYNC_SQUASHED`).
+- **Arquivos em conflito** (`conflicts.ts`): a API do GitHub não os informa, então o servidor calcula com `git merge-tree`, sem tocar em
+  worktree nem branch. Sem resposta dele, a tela diz que a lista está indisponível.
+- **Uma operação aberta por repositório e branch**, mesmo entre épicos (`openKey` única). Resposta perdida é resolvida perguntando ao
+  GitHub se o commit chegou, sem repetir (`EPIC_SYNC_UNCERTAIN`). O próximo clique e a rotina `epics-sync` terminam a que ficou aberta.
+- As mesas abertas não são tocadas; a revisão só avisa quais podem ter conflito depois.
+
+**Ambiente de teste** (um por épico e projeto):
+
+- **Revisão**: fixa o commit de cada repositório escolhido e mostra as entregas comprovadas nele, as que faltam, os que ficam de fora com o
+  motivo, os impedimentos e os avisos. O `token` muda com commits, versão no ar, variáveis, impedimentos ou avisos.
+- **Publicar** grava a versão-alvo de todos antes de começar; depois cada repositório avança e falha sozinho. Etapas: na fila → preparando
+  → verificando o isolamento → construindo → testando a resposta → no ar.
+- **Método** Local ou GitHub Action, o da central. O Local entra na fila global de builds; o GitHub Action usa o
+  `scripts/preview-github.ts` do projeto. Roda sempre no Servidor do Opex, nunca no PC. Pasta, projeto do Compose, porta e branch auxiliar
+  (`epic-env/…`) são próprios: os ambientes das mesas não são tocados. A porta sai da faixa da central, do fim para o começo, e só é gravada
+  por quem ainda tem a posse da tentativa: um processo atrasado não reserva porta num ambiente já encerrado.
+- **Servidor** (`host.ts`): o destino SSH é gravado na publicação, e preparar, construir, conferir, retomar, limpar o job e encerrar usam
+  só ele. Se o Servidor do Opex passar a ser outro, publicar e encerrar recusam com o motivo, em vez de agir na máquina errada.
+- **Pasta por tentativa**: a versão nova é preparada, conferida e construída em outra pasta (`candidatePath`). Nenhum arquivo nem o `.env` da
+  versão no ar muda até os containers trocarem. A pasta sem uso (`retiredPaths`) sai depois, só se nenhum container a monta.
+- **Versão exibida** é sempre a publicada. Se a branch avança, o ambiente fica **Desatualizado** até alguém clicar em **Atualizar**, que
+  mostra a versão atual e a nova. Falha antes da troca do container mantém a anterior no ar; depois dela, o ambiente aparece fora do ar.
+- **Uma falha não esconde os outros**: central removida, branch apagada, GitHub ou servidor sem resposta viram impedimento daquele repositório na revisão.
+- **Encerrar** cancela a publicação em curso, derruba os containers, apaga pastas e branch auxiliar e só então libera a porta. Containers,
+  redes e volumes são achados pela etiqueta do projeto do Compose, sem depender da pasta nem do arquivo: repetir depois de uma limpeza parcial
+  termina o que faltou. A confirmação leva a `revision` do que a pessoa viu (versão no ar e tentativa); se outra publicação entrou, 409
+  `EPIC_BRANCHES_CHANGED` e nada é derrubado. Apagar os volumes de teste é opção à parte, desligada; o que o teste gravou direto numa pasta do projeto sai com ela. O banco externo nunca é apagado. Funciona também com o épico concluído ou arquivado.
+- **Retomada**: quem conduz renova uma reserva de 60 s. Vencida, a rotina `agentic-queue-pump` assume e reencontra o mesmo job do build,
+  sem iniciar outro. Antes de o build ser enviado, recomeça com tentativa e pasta novas. Cada retomada cria uma posse nova (`holder`), exigida em
+  toda gravação e conferida antes de cada comando no servidor: quem a perdeu para sem gravar, sem comandar e sem cancelar o job.
+- Com ambiente no servidor ou operação em andamento (mesmo na fila, ainda sem porta), excluir o épico (`EPIC_HAS_ENVIRONMENT`) ou a central do projeto (`CENTRAL_IN_USE`) é recusado.
+
+**Variáveis** (`server/environment/variables.ts`): cifradas no banco, por repositório do épico; **não** vêm do `.env` das prévias, que aponta
+para o banco da produção. O valor só sai pelo Visualizar (auditado como `REVELAR_SEGREDO`, só com o nome) ou para o servidor, pela entrada
+padrão do SSH do Servidor do Opex. Sem esse SSH configurado em Ambientes › Servidores, a publicação é bloqueada.
+
+**Isolamento** (`branches/isolation.ts`, puro), na revisão e de novo antes do build, comparando a configuração final do Compose com a
+produção. O banco **em uso** vem das variáveis dos containers (`containerEnvsCommand`, no ar ou parados): os dos Ambientes implantados do
+projeto, os da origem de um mover que não terminou e os que o Compose subiu de qualquer pasta do checkout da central
+(`checkoutContainerEnvsCommand`, pelo caminho real e sem os worktrees; o arquivo do Compose da prévia não identifica a produção). O `.env` da central e, nos
+Ambientes, o `environment` e o `build.args` do Compose em disco também entram na comparação, mas não confirmam o banco em uso, porque podem ter
+mudado depois que o container subiu. **Cada container** precisa mostrar o próprio banco: o de um não vale
+pelo de outro, nem no mesmo stack, porque o Docker não diz se quem não mostra é um proxy ou lê a conexão de um arquivo. Banco que não passa por
+variável é declarado em `DATABASE_NAME` no serviço, no Compose da produção; serviço sem banco (proxy, cache) declara `OPEX_SEM_BANCO=1`
+(variável própria: qualquer texto em `DATABASE_NAME`, até `nenhum`, é um nome de banco e entra na comparação). Sem nenhum container, a produção não foi identificada: a publicação só segue com "Este projeto não tem
+produção" marcado, e o banco dos arquivos continua proibido. As regras:
+
+- **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (no Redis, o mesmo índice, porque dois nomes de host podem ser o mesmo servidor), no `.env`,
+  no `environment` ou no `build.args` dos serviços (o Dockerfile pode usar o banco já no build); Redis
+  cujo índice depende do cliente que lê a URL (caminho e `?db=` diferentes, ou `?db=` sem caminho), e do mesmo jeito Postgres ou MySQL com `?dbname=`/`?database=` diferente
+  do caminho; no Postgres sem nome de banco, vale o do usuário, como no libpq (URL ou `PGHOST` e `PGUSER` sem `PGDATABASE`); banco do
+  Postgres que vem do arquivo de serviços (`PGSERVICE`, ou `?service=` numa URL sem nome de banco), no teste ou na produção, mesmo com
+  outro banco reconhecido, porque o Opex não lê esse arquivo; banco que a
+  produção usa em execução não reconhecido em algum container, mesmo que o `build.args` dela ou outro container tenha um; banco ou produção não reconhecidos,
+  sem a pessoa marcar que não existem; produção ilegível, inclusive o Docker dela; Ambiente implantado sem containers; serviço com banco no
+  Compose (ou no `.env` da central) que não aparece no container dele; volume externo ou de nome fixo; volume com `driver`
+  próprio ou com qualquer `driver_opts`, inclusive `type: tmpfs` (com `o: bind`, o Linux ignora o tipo e monta a pasta do `device`; nem a
+  pasta do ambiente serve, porque ela sai ao atualizar e ao encerrar, e o volume perderia os dados; memória só pelo `tmpfs` do serviço); volumes de um container de fora; `secrets` (inclusive os do build) ou `configs` de um serviço que vêm de arquivo fora do ambiente, de origem externa, de driver ou de
+  variável que não está nas do teste, porque podem trazer a conexão da produção mesmo com a variável de banco certa; arquivo de `secrets` ou `configs` do próprio repositório (ou `content`
+  de um config) com a conexão da produção: o texto é lido no servidor, do commit na revisão e do worktree antes do build, e bloqueia se uma URI (no texto ou no valor já lido, com a linha continuada e os escapes do TOML e do YAML resolvidos, sejam quais forem as chaves do YAML, e sem o `;` que fecha a diretiva do proxy; o `;` entre aspas ou escapado é parte do endereço, e o nome com ele só é igual ao mesmo nome: `app;teste` não é `app` nem `app-teste`) ou
+  linha `CHAVE=valor` levar ao mesmo banco ou se um campo que escolhe banco trouxer o nome do da produção, mesmo só com números (`branches/file-connection.ts`:
+  JSON, YAML, `.env`, INI, TOML (pelo `smol-toml`, com valor em várias linhas) e configuração de proxy do Nginx, Caddy, Apache e HAProxy). Contam o campo com nome de banco ou dentro de um, o `name` ao lado de
+  servidor ou usuário, o usuário de uma conexão sem nome de banco (o Postgres usa o dele; vale mesmo que a seção não diga que é um banco, menos em e-mail e outros serviços conhecidos; só `name`, mesmo em `postgres`, não dispensa, porque pode ser o rótulo da conexão), a variável marcada, `dbname=` dentro de um valor, o endereço de conexão que o Opex não
+  lê e, no Redis, o índice. Não contam servidor, usuário, senha, endereço da web nem os outros campos (`server_name app;`). Referência a outro valor (`${VAR}`, `{{ var }}`, `!env VAR`, `process.env`) no campo ou no trecho da URL que escolhe o banco bloqueia, porque o Opex não a resolve; em usuário, senha e servidor ao lado do nome do banco, não. Numa URL do Postgres sem o banco, contam também o usuário e o servidor da query. O conteúdo de um mapa, lista ou texto com etiqueta própria do YAML (`!Connection`) é lido como o dos outros; numa lista, vale qualquer posição, e no campo de banco a etiqueta que não deixa ver o nome bloqueia; o mapa etiquetado só passa quando todos os campos são de uma conexão e um deles diz o banco (com `docs` ou `variable` ao lado, não dá para saber de onde a etiqueta tira o nome). Em formato não reconhecido, basta o nome aparecer; arquivo que não dá para ler (pasta, binário, acima de 64 KB, fora do Git) também bloqueia, e a mensagem nunca traz o conteúdo; arquivo do ambiente montado por bind
+  (`./migration.yml:/etc/app/migration.yml`, ou qualquer um dentro da pasta montada) com a conexão da produção, conferido do mesmo jeito e nos mesmos dois momentos. Numa pasta, o binário
+  é ignorado (UTF-16 bloqueia), página, estilo e documentação (`.html`, `.css`, `.svg`, `.md`) contam pelos campos e conexões, inclusive no cabeçalho, em bloco de código e em comentário, e só o nome solto no texto não conta, desde que o arquivo também tenha nome de página no container: em `./migration.md:/etc/app/migration.toml`, ou com um link
+  `migration.toml` para ele, é lido como qualquer configuração; o link dentro da pasta é resolvido como o container o vê, e bloqueia quando sai do que o Opex conferiu (`../` acima da montagem, caminho da imagem, volume), mesmo que no servidor leve a um arquivo do projeto; arquivo de texto acima de 64 KB, sem
+  permissão ou binário montado sozinho, pasta com mais de 500 arquivos e leitura acima de 8 MB bloqueiam. O que o bind traz não vale como a variável de banco do ambiente; pasta do
+  servidor fora do ambiente, inclusive por link simbólico do repositório, seguido até o destino final mesmo quando passa por outro link;
+  `container_name` fixo; rede do host; porta diferente da reservada; `.env` no commit (arquivo, pasta ou link, mesmo quebrado) ou fora do
+  `.gitignore`. Nos dois casos do `.env`, nada é gravado e o Compose nem é lido. A gravação cria um arquivo novo e troca o nome, sem seguir link.
+- **Avisa e pede aceite**: S3, SMTP, Pusher, webhooks, tokens e afins com o mesmo valor da produção, inclusive no `build.args`, pelo nome da variável. O teste pode
+  então enviar e-mail ou gravar arquivo de verdade (decisão do dono: só o banco bloqueia).
+- As migrações do projeto rodam só no banco de teste. O Opex não copia dados da produção: o banco começa vazio.
+
+**Na prévia** do Opex, sincronizar, publicar e encerrar são recusados.
 
 ### Entrega final (OPE-291)
 
@@ -298,6 +400,9 @@ Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por rep
   funcionam sem épicos.
 - **Branch de cada repositório** (`components/integration/`): seção do diálogo de edição do épico. Cada mudança é gravada na
   confirmação, sem depender do Salvar. A rota aparece antes de abrir a mesa (central, grafo e início da execução) e no cabeçalho da mesa.
+- **Branch e testes** (`components/branches/`): aba da raiz no painel do grafo e seção da página do épico, só com branch do épico em algum
+  repositório ou ambiente a encerrar. Por repositório: a última comparação, a sincronização e o ambiente, com progresso, link, versão no ar,
+  log do build e variáveis. Sincronizar, publicar e encerrar confirmam num diálogo.
 - **Entrega final** (`components/promotion/`): aba da raiz no painel do grafo e seção da página do épico, só com branch do épico em algum
   repositório. Um cartão por repositório, com os passos, o conteúdo, o que falta e **uma** ação principal. Cada ação confirma num diálogo;
   se a entrega mudar com ele aberto, o botão trava até a pessoa ver o estado atual.
@@ -611,6 +716,11 @@ Nos contadores, nunca ids de tarefa ou épico nem textos.
 | `POST /api/epics/[id]/execution/tasks/[taskId]` | `return` devolve à automação · `retry` tenta abrir de novo · `release` libera a tarefa aprovada numa análise |
 | `GET /api/epics/[id]/integrations` | Rota, conferência e impedimento de cada repositório do épico |
 | `POST/PUT /api/epics/[id]/integrations/[projectId]` | `preview`, `check` ou `branches` · grava a escolha (recusa se a configuração mudou desde a prévia) |
+| `GET/POST /api/epics/[id]/branches` | Sincronização e ambiente de cada repositório (só banco local) · `review` ou `publish` do ambiente de teste |
+| `POST /api/epics/[id]/branches/[projectId]` | `compare`, `review`, `start`, `finish` ou `cancel` da sincronização |
+| `DELETE /api/epics/[id]/branches/[projectId]/environment` | Encerra o ambiente (`removeVolumes` opcional) |
+| `GET …/environment/builds` · `GET …/environment/builds/[buildId]/log` | Builds do ambiente · log ao vivo |
+| `PUT …/variables` · `POST …/variables/reveal` | Grava as variáveis (a resposta só traz nomes) · Visualizar, auditado |
 | `GET /api/epics/[id]/promotions` | Entrega final de cada repositório (só banco local) |
 | `POST /api/epics/[id]/promotions/[projectId]` | `check`, `open`, `reopen`, `approve`, `merge` ou `cleanup`; aprovar, mergear e apagar levam o que a tela mostrou |
 | `GET /api/epics/[id]/metrics` | Indicadores do épico, com cobertura |
@@ -625,7 +735,7 @@ Nos contadores, nunca ids de tarefa ou épico nem textos.
 `POST /api/tasks` e `PATCH /api/tasks/[id]` aceitam `epicId` e `blockers` (na edição, `transferFrom` confirma a
 troca de épico). São rotas do dono, fora da API pública por token.
 
-**Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`), `task-dependencies-updated` (`{ taskIds }`) e
+**Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`), `epic-environment-updated` (`{ epicId, environmentId, status }`), `task-dependencies-updated` (`{ taskIds }`) e
 `epic-execution-updated` (`{ epicId, kind, key? }`; `key` só em `released`). Uma
 entrega comprovada também acorda as filas das centrais.
 
@@ -638,7 +748,10 @@ Ver `modules/opex-agent.md`. As ferramentas de execução usam os mesmos comando
 confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automação. `get_epic` traz `branches`. `preview_epic_branch` mostra a mudança e devolve o
 `token` que `configure_epic_branch` exige; a confirmação traz repositório, antes e depois, consequências e avisos lidos no servidor, e só a
 pessoa os aceita. `get_epic_promotion` mostra a entrega final e só
-lê: abrir o PR, aprovar, fazer o merge e apagar a branch ficam com o dono. `needsOwner` traz a mesma lista "Precisa de mim" da
+lê: abrir o PR, aprovar, fazer o merge e apagar a branch ficam com o dono. `get_epic_test_status`, `preview_epic_sync` e
+`preview_epic_environment` só leem; `sync_epic_branch`, `publish_epic_environment` e `stop_epic_environment` pedem confirmação, e as duas
+primeiras exigem o `token` da prévia; a de encerrar exige a `revision` do ambiente consultado. Serviço igual ao da produção só é aceito pela pessoa, no card. Concluir ou cancelar o PR da
+sincronização e ver ou gravar variáveis ficam na tela. `needsOwner` traz a mesma lista "Precisa de mim" da
 tela, com o tipo da pendência, a ação e o link.
 
 ## Testes
@@ -650,4 +763,5 @@ envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconcilia
 e estado de desenvolvimento) e `epic-cycles-screen`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
 simulada, e um caso por gatilho), `epic-metrics`, `epic-execution-screen`, `epic-execution-actions` e `epic-mobile-screen` (a página no celular). Dos modelos: `epic-models` (serviço), `epic-models-tab` e
 `__tests__/features/agentic/epic-model-inheritance` (precedência); os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. Da branch de integração: `epic-integration-rules`, `-service`, `-delivery`,
-`-flow`, `-telemetry` e `-screen`, mais `agentic/git-route` e `agentic/workflow-git-route` (mesa e varredura do PR). Da entrega final: `epic-promotion-rules`, `-flow`, `-cleanup`, `-telemetry` e `-screen`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`; branches, commits e CI em `fake-refs.ts`. Fora desses testes, o `setup.ts` deixa as mesas sem rota.
+`-flow`, `-telemetry` e `-screen`, mais `agentic/git-route` e `agentic/workflow-git-route` (mesa e varredura do PR). Da sincronização e do ambiente de teste: `epic-branches-rules` (com Git de verdade nos conflitos), `epic-sync-service`, `epic-sync-pull`,
+`epic-environment-isolation`, `-publish` (também telemetria e ferramentas) e `-resume`, e `epic-branches-screen`; as portas em `agentic/preview-ports`. Da entrega final: `epic-promotion-rules`, `-flow`, `-cleanup`, `-telemetry` e `-screen`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`; branches, commits e CI em `fake-refs.ts`. Fora desses testes, o `setup.ts` deixa as mesas sem rota.

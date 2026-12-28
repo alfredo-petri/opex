@@ -5,11 +5,13 @@ import type { RecordAuditInput } from "@/lib/audit/record"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask, type IDevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, TaskDependency, TaskRelationSync, type IExceptionAudit, type IExternalIssue, type ITaskDependency } from "@/lib/db/models/Epic"
+import { EpicEnvironment } from "@/lib/db/models/EpicBranches"
 import { EpicPromotion } from "@/lib/db/models/EpicPromotion"
 import { GithubIssueLink } from "@/lib/db/models/Github"
 import { logger } from "@/lib/logger"
 import { TASK_AUDIT_ENTITY } from "@/features/tasks/server/service"
 import { toGithubDomainError } from "@/features/github/server/errors"
+import { OCCUPIED_ENVIRONMENT } from "../branches/rules"
 import { EPIC_ERROR } from "../constants"
 import type { DependencyEdge } from "../dependency-graph"
 import { blockedByRelationKey, deletedKey, issueRefKey, parseBlockerKey, taskKey, type IssueKeyRef } from "../keys"
@@ -251,6 +253,8 @@ export async function setDependencyException(taskId: string, dependencyId: strin
  * continua no GitHub) ou fica como excluída, pedindo decisão.
  */
 export async function releaseDeletedTask(task: IDevTask & { _id: unknown }): Promise<void> {
+    // Sem o épico, containers, porta e pasta do ambiente de teste ficariam sem tela para encerrar.
+    if (task.kind === "epic" && (await EpicEnvironment.exists({ epicId: String(task._id), ...OCCUPIED_ENVIRONMENT }))) throw new DomainError(409, "O épico tem um ambiente de teste no servidor: encerre-o antes de excluir", EPIC_ERROR.rootHasEnvironment)
     // Na trava dos vínculos: uma exceção em gravação nunca perde a dependência no meio do caminho.
     const after = await withLinksLock(() => releaseLinks(task))
     await after()
@@ -292,6 +296,7 @@ async function releaseLinks(task: IDevTask & { _id: unknown }): Promise<() => Pr
     if (task.kind === "epic") {
         await Epic.deleteOne({ taskId: id })
         await EpicPromotion.deleteMany({ epicId: id })
+        await EpicEnvironment.deleteMany({ epicId: id })
     }
     const relations = issue ? await wantRelations(wishes) : []
     if (!issue && wishes.length) await TaskRelationSync.deleteMany({ taskId: id })

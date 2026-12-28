@@ -107,6 +107,67 @@ export function mountedVolumesCommand(plan: Pick<ComposePlan, "projectName" | "d
     ].join("; ")
 }
 
+const CONTAINER_MARK = "@@opex-container "
+const CONTAINERS_END = "@@opex-containers-end"
+
+export interface ContainerEnv {
+    service: string
+    /** Projeto do Compose e a pasta de onde ele subiu: juntos, dizem de qual stack o container é. */
+    project: string
+    workingDir: string
+    env: Record<string, string>
+}
+
+/**
+ * Variáveis com que cada container (no ar ou parado) foi criado, pela etiqueta do Compose (`chave=valor`). A saída traz
+ * segredos: rode com `quiet`. Falha do Docker, ou container que some no meio, sai sem a marca do fim.
+ */
+export function containerEnvsCommand(target: Pick<DockerTarget, "machine" | "context">, label: string): string {
+    const cli = docker(target.machine, target.context)
+    return `ids=$(${cli} ps -aq --filter ${quote(`label=${label}`)}) && ${inspectEnvs(cli)}`
+}
+
+/**
+ * O mesmo, para os containers que o Compose subiu de qualquer pasta do checkout, seja qual for o arquivo usado. Compara os
+ * caminhos reais, porque o checkout pode ter sido aberto por um link. `worktrees` (prévias e testes) fica de fora.
+ */
+export function checkoutContainerEnvsCommand(directory: string, worktrees: string): string {
+    const cli = docker("server", "")
+    const rows = `${cli} ps -a --no-trunc --filter ${quote(`label=${COMPOSE_LABELS.workingDir}`)} --format ${quote(`{{.ID}} {{.Label "${COMPOSE_LABELS.workingDir}"}}`)}`
+    const match = `case "$dir" in "$root") echo "\${row%% *}" ;; "$skip"/*) ;; "$root"/*) echo "\${row%% *}" ;; esac`
+    return [
+        `root=$(cd ${quote(directory)} && pwd -P)`,
+        `skip=$(readlink -m -- ${quote(worktrees)})`,
+        // Raiz dos worktrees acima do checkout: excluí-la tiraria o próprio checkout.
+        `{ case "$root" in "$skip"/*) skip=/dev/null ;; esac; }`,
+        `rows=$(${rows})`,
+        `ids=$(printf '%s\\n' "$rows" | while IFS= read -r row; do dir=$(readlink -m -- "\${row#* }" 2>/dev/null); ${match}; done)`,
+        inspectEnvs(cli),
+    ].join(" && ")
+}
+
+function inspectEnvs(cli: string): string {
+    const labelOf = (key: string) => `{{json (index .Config.Labels "${key}")}}`
+    const format = `${CONTAINER_MARK}[${labelOf(COMPOSE_LABELS.service)},{{json .Config.Env}},${labelOf(COMPOSE_LABELS.project)},${labelOf(COMPOSE_LABELS.workingDir)}]`
+    return `{ [ -z "$ids" ] || printf '%s\\n' "$ids" | xargs ${cli} inspect --format ${quote(format)}; } && echo ${CONTAINERS_END}`
+}
+
+/** `null` = leitura incompleta: não vale como "sem containers". */
+export function parseContainerEnvs(output: string): ContainerEnv[] | null {
+    const lines = output.split(/\r?\n/)
+    if (!lines.includes(CONTAINERS_END)) return null
+    try {
+        return lines
+            .filter((line) => line.startsWith(CONTAINER_MARK))
+            .map((line) => {
+                const [service, vars, project, workingDir] = JSON.parse(line.slice(CONTAINER_MARK.length)) as [string | null, string[] | null, string | null, string | null]
+                return { service: service ?? "", project: project ?? "", workingDir: workingDir ?? "", env: Object.fromEntries((vars ?? []).map((item) => [item.split("=", 1)[0]!, item.slice(item.indexOf("=") + 1)])) }
+            })
+    } catch {
+        return null
+    }
+}
+
 /** Os volumes de `mountedVolumesCommand`. */
 export function parseMountedVolumes(output: string): KnownVolume[] {
     return output

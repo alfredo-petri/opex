@@ -376,6 +376,6 @@ describe('conversão', () => {
 })
 
 it('o que muda a estrutura do épico pede confirmação, e a exceção manual não existe para os agentes', () => {
-  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'configure_epic_branch', 'convert_to_epic', 'reopen_epic', 'resume_epic_execution', 'start_epic_execution', 'start_epic_tasks', 'transfer_epic_tasks', 'unlink_epic_tasks'])
+  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'configure_epic_branch', 'convert_to_epic', 'publish_epic_environment', 'reopen_epic', 'resume_epic_execution', 'start_epic_execution', 'start_epic_tasks', 'stop_epic_environment', 'sync_epic_branch', 'transfer_epic_tasks', 'unlink_epic_tasks'])
   expect(epicTools.some((tool) => /exception|excecao/.test(tool.name))).toBe(false)
 })
