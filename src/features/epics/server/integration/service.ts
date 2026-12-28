@@ -161,7 +161,7 @@ async function strandedDeliveries(context: RepoContext, nextHead: string | null)
     for (const child of children) {
         const delivery = deliveries.get(taskKey(String(child._id)))
         const record = integrationRecordOf(delivery, active)
-        if (!record || proofOf(delivery, git.prTargetBranch).delivered) continue
+        if (!record || proofOf(delivery, git.prTargetBranch, repo).delivered) continue
         const sha = record.mergeSha
         if (!nextHead || !sha || !(await containsCommit(repo, sha, nextHead))) stranded.push(child.code)
     }

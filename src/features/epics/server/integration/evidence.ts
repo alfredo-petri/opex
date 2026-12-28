@@ -8,7 +8,7 @@ import { errorMessage } from "@/features/github/server/errors"
 import { activeIntegration, integrationRecordOf, mergedInto, presenceKey } from "../../integration/rules"
 import { parseBlockerKey } from "../../keys"
 import { saveDelivery } from "../delivery-store"
-import { targetBranchesByProject } from "../states"
+import { historicalTargets, targetBranchesByProject } from "../states"
 import { containsCommit, isNotFound, mergedPulls, type GithubMergedPull } from "./github"
 import { checkBranch } from "./check"
 import { INVALID_REFERENCE, measurable } from "./telemetry"
@@ -64,6 +64,7 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
     const [deliveries, targets] = await Promise.all([TaskDelivery.find({ key: { $in: tasks.map((task) => `task:${String(task._id)}`) } }).lean(), targetBranchesByProject([...new Set(tasks.map((task) => task.projectId))])])
     const integrationsOf = new Map(epics.map((epic) => [epic.taskId, (epic.integrations ?? []) as IEpicIntegration[]]))
     const deliveryOf = new Map(deliveries.map((delivery) => [delivery.key, delivery as ITaskDelivery]))
+    const historical = await historicalTargets(tasks, deliveryOf)
     return tasks.flatMap((task): Pending[] => {
         const taskId = String(task._id)
         const all = (integrationsOf.get(task.epicId!) ?? []).filter((item) => item.projectId === task.projectId)
@@ -77,7 +78,7 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
                 const pr = merged.find((item) => item.repo === route.repo && item.number === route.pr && item.baseRef === route.target)
                 if (!pr?.mergeSha) return []
                 // A origem é histórica; a prova final segue o destino exigido por proofOf hoje.
-                const target = targets.get(task.projectId) ?? delivery.defaultBranch ?? route.finalTarget
+                const target = (task.epicId ? targets.get(task.projectId) : historical.get(route.repo.toLowerCase())) ?? delivery.defaultBranch ?? route.finalTarget
                 return [{ delivery, taskId, repo: route.repo, shas: [{ sha: pr.mergeSha, baseRef: route.target }], active: null, all: [], target }]
             })
         }
@@ -118,7 +119,7 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
     let presence: Presence | null = null
     let missing = false
     let failure: { failure: unknown } | null = null
-    const known = (integrationId: string | null, branch: string) => [...before.contained, ...found].some((fact) => fact.integrationId === integrationId && fact.branch === branch)
+    const known = (integrationId: string | null, branch: string) => [...before.contained, ...found].some((fact) => fact.repo === repo && fact.integrationId === integrationId && fact.branch === branch && item.shas.some(({ sha }) => sha === fact.sha))
     const find = async (sha: string, branch: string, integrationId: string | null, sources: readonly string[]): Promise<void> => {
         const head = await reader.head(repo, branch)
         const key = `${repo}:${branch}`
@@ -168,7 +169,7 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
     await saveDelivery(delivery.key, (now) => {
         const current = now.evidence ?? emptyEvidence()
         if (now.observation !== observation) return null
-        const isNew = (fact: IDeliveryContainment) => !current.contained.some((own) => own.integrationId === fact.integrationId && own.branch === fact.branch && own.sha === fact.sha)
+        const isNew = (fact: IDeliveryContainment) => !current.contained.some((own) => own.repo === fact.repo && own.integrationId === fact.integrationId && own.branch === fact.branch && own.sha === fact.sha)
         const replaced = (miss: { branch: string; sha: string }) => missed.some((own) => own.branch === miss.branch && own.sha === miss.sha)
         const next: IDeliveryEvidence = {
             ...current,

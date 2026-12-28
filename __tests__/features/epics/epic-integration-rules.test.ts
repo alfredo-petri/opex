@@ -12,7 +12,7 @@ const AT = new Date('2026-12-10T10:00:00Z')
 const git = { baseBranch: 'develop', prTargetBranch: 'main' }
 const integration = (fields: Partial<IEpicIntegration> = {}): IEpicIntegration => ({ id: 'i1', projectId: 'p1', repo: 'o/app', branch: 'epic/x', finalBranch: 'main', origin: 'existing', createdFrom: null, state: 'active', by: 'local', at: AT, retiredAt: null, ...fields })
 const pr = (fields: Partial<DeliveryPrFact> = {}): DeliveryPrFact => ({ repo: 'o/app', number: 7, url: 'https://github.com/o/app/pull/7', title: '', state: 'merged', baseRef: 'epic/x', mergeSha: 's7', mergedAt: '2026-12-11T10:00:00Z', via: 'workbench', ...fields })
-const facts = (prs: DeliveryPrFact[], contained: { integrationId: string | null; branch: string; sha: string }[] = []): DeliveryFacts => ({ prs, evidence: { contained }, defaultBranch: 'main', checkedAt: AT, error: null })
+const facts = (prs: DeliveryPrFact[], contained: { repo?: string; integrationId: string | null; branch: string; sha: string }[] = []): DeliveryFacts => ({ prs, evidence: { contained: contained.map((fact) => ({ repo: 'o/app', ...fact })) }, defaultBranch: 'main', checkedAt: AT, error: null })
 const isolated: GitRoute = routeOf({ epicId: 'e1', repo: 'o/app', git, integration: integration(), at: AT })
 
 describe('nome da branch', () => {
@@ -72,6 +72,8 @@ describe('as duas provas', () => {
 
   it('o commit que chega ao destino final depois completa a entrega', () => {
     expect(proofOf(facts([pr()], [{ integrationId: null, branch: 'main', sha: 's7' }]), 'main')).toMatchObject({ delivered: true, pr: { number: 7 } })
+    expect(proofOf(facts([pr()], [{ repo: 'o/outro', integrationId: null, branch: 'main', sha: 's7' }]), 'main', 'o/app').delivered).toBe(false)
+    expect(proofOf(facts([pr({ repo: 'o/outro', baseRef: 'main' })]), 'main', 'o/app').delivered).toBe(false)
     // Evidência de outro destino ou de outro commit não conta.
     expect(proofOf(facts([pr()], [{ integrationId: null, branch: 'develop', sha: 's7' }]), 'main').delivered).toBe(false)
     expect(proofOf(facts([pr()], [{ integrationId: null, branch: 'main', sha: 'outro' }]), 'main').delivered).toBe(false)

@@ -115,6 +115,38 @@ describe('merge na branch do épico', () => {
     expect(deliveryOf(a).evidence!.contained).toEqual([expect.objectContaining({ branch: 'main', via: 'consolidated', pr: expect.objectContaining({ number: 30 }) })])
   })
 
+  it.each([true, false])('mudança de projeto preserva o destino da central original (issue original: %s)', async (linked) => {
+    const route = (await prepareRoute(a)).route
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)
+    await mocks.models.workbench!.create({ taskId: a, gitRoute: route })
+    const other = await scene.project('outro', 'o/outro', { prTargetBranch: 'release' })
+    if (linked) await mocks.models.link!.create({ taskId: a, repo: REPO, number: 12, issueState: 'open' })
+    await mocks.models.task!.updateOne({ _id: a }, { $set: { epicId: null, projectId: other } })
+    mocks.refs.set('o/outro', 'release', ['outro-m1'])
+    mocks.refs.set(REPO, 'release', ['app-m1'])
+    mocks.refs.squash(REPO, 30, BRANCH, 'release')
+    await refreshDeliveries([`task:${a}`])
+    expect(deliveryOf(a).evidence!.contained).toEqual([])
+    await expect(assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    mocks.refs.squash(REPO, 31, BRANCH, 'main')
+    await refreshDeliveries([`task:${a}`])
+    expect(deliveryOf(a).evidence!.contained).toMatchObject([{ repo: REPO, branch: 'main', pr: { number: 31 } }])
+    await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
+  })
+
+  it('excluir a mesa após desvincular mantém o bloqueio até a incorporação final', async () => {
+    const route = (await prepareRoute(a)).route
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)
+    await mocks.models.workbench!.create({ taskId: a, gitRoute: route, stage: 'done' })
+    await mocks.models.task!.updateOne({ _id: a }, { $set: { epicId: null } })
+    await mocks.models.workbench!.deleteOne({ taskId: a })
+    await refreshDeliveries([`task:${a}`])
+    await expect(assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    mocks.refs.squash(REPO, 32, BRANCH, 'main')
+    await refreshDeliveries([`task:${a}`])
+    await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
+  })
+
   it('desvinculada, exige a incorporação no novo destino sem apagar a prova anterior', async () => {
     const route = (await prepareRoute(a)).route
     await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)

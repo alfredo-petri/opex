@@ -73,7 +73,9 @@ mostra a rota atual e, ao confirmar, atualiza o encaminhamento existente. Enquan
 o card não reserva vaga no limite de mesas do épico; as demais entregas disponíveis podem avançar.
 Desvincular a bloqueadora preserva a rota da mesa: se isolada, uma avulsa dependente ainda exige prova final ou exceção auditada.
 Sem vínculo, a conferência usa o repositório, o PR individual e a branch de origem registrados em `evidence.routes`.
-Busca a incorporação por ancestralidade ou PR consolidado no destino atual da central (sem central, na branch padrão
+Excluir a mesa concluída mantém a exigência de prova final ou exceção auditada. Mesmo se a tarefa mudar de projeto,
+a prova exige o repositório original e a branch de destino desse repositório em conjunto.
+Busca a incorporação por ancestralidade ou PR consolidado no destino atual da central original (sem central, na branch padrão
 registrada), inclusive depois da remoção da branch de origem. As provas de destinos anteriores ficam no histórico.
 Cada envio do comando da prévia remota confere os PRs, inclusive ao reconectar um job sem confirmação. Acompanhar um
 job já confirmado não envia o comando de início.

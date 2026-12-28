@@ -172,6 +172,15 @@ export async function refreshDeliveries(keys: readonly string[]): Promise<{ chec
     if (!subjects.length) return result
     const subjectKeys = subjects.map((subject) => subject.key)
     const before = await loadNodeStates(subjectKeys)
+    // A mudança de projeto não pode substituir os PRs históricos por PRs homônimos do novo repositório.
+    for (const subject of subjects) {
+        const repo = before.get(subject.key)?.historicalRepo?.toLowerCase()
+        if (repo && repo !== subject.repo) {
+            subject.repo = repo
+            subject.issue = null
+            subject.prs = []
+        }
+    }
     const byRepo = Map.groupBy(subjects, (subject) => subject.repo)
     for (const [repo, items] of byRepo) {
         for (let start = 0; start < items.length; start += BATCH) {
