@@ -1102,6 +1102,8 @@ depois do planejamento e a conferência de desvios depois da implementação, an
     da referência e a nova ponta contiver a anterior, a próxima varredura reconfere o PR e o CI antes de
     tentar novamente. Se a leitura do avanço falhar temporariamente após recusa explícita, `pr.pendingAdvanceFrom`
     guarda a ponta anterior: só há novo envio após comprovar ancestralidade, conferir o PR e aprovar o CI.
+    Se a reconferência confirmar que a ponta continua igual, o Opex encerra a espera e orienta o dono
+    a fazer o merge manual no GitHub para a branch de integração registrada na mesa.
     Se o destino final vigente coincidir com a integração, a varredura e a reserva bloqueiam o merge e
     indicam como corrigir a central, mantendo o PR e a rota. Sem commit verificável ou sem confirmação
     da escrita, inclusive por proteção que exige PR, a mesa pede merge manual no destino indicado e não repete

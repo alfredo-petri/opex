@@ -4331,7 +4331,12 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string; 
             const { checkBranch } = await import("@/features/epics/server/integration/check")
             if (pr.pendingAdvanceFrom) {
                 const current = await checkBranch(route.repo, route.target, pr.pendingAdvanceFrom)
-                if (current.status !== "ok" || current.headSha === pr.pendingAdvanceFrom || current.headSha !== checked.baseSha) {
+                if (current.status === "ok" && current.headSha === pr.pendingAdvanceFrom) {
+                    const saved = await update(doc, { "pr.pendingAdvanceFrom": null, "pr.manualMergeRequired": true }, {}, owned)
+                    if (saved) info.onManual?.(manualEpicMerge(route.target))
+                    return false
+                }
+                if (current.status !== "ok" || current.headSha !== checked.baseSha) {
                     info.onHold?.(current.message ?? `Aguardando avanço confirmado de ${route.target} antes de tentar outro merge.`)
                     return false
                 }

@@ -415,6 +415,25 @@ describe('varredura do PR', () => {
     expect(bench()).toMatchObject({ stage: 'pr_open', gitRoute: { target: BRANCH, finalTarget: 'main' }, pr: { number: 7, state: 'open' } })
   })
 
+  it('após recusa e 503, ponta inalterada encerra a espera e orienta merge manual sem reenviar', async () => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    mocks.merge.mockImplementationOnce(async () => {
+      mocks.refs.failWhen(path => path.includes('/ref/') ? { code: 'UNAVAILABLE', status: 503 } : null)
+      return 'ref-conflict'
+    })
+    await watchPullRequests()
+    expect(bench().pr?.pendingAdvanceFrom).toBe('x1')
+    expect(bench().pr?.manualMergeRequired).not.toBe(true)
+    mocks.refs.failWhen(null)
+    await watchPullRequests()
+    expect(bench().pr).toMatchObject({ state: 'open', pendingAdvanceFrom: null, manualMergeRequired: true })
+    expect(steps()).toContain(`Merge manual necessário: confira o destino ${BRANCH}`)
+    await watchPullRequests()
+    expect(mocks.merge).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['ref', 'compare'])('503 na consulta de %s após recusa da ref aguarda avanço comprovado e CI verde', async operation => {
     await open()
     pull(BRANCH)
@@ -428,10 +447,6 @@ describe('varredura do PR', () => {
     expect(bench().pr?.pendingAdvanceFrom).toBe('x1')
     expect(bench().pr?.manualMergeRequired).not.toBe(true)
     mocks.refs.failWhen(null)
-    mocks.refs.set(REPO, BRANCH, ['app-m1', 'app-m2', 'x1'])
-    await watchPullRequests()
-    expect(mocks.merge).toHaveBeenCalledTimes(1)
-    mocks.refs.commit(REPO, BRANCH, 'x2')
     pull(BRANCH)
     checks(null)
     await watchPullRequests()
