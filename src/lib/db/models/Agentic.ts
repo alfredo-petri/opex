@@ -20,6 +20,8 @@ export interface IAgenticCentral {
     deletion?: { id: string; phase: "reserving" | "cleaning"; at: Date } | null
     openingId?: string | null
     openingAt?: Date | null
+    gitRevision?: string | null
+    integrationWrite?: { id: string; epicId: string } | null
     config: Record<string, unknown>
     lastTest: { at: Date; ok: boolean; message: string } | null
     createdAt: Date
@@ -33,6 +35,8 @@ const AgenticCentralSchema = new Schema<IAgenticCentral>(
         deletion: { type: Schema.Types.Mixed, default: null },
         openingId: { type: String, default: null },
         openingAt: { type: Date, default: null },
+        gitRevision: { type: String, default: null },
+        integrationWrite: { type: Schema.Types.Mixed, default: null },
         config: { type: Schema.Types.Mixed, default: {} },
         lastTest: { type: Schema.Types.Mixed, default: null },
     },
@@ -85,6 +89,7 @@ export interface IWorkbenchPr {
     uncheckedSha?: string | null
     /** Tentativa antiga, recusada ou sem confirmação: acompanhar sem repetir a escrita. */
     manualMergeRequired?: boolean
+    pendingAdvanceFrom?: string | null
     /** Correções de CI seguidas (zera quando o CI do PR fica verde); limite opcional na central. */
     ciFixAttempts?: number
     /** Aviso de limite de correções de CI já dado para a sequência atual. */

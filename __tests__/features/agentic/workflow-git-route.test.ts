@@ -399,6 +399,50 @@ describe('varredura do PR', () => {
     if (scenario === 'avanço') expect(mocks.merge).toHaveBeenLastCalledWith(REPO, expect.objectContaining({ baseSha: 'x2' }))
   })
 
+  it.each(['varredura', 'reserva'])('destino final em colisão na %s mantém PR e rota sem merge', async when => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    const { config } = await mocks.loadCentral()
+    const collision = { ...config, git: { ...config.git, prTargetBranch: BRANCH } }
+    if (when === 'varredura') await centrals.updateOne({ _id: 'c1' }, { $set: { config: collision } })
+    else mocks.beforeSend.mockImplementationOnce(async () => {
+      mocks.loadCentral.mockResolvedValue({ doc: { projectId }, config: collision })
+    })
+    await watchPullRequests()
+    expect(steps()).toContain('Corrija o destino final na central')
+    expect(mocks.merge).not.toHaveBeenCalled()
+    expect(bench()).toMatchObject({ stage: 'pr_open', gitRoute: { target: BRANCH, finalTarget: 'main' }, pr: { number: 7, state: 'open' } })
+  })
+
+  it.each(['ref', 'compare'])('503 na consulta de %s após recusa da ref aguarda avanço comprovado e CI verde', async operation => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    mocks.merge.mockImplementationOnce(async () => {
+      mocks.refs.commit(REPO, BRANCH, 'x2')
+      mocks.refs.failWhen(path => path.includes(`/${operation}/`) ? { code: 'UNAVAILABLE', status: 503 } : null)
+      return 'ref-conflict'
+    })
+    await watchPullRequests()
+    expect(bench().pr?.pendingAdvanceFrom).toBe('x1')
+    expect(bench().pr?.manualMergeRequired).not.toBe(true)
+    mocks.refs.failWhen(null)
+    mocks.refs.set(REPO, BRANCH, ['app-m1', 'app-m2', 'x1'])
+    await watchPullRequests()
+    expect(mocks.merge).toHaveBeenCalledTimes(1)
+    mocks.refs.commit(REPO, BRANCH, 'x2')
+    pull(BRANCH)
+    checks(null)
+    await watchPullRequests()
+    expect(mocks.merge).toHaveBeenCalledTimes(1)
+    checks('success')
+    await watchPullRequests()
+    expect(mocks.merge).toHaveBeenCalledTimes(2)
+    expect(bench().pr?.pendingAdvanceFrom).toBeNull()
+    expect(mocks.merge).toHaveBeenLastCalledWith(REPO, expect.objectContaining({ baseSha: 'x2' }))
+  })
+
   it('exclusão durante a conferência cancela a escrita reservada', async () => {
     await open()
     mocks.refs.github.addPr(REPO, { number: 7, baseRef: BRANCH, state: 'OPEN' })

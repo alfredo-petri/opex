@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { cancelReservation, recoverOpening, recoverReservation, reservationFilter } from "./central-deletion"
 import { withLinksLock } from "@/features/epics/server/lock"
+import { recoverIntegrationWrite } from "@/features/epics/server/integration/write"
+import { Epic } from "@/lib/db/models/Epic"
 import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
@@ -93,7 +95,16 @@ export async function updateCentral(id: string, config: CentralConfig, actorId: 
         AGENT_ROLES.map((role) => ({ label: AGENT_ROLE_LABELS[role].label, config: config.agents[role] })),
         false,
     )
-    await withLinksLock(async () => AgenticCentral.updateOne({ _id: doc._id }, { $set: { config } }))
+    await withLinksLock(async () => {
+        const gitRevision = await recoverIntegrationWrite(doc.projectId)
+        const branch = config.git.prTargetBranch
+        if (await Epic.exists({ integrations: { $elemMatch: { projectId: doc.projectId, branch, state: { $in: ["active", "creating"] } } } }) ||
+            await AgenticWorkbench.exists({ centralId: id, stage: { $ne: "done" }, "gitRoute.mode": "isolated", "gitRoute.target": branch })) {
+            throw new DomainError(409, `${branch} está em uso como integração de épico. Escolha outro destino final para a central.`, "CENTRAL_TARGET_IN_USE")
+        }
+        const saved = await AgenticCentral.updateOne({ _id: doc._id, gitRevision, integrationWrite: null }, { $set: { config, gitRevision: randomUUID() } })
+        if (!saved.matchedCount) throw new DomainError(409, "A central mudou. Atualize antes de salvar novamente.", "CENTRAL_BUSY")
+    })
     await recordAudit({ userId: actorId, entidade: AGENTIC_AUDIT_CENTRAL, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: before, depois: config })
     centralLogger(id).info("Configuração da central atualizada")
     await publishAgentic({ centralId: id })
@@ -122,7 +133,10 @@ export async function deleteCentral(id: string, actorId: string): Promise<void> 
     if (!cleaning) {
         // A criação relê deletion sob a mesma trava. Se ela venceu, a conferência do lote abaixo
         // detecta a mesa nova; se a reserva venceu, a abertura não pode inserir.
-        const claim = await withLinksLock(async () => AgenticCentral.updateOne({ _id: id, deletion: null, openingId: null }, { $set: { deletion: { id: centralDeletionId, phase: "reserving", at: new Date() } } }))
+        const claim = await withLinksLock(async () => {
+            if (doc.integrationWrite) await recoverIntegrationWrite(doc.projectId)
+            return AgenticCentral.updateOne({ _id: id, deletion: null, openingId: null, integrationWrite: null }, { $set: { deletion: { id: centralDeletionId, phase: "reserving", at: new Date() } } })
+        })
         if (!claim.matchedCount) throw changed()
     }
     try {

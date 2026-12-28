@@ -106,6 +106,7 @@ export interface IEpic {
     cycles?: IEpicCycle[]
     /** Gravado inteiro, sempre sob a trava dos vínculos. */
     integrations?: IEpicIntegration[]
+    integrationWriteId?: string | null
     /** Por id da integração; fora da lista para a conferência não disputar com a configuração. */
     integrationChecks?: Record<string, IIntegrationCheck>
     /** Integrações que já receberam o primeiro merge (marca atômica, uma vez por integração). */
@@ -131,6 +132,7 @@ const EpicSchema = new Schema<IEpic>(
         modelOverrides: { type: Schema.Types.Mixed },
         cycles: { type: [Schema.Types.Mixed] as unknown as IEpicCycle[], default: [] },
         integrations: { type: [Schema.Types.Mixed] as unknown as IEpicIntegration[], default: [] },
+        integrationWriteId: { type: String, default: null },
         // Sem padrão: `$set` por id não entra num campo nulo.
         integrationChecks: { type: Schema.Types.Mixed },
         integrationMerges: { type: [String], default: [] },

@@ -31,6 +31,9 @@ export const routeIdentity = (route: Omit<GitRoute, "at" | "baseSha"> | null) =>
 export const isIsolated = (route: GitRoute | null | undefined): route is GitRoute & { mode: "isolated" } => route?.mode === "isolated"
 
 // gh pr merge não condiciona a escrita à base que o observador acabou de ler.
+export const finalTargetCollision = (target: string) =>
+    `Merge bloqueado: ${target} também é o destino final da central. Corrija o destino final na central antes de integrar o PR.`
+
 export const manualEpicMerge = (target: string) =>
     `Merge manual necessário: confira o destino ${target} e faça o merge no GitHub após resolver os impedimentos.`
 

@@ -26,6 +26,7 @@ import { withLinksLock } from "../lock"
 import { checkIntegration } from "./check"
 import { BRANCH_PAGES, branchHead, containsCommit, createBranch, isNotFound, listBranches, readBranch, readRepository, type RepositoryInfo } from "./github"
 import { savedImpediment } from "./route"
+import { recoverIntegrationWrite, withIntegrationWrite } from "./write"
 
 /**
  * Branch de integração por repositório do épico (OPE-289): consulta, prévia e mudança. A gravação é feita sob a trava dos
@@ -249,11 +250,13 @@ export async function previewIntegration(epicId: string, projectId: string, inpu
 }
 
 /** Troca a entrada em vigor do repositório. Uma reserva (`creating`) não aposenta a ativa: isso só acontece quando a branch existir. Rode sob a trava. */
-async function replaceCurrent(epicId: string, projectId: string, next: IEpicIntegration | null): Promise<void> {
+async function replaceCurrent(epicId: string, projectId: string, next: IEpicIntegration | null, integrationWriteId: string, stillHeld: () => Promise<boolean>): Promise<void> {
     const { epic } = await loadActiveEpic(epicId)
     const now = new Date()
     const kept = (epic.integrations ?? []).map((item) => (item.projectId === projectId && (item.state === "creating" || (item.state === "active" && next?.state !== "creating")) ? { ...item, state: "retired" as const, retiredAt: now } : item))
-    await Epic.updateOne({ taskId: epicId }, { $set: { integrations: next ? [...kept, next] : kept } })
+    if (!await stillHeld()) throw new DomainError(409, "A confirmação expirou. Atualize e confirme novamente.", INTEGRATION_ERROR.changed)
+    const saved = await Epic.updateOne({ taskId: epicId, integrationWriteId }, { $set: { integrations: next ? [...kept, next] : kept, integrationWriteId: null } })
+    if (!saved.matchedCount) throw new DomainError(409, "A confirmação expirou. Atualize e confirme novamente.", INTEGRATION_ERROR.changed)
 }
 
 /** Encerra a reserva: promovida, aposenta a anterior na mesma gravação; desfeita, a anterior continua valendo. */
@@ -320,8 +323,9 @@ async function applyChoice(epicId: string, projectId: string, input: ConfigureIn
                   at: new Date(),
                   retiredAt: null,
               }
-    await withLinksLock(async () => {
+    await withLinksLock(async stillHeld => {
         // Entre a conferência e a gravação pode ter aberto uma mesa ou mudado a central, o épico ou a branch.
+        const revision = await recoverIntegrationWrite(projectId)
         const fresh = await loadRepo(epicId, projectId)
         assertUnchanged(fresh, input.current)
         const late = await changeBlockers(fresh)
@@ -331,7 +335,7 @@ async function applyChoice(epicId: string, projectId: string, input: ConfigureIn
         if (late.length) throw new DomainError(409, late.join(" "), INTEGRATION_ERROR.blocked, { blockers: late })
         const currentGit = (await centralGits([projectId])).get(projectId)
         if (fresh.repo !== repo || currentGit?.baseBranch !== git.baseBranch || currentGit.prTargetBranch !== git.prTargetBranch || currentGit.autoMerge !== git.autoMerge) throw new DomainError(409, "A central mudou enquanto a branch era conferida. Tente de novo.", INTEGRATION_ERROR.changed)
-        await replaceCurrent(epicId, projectId, next)
+        await withIntegrationWrite(epicId, projectId, revision, id => replaceCurrent(epicId, projectId, next, id, stillHeld))
     })
     await recordAudit({
         userId: actorId,

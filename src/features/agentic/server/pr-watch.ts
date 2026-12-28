@@ -7,7 +7,7 @@ import { CI_CHECK_MERGE_STATES, ciFixDecision, describeCiState, type CiResult } 
 import {fetchCiState} from './ci-state'
 export {fetchCiState}
 import { DEFAULT_AGENTIC_CI, type AgenticCi } from "../schemas"
-import { isIsolated, manualEpicMerge, prRouteProblem } from "../git-route"
+import { finalTargetCollision, isIsolated, manualEpicMerge, prRouteProblem } from "../git-route"
 import { formatPrFeedback } from "../prompts"
 import { centralLogger } from "./log"
 import { closeOrphanWorkPeriods } from "./timer-sync"
@@ -176,7 +176,7 @@ export async function watchPullRequests(): Promise<string> {
     const configOf = new Map(
         centrals.map((central) => {
             const { enabled, git } = parseCentralConfig(central.config)
-            return [String(central._id), { enabled, autoMerge: git.autoMerge, ci: resolveCentralCi(globalCi, git) }] as const
+            return [String(central._id), { enabled, autoMerge: git.autoMerge, finalTarget: git.prTargetBranch, ci: resolveCentralCi(globalCi, git) }] as const
         }),
     )
     const gate = await loadPrReviewGate()
@@ -401,6 +401,11 @@ export async function watchPullRequests(): Promise<string> {
             if (isIsolated(doc.gitRoute)) {
                 const target = doc.gitRoute.target
                 const central = configOf.get(doc.centralId)
+                if (central?.finalTarget === target) {
+                    report.step(finalTargetCollision(target), "warn")
+                    await idle(finalTargetCollision(target))
+                    continue
+                }
                 const manual = pr.manualMergeRequired || !central?.autoMerge || !central.enabled
                 const message = manual ? manualEpicMerge(target) : `Destino do merge: ${target}`
                 if (!central?.enabled) report.step("Central desativada: o Opex não fará o merge.")
@@ -419,6 +424,10 @@ export async function watchPullRequests(): Promise<string> {
                 }
                 let reason = `PR ou mesa mudou. Confira o destino ${target} na próxima verificação.`
                 const sent = await handlePrAutoMerge(id, { baseBranch: target, checked: { repo, number: pr.number, sha: headSha, baseSha: pull.base.sha },
+                    onHold: message => {
+                        reason = message
+                        report.step(message, "warn")
+                    },
                     onManual: instruction => {
                         reason = `O GitHub não confirmou a atualização direta. A branch pode exigir merge pelo PR ou ter mudado. ${instruction}`
                         report.step(reason, "warn")

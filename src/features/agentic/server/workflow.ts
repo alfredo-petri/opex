@@ -61,7 +61,7 @@ import {
 } from "../prompts"
 import {ciFailureState,ciFixDecision,type CiFailure} from '../ci'
 import {canApprove,verificationSettings,type Verification} from '../verification'
-import { applyRoute, isIsolated, manualEpicMerge, protectedRefs, prRouteProblem, routeText, workbenchRepo } from "../git-route"
+import { applyRoute, finalTargetCollision, isIsolated, manualEpicMerge, protectedRefs, prRouteProblem, routeText, workbenchRepo } from "../git-route"
 import { currentPrProblem } from "./pr-route"
 import { shellQuote } from "../preview-backup"
 import {validationPrompt,validationPermissions} from '../validation-policy'
@@ -4302,7 +4302,7 @@ export async function handlePrMerged(id: string, merge: { mergedAt: Date; mergeC
  * PR aberto e pronto (etapa `merging_pr`, agente da etapa Pull Request), sem nova aprovação. Falha
  * ao iniciar mantém a mesa elegível à próxima varredura.
  */
-export async function handlePrAutoMerge(id: string, info: { baseBranch: string; unchecked?: boolean; checked?: { number: number; repo: string; sha: string; baseSha: string }; onManual?: (message: string) => void }): Promise<boolean> {
+export async function handlePrAutoMerge(id: string, info: { baseBranch: string; unchecked?: boolean; checked?: { number: number; repo: string; sha: string; baseSha: string }; onManual?: (message: string) => void; onHold?: (message: string) => void }): Promise<boolean> {
     const loaded = await loadAll(id)
     const { doc, config } = loaded
     const pr = doc.pr
@@ -4319,9 +4319,25 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string; 
         const checked = info.checked
         if (!checked || !checked.sha || !checked.baseSha || checked.number !== pr.number || checked.repo !== route.repo ||
             repoFromPrUrl(pr.url) !== route.repo || info.baseBranch !== route.target || route.target === route.finalTarget) return false
-        const eligible = { stage: "pr_open", runState: doc.runState, "pr.number": pr.number, "pr.state": "open", "pr.manualMergeRequired": { $ne: true }, pendingTurn: null, deletionRequestedAt: null }
+        const eligible = { stage: "pr_open", runState: doc.runState, "pr.number": pr.number, "pr.state": "open", "pr.manualMergeRequired": { $ne: true }, "pr.pendingAdvanceFrom": pr.pendingAdvanceFrom ?? null, pendingTurn: null, deletionRequestedAt: null }
         const claim = await claimTurn(doc, eligible)
         try {
+            const owned = { ...eligible, "turnClaim.id": claim, "gitRoute.target": route.target, "gitRoute.repo": route.repo }
+            const canSend = (central: CentralConfig) => {
+                if (central.git.prTargetBranch !== route.target) return central.enabled && central.git.autoMerge
+                info.onHold?.(finalTargetCollision(route.target))
+                return false
+            }
+            const { checkBranch } = await import("@/features/epics/server/integration/check")
+            if (pr.pendingAdvanceFrom) {
+                const current = await checkBranch(route.repo, route.target, pr.pendingAdvanceFrom)
+                if (current.status !== "ok" || current.headSha === pr.pendingAdvanceFrom || current.headSha !== checked.baseSha) {
+                    info.onHold?.(current.message ?? `Aguardando avanço confirmado de ${route.target} antes de tentar outro merge.`)
+                    return false
+                }
+                if (!await update(doc, { "pr.pendingAdvanceFrom": null }, {}, owned)) return false
+                owned["pr.pendingAdvanceFrom"] = null
+            }
             await assertWorkbenchRoute(doc, { expectedHead: checked.baseSha })
             const pull = await githubRequest<GithubPullMergeState & { draft?: boolean }>(`/repos/${route.repo}/pulls/${pr.number}`)
             if (pull.state !== "open" || pull.merged || pull.base?.ref !== route.target || pull.base.sha !== checked.baseSha ||
@@ -4331,26 +4347,29 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string; 
             const send = pull.merge_commit_sha && await prepareMergeRef(route.repo, {
                 base: route.target, head: checked.sha, baseSha: checked.baseSha, merge: pull.merge_commit_sha,
             })
-            const owned = { ...eligible, "turnClaim.id": claim, "gitRoute.target": route.target, "gitRoute.repo": route.repo }
             // A exclusão cancela a reserva até esta transição. Durante o envio, o timeout
             // do Git é menor que o prazo renovado da reserva.
             if (send) {
                 const reserved = await withLinksLock(async () => {
                     const fresh = await loadCentral(doc.centralId)
-                    if (!fresh.config.enabled || !fresh.config.git.autoMerge) return null
+                    if (!canSend(fresh.config)) return null
                     const at = new Date()
                     const started = await AgenticWorkbench.updateOne({ _id: doc._id, ...owned }, { $set: { turnClaim: { id: claim, at, sendingMerge: true } } })
                     if (started.modifiedCount !== 1) return null
                     // Se a trava expirou durante a gravação, a central pode ter mudado.
                     const { config: latest } = await loadCentral(doc.centralId)
-                    return latest.enabled && latest.git.autoMerge ? at : null
+                    return canSend(latest) ? at : null
                 })
                 if (!reserved || Date.now() - reserved.getTime() >= TURN_CLAIM_TTL_MS / 2) return false
             }
             const result = send && await send().catch(() => false)
             if (result === "ref-conflict") {
-                const { checkBranch } = await import("@/features/epics/server/integration/check")
                 const current = await checkBranch(route.repo, route.target, checked.baseSha)
+                if (current.status === "unavailable") {
+                    await update(doc, { "pr.pendingAdvanceFrom": checked.baseSha }, {}, owned)
+                    info.onHold?.(`Não foi possível conferir o avanço de ${route.target}. O Opex tentará conferir novamente na próxima varredura.`)
+                    return false
+                }
                 if (current.status === "ok" && current.headSha && current.headSha !== checked.baseSha) return false
             }
             if (result !== true) {

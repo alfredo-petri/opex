@@ -1100,7 +1100,10 @@ depois do planejamento e a conferência de desvios depois da implementação, an
     Excluir, Parar e Definir etapa cancelam a reserva durante as consultas; durante o envio
     (30 s, reserva renovada por 60 s), essas ações pedem nova tentativa. Se o Git recusar a atualização
     da referência e a nova ponta contiver a anterior, a próxima varredura reconfere o PR e o CI antes de
-    tentar novamente. Sem commit verificável ou sem confirmação
+    tentar novamente. Se a leitura do avanço falhar temporariamente após recusa explícita, `pr.pendingAdvanceFrom`
+    guarda a ponta anterior: só há novo envio após comprovar ancestralidade, conferir o PR e aprovar o CI.
+    Se o destino final vigente coincidir com a integração, a varredura e a reserva bloqueiam o merge e
+    indicam como corrigir a central, mantendo o PR e a rota. Sem commit verificável ou sem confirmação
     da escrita, inclusive por proteção que exige PR, a mesa pede merge manual no destino indicado e não repete
     a escrita. Trocar a base do PR não redireciona essa operação. Sem
     `gh pr merge` ou alternativa em outra branch. Só a confirmação do PR mergeado no GitHub conclui a mesa.

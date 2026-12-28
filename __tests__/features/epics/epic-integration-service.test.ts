@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   models: {} as Record<string, MemoryModel>,
   pending: [] as Promise<unknown>[],
   audit: vi.fn(),
-  publish: vi.fn(),
+  publish: vi.fn(async () => undefined),
   queue: vi.fn(),
 }))
 
@@ -22,7 +22,9 @@ vi.mock('@/lib/logger', async () => (await import('../../helpers/epic-integratio
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
 vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
 vi.mock('@/features/tasks/server/service', () => ({ TASK_AUDIT_ENTITY: 'Tarefa', publishTasksUpdated: vi.fn() }))
-vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue }))
+vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue, pumpCentralQueue: vi.fn() }))
+vi.mock('@/features/agentic/server/settings', () => ({ assertAgentConfigs: vi.fn() }))
+vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn() }) }))
 vi.mock('@/features/github/client', async () => {
   mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
   return mocks.refs.clientMock()
@@ -40,6 +42,8 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 import { GET as listRoute } from '@/app/api/epics/[id]/integrations/route'
 import { POST as actionRoute, PUT as configureRoute } from '@/app/api/epics/[id]/integrations/[projectId]/route'
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
+import { updateCentral } from '@/features/agentic/server/centrals'
+import { defaultCentralConfig } from '@/features/agentic/schemas'
 // Carregado antes: dois `import()` simultâneos de um módulo simulado travam o Vitest.
 import '@/features/epics/server/execution/reconcile'
 import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
@@ -324,6 +328,59 @@ describe('trocar e remover', () => {
       expect(integrations()).toHaveLength(0)
       expect(mocks.refs.writes()).toHaveLength(0)
     } finally { spy.mockRestore() }
+  })
+
+  it('expiração durante a releitura do épico exige nova confirmação mesmo sem outro titular', async () => {
+    const model = Epic as unknown as MemoryModel
+    const find = model.findOne
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const spy = vi.spyOn(model, 'findOne').mockImplementation(filter => {
+      if (model.docs[0]?.integrationWriteId) vi.setSystemTime(Date.now() + 21_000)
+      return find(filter)
+    })
+    try {
+      await expect(create()).rejects.toMatchObject({ code: 'EPIC_INTEGRATION_CHANGED' })
+      expect(integrations()).toHaveLength(0)
+      expect(mocks.refs.writes()).toHaveLength(0)
+    } finally { spy.mockRestore(); vi.useRealTimers() }
+    await create()
+    expect(live()?.branch).toBe(BRANCH)
+  })
+
+  it('a edição da central após expirar a trava cancela até a gravação já enviada ao banco', async () => {
+    const central = mocks.models.central!.docs[0]!
+    const config = defaultCentralConfig('/home/u/app')
+    config.git.autoMerge = false
+    central.config = config
+    const choice = { mode: 'create' as const, branch: BRANCH }
+    const { token } = await previewIntegration(epicId, projectId, { choice, current: null })
+    const model = Epic as unknown as MemoryModel
+    const write = model.updateOne
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const spy = vi.spyOn(model, 'updateOne').mockImplementation(async (filter, change, options) => {
+      if (filter.integrationWriteId && JSON.stringify(change).includes('"integrations"')) {
+        vi.setSystemTime(Date.now() + 21_000)
+        await updateCentral(String(central._id), { ...config, git: { ...config.git, autoMerge: true } }, 'local')
+      }
+      return write(filter, change, options)
+    })
+    try {
+      await expect(configureIntegration(epicId, projectId, { choice, current: null, confirmations: [], preview: token }, 'local')).rejects.toMatchObject({ code: 'EPIC_INTEGRATION_CHANGED' })
+      expect(central.config).toMatchObject({ git: { autoMerge: true } })
+      expect(central.integrationWrite).toBeNull()
+      expect(integrations()).toHaveLength(0)
+      expect(mocks.refs.writes()).toHaveLength(0)
+    } finally { spy.mockRestore(); vi.useRealTimers() }
+  })
+
+  it.each(['ativa', 'mesa aberta'])('recusa destino final em colisão com integração: %s', async scenario => {
+    const central = mocks.models.central!.docs[0]!
+    if (scenario === 'ativa') await create()
+    else await openWorkbench({ centralId: String(central._id), gitRoute: { mode: 'isolated', target: BRANCH } })
+    const config = defaultCentralConfig('/home/u/app')
+    config.git.prTargetBranch = BRANCH
+    await expect(updateCentral(String(central._id), config, 'local')).rejects.toMatchObject({ code: 'CENTRAL_TARGET_IN_USE' })
+    expect(central.config).not.toMatchObject({ git: { prTargetBranch: BRANCH } })
   })
 
   it('o épico encerrado não muda de branch', async () => {
