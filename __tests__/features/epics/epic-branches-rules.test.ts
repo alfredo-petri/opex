@@ -233,7 +233,7 @@ describe('comandos com Git de verdade', () => {
     const read = () => parseConfigOutput(execFileSync('bash', ['-c', linksCommand], { cwd: folder, encoding: 'utf8' })).links
     expect(read()).toEqual({ 'dentro/externo': null, atalho: 'dentro', raiz: '' })
     const blocked = (source: string) =>
-      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
+      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], productionBuild: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
     expect([blocked('atalho'), blocked('atalho/externo'), blocked('raiz/atalho/externo')]).toEqual([false, true, true])
     // Um nome que não cabe numa linha não pode esconder um destino de fora.
     symlinkSync(join(root, 'app'), join(folder, 'dois\nnomes'))

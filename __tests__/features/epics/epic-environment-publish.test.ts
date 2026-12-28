@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FakeRefs } from '../../helpers/fake-refs'
 import type { MemoryModel } from '../../helpers/memory-model'
 
@@ -87,6 +87,7 @@ import { integrationOf, integrationScene, mergeOf } from '../../helpers/epic-int
 process.env.INTEGRATIONS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
 
 const environments = EpicEnvironment as unknown as MemoryModel
+const deployed = Environment as unknown as MemoryModel
 const stores = [Epic, EpicLock, TaskDelivery, TaskDependency, EpicBranchSync, EpicEnvironment] as unknown as MemoryModel[]
 const scene = integrationScene(mocks, Epic)
 withBranchDefaults(EpicBranchSync, EpicEnvironment)
@@ -110,6 +111,14 @@ const saveVariables = (variables: Record<string, string>, id = projectId, fields
 const publish = async (ids = [projectId], acceptShared = false) => {
   const { token } = await reviewPublish(epicId, ids)
   return publishEnvironments(epicId, { projectIds: ids, token, acceptShared }, 'dono')
+}
+
+/** Produção implantada pelos Ambientes, com este serviço no Compose. */
+const deploy = async (service: Record<string, unknown>) => {
+  await deployed.create({ projectId, name: 'Produção', deployedOn: { serverId: null, runOn: 'server', at: new Date() } })
+  const access = { run: async () => ({ exitCode: 0, output: JSON.stringify({ services: { app: service } }) }), settings: {}, access: { targets: { server: { machine: 'server', context: '', builder: '' } } } }
+  vi.mocked(envServerAccess).mockResolvedValue(access as unknown as EnvServerAccess)
+  vi.mocked(composePlanOf).mockReturnValue({ projectName: 'app', dir: '/srv/app', filesOn: 'server', composeFiles: ['docker-compose.yml'], services: [] })
 }
 
 /** Encerra o que está registrado agora, como quem acabou de abrir o diálogo. */
@@ -139,7 +148,7 @@ beforeEach(async () => {
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
     return { exitCode: 0, output: '' }
   })
-  for (const model of [...Object.values(mocks.models), ...stores]) model.docs.length = 0
+  for (const model of [...Object.values(mocks.models), ...stores, deployed]) model.docs.length = 0
   mocks.refs.reset()
   projectId = await scene.project('app', REPO)
   Object.assign(mocks.models.central!.docs[0]!, { config: { sessionDirectory: '/srv/app', environment: { previewMethod: 'local', previewHost: '10.0.0.1', inheritPorts: true } } })
@@ -231,16 +240,8 @@ describe('publicar', () => {
   describe('banco da produção só no build.args do Ambiente implantado', () => {
     const MIGRATION = 'mongodb://mongodb:27017/migracao'
     const own = { services: { app: { environment: { DATABASE_URL: SECRET }, build: { args: { DATABASE_URL: MIGRATION } } } } }
-    const store = Environment as unknown as MemoryModel
 
-    beforeEach(async () => {
-      await store.create({ projectId, name: 'Produção', deployedOn: { serverId: null, runOn: 'server', at: new Date() } })
-      const live = { services: { app: { environment: { DATABASE_URL: 'mongodb://mongodb:27017/app' }, build: { args: { DATABASE_URL: MIGRATION } } } } }
-      const access = { run: async () => ({ exitCode: 0, output: JSON.stringify(live) }), settings: {}, access: { targets: { server: { machine: 'server', context: '', builder: '' } } } }
-      vi.mocked(composePlanOf).mockReturnValue({ projectName: 'app', dir: '/srv/app', filesOn: 'server', composeFiles: ['docker-compose.yml'], services: [] })
-      vi.mocked(envServerAccess).mockResolvedValue(access as unknown as EnvServerAccess)
-    })
-    afterEach(() => void (store.docs.length = 0))
+    beforeEach(() => deploy({ environment: { DATABASE_URL: 'mongodb://mongodb:27017/app' }, build: { args: { DATABASE_URL: MIGRATION } } }))
 
     it('bloqueia a revisão', async () => {
       compose = own
@@ -256,6 +257,35 @@ describe('publicar', () => {
       expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('DATABASE_URL (build.args') })
       expect(mocks.build).not.toHaveBeenCalled()
     })
+  })
+
+  it.each([
+    ['nome padrão do libpq', { PGHOST: 'postgres', PGUSER: 'app' }, 'Banco igual'],
+    ['conexão sem nome', { BANCO_HOST: 'postgres' }, 'em execução não foi reconhecido'],
+  ])('banco reconhecido só no build da produção não libera o de execução: %s', async (_, environment, text) => {
+    const respond = mocks.host.getMockImplementation()!
+    mocks.host.mockImplementation(async (command: string, ...rest: unknown[]) => (command.includes('cat ') && command.includes('.env') ? { exitCode: 0, output: '' } : respond(command, ...rest)))
+    await saveVariables({ DATABASE_URL: 'postgresql://app@postgres/app' })
+    await deploy({ environment: { DATABASE_URL: 'postgresql://app@postgres/outro' } })
+    await publish()
+    // A produção muda entre a revisão e a subida: a reconferência também barra.
+    deployed.docs.length = 0
+    await deploy({ environment, build: { args: { MONGODB_URI: 'mongodb://mongodb:27017/logs' } } })
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining(text) })
+    expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain(text)
+    await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+    expect(mocks.build).not.toHaveBeenCalled()
+  })
+
+  it('Postgres com dbname diferente do caminho bloqueia a revisão e, se aparecer depois dela, a tentativa antes do build', async () => {
+    await deploy({ environment: { DATABASE_URL: 'postgresql://app@postgres/producao' } })
+    await publish()
+    compose = { services: { app: { environment: { DATABASE_URL: 'postgresql://app@postgres/teste?dbname=producao' } } } }
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('DATABASE_URL depende do cliente') })
+    await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+    expect(mocks.build).not.toHaveBeenCalled()
   })
 
   it('serviço igual ao da produção pede aceite', async () => {

@@ -7,7 +7,7 @@ const PROD = { MONGODB_URI: 'mongodb://u:segredo@mongodb:27017/app?authSource=ad
 const config = (service: NonNullable<IsolationConfig['services']>[string] = {}, volumes?: IsolationConfig['volumes']): IsolationConfig => ({ services: { app: { ports: [{ published: '3170' }], ...service } }, volumes })
 const check = (fields: Partial<IsolationInput> = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: [PROD],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: [PROD], productionBuild: [],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -46,7 +46,7 @@ describe('banco', () => {
   it('banco só no build não vale como banco do ambiente, e exige reconhecer o da produção', () => {
     const own = config({ build: { args: { DATABASE_URL: 'mongodb://h/teste' } } })
     expect(check({ config: own, fileEnv: {} }).blockers[0]).toContain('Nenhuma variável de banco')
-    expect(check({ config: own, fileEnv: {}, noDatabase: true, production: [{ X: '1' }] }).blockers[0]).toContain('banco da produção não foi reconhecido')
+    expect(check({ config: own, fileEnv: {}, noDatabase: true, production: [{ X: '1' }] }).blockers[0]).toContain('banco que a produção usa em execução não foi reconhecido')
   })
 
   it('URI do Mongo sem nome usa `test`, como o driver', () => {
@@ -88,6 +88,45 @@ describe('banco', () => {
     expect(redis('redis://cache:6379/2', 'redis://redis:6379/1?db=0')).toBe(0)
   })
 
+  it.each([
+    ['dbname', 'postgresql://app@postgres/teste?dbname=producao'],
+    ['database', 'postgres://app@postgres/teste?sslmode=require&database=producao'],
+    ['dbname sem caminho, que parte dos clientes ignora', 'postgresql://app@postgres?dbname=teste'],
+    ['dbname repetido', 'postgresql://app@postgres/teste?dbname=teste&dbname=producao'],
+    ['MySQL', 'mysql://app@mysql/teste?database=producao'],
+  ])('SQL com nome de banco que depende do cliente bloqueia: %s', (_, uri) => {
+    const { blockers } = check({ fileEnv: { DATABASE_URL: uri }, production: [{ DATABASE_URL: 'postgresql://app@postgres/producao' }] })
+    expect(blockers).toHaveLength(1)
+    expect(blockers[0]).toContain('DATABASE_URL depende do cliente')
+  })
+
+  it('Postgres: compara o banco efetivo dos dois lados', () => {
+    const sql = (own: string, live: string) => check({ fileEnv: { D: own }, production: [{ D: live }] }).blockers.length
+    expect(sql('postgresql://app@postgres/teste?dbname=teste&sslmode=require', 'postgresql://app@postgres/producao')).toBe(0)
+    for (const name of ['producao', 'antigo']) expect(sql(`postgresql://app@postgres/${name}`, 'postgresql://app@postgres/antigo?dbname=producao')).toBe(1)
+    // Sem nome na URL, o libpq usa o do usuário.
+    expect(sql('postgresql://app:senha@postgres', 'postgresql://postgres/app')).toBe(1)
+    expect(sql('postgresql://postgres?user=app', 'postgresql://postgres/app')).toBe(1)
+    expect(sql('postgresql://teste:senha@postgres', 'postgresql://postgres/app')).toBe(0)
+  })
+
+  it('banco reconhecido só no build da produção não vale pelo que ela usa em execução', () => {
+    const fields = { production: [{ BANCO_HOST: 'postgres' }], productionBuild: [{ MONGODB_URI: 'mongodb://h/outro' }] }
+    expect(check(fields).blockers.join()).toContain('em execução não foi reconhecido')
+    expect(check({ ...fields, production: [], noProduction: true }).blockers.join()).toContain('em execução não foi reconhecido')
+    expect(check({ ...fields, production: [{ MONGODB_URI: 'mongodb://h/app' }] }).blockers).toEqual([])
+    expect(check({ productionBuild: [{ X: 'mongodb://h/app_teste' }] }).blockers[0]).toContain('Banco igual')
+  })
+
+  it('PGHOST e PGUSER sem PGDATABASE são o banco com o nome do usuário', () => {
+    const live = { PGHOST: 'postgres', PGUSER: 'app' }
+    expect(check({ fileEnv: { D: 'postgresql://app@postgres/app' }, production: [live] }).blockers[0]).toContain('Banco igual')
+    // Outro banco reconhecido, no .env ou em outro serviço, não esconde este.
+    expect(check({ fileEnv: { D: 'postgresql://app@postgres/app' }, production: [PROD, live] }).blockers[0]).toContain('Banco igual')
+    expect(check({ fileEnv: live, production: [{ D: 'postgresql://postgres/app' }] }).blockers[0]).toContain('PGUSER')
+    expect(check({ fileEnv: { ...live, PGDATABASE: 'teste' }, production: [live] }).blockers).toEqual([])
+  })
+
   it('sem banco reconhecido, exige marcar a variável ou dizer que não usa', () => {
     expect(check({ fileEnv: { X: 'app' } }).blockers[0]).toContain('Nenhuma variável de banco')
     expect(check({ fileEnv: { X: 'app' }, noDatabase: true }).blockers).toEqual([])
@@ -101,7 +140,7 @@ describe('banco', () => {
   it('produção não encontrada ou sem banco reconhecido bloqueia', () => {
     expect(check({ production: [] }).blockers[0]).toContain('produção não foi encontrada')
     expect(check({ production: [], noProduction: true }).blockers).toEqual([])
-    expect(check({ production: [{ X: '1' }] }).blockers[0]).toContain('banco da produção não foi reconhecido')
+    expect(check({ production: [{ X: '1' }] }).blockers[0]).toContain('banco que a produção usa em execução não foi reconhecido')
   })
 })
 

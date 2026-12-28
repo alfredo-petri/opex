@@ -93,12 +93,14 @@ export function planOf(context: HostContext, epicCode: string, projectId: string
 }
 
 /** Variáveis da produção: do `.env` da central e dos Ambientes do projeto já implantados, ao rodar e no build. */
-async function readProduction(projectId: string, context: HostContext, run: HostRunner): Promise<{ envs: Record<string, string>[]; unreadable: string[] }> {
+async function readProduction(projectId: string, context: HostContext, run: HostRunner): Promise<{ envs: Record<string, string>[]; buildEnvs: Record<string, string>[]; unreadable: string[] }> {
     const file = `${shellQuote(context.config.sessionDirectory)}/.env`
     const read = await run(`if [ -f ${file} ]; then cat ${file}; fi`, READ_TIMEOUT_MS, { quiet: true, retryOnLost: true })
     const unreadable = read.exitCode === 0 ? [] : [`o .env de ${context.projectName}`]
     const own = Object.fromEntries((read.exitCode === 0 ? parseEnvText(read.output).entries : []).map((item) => [item.key, item.value]))
-    const envs = Object.keys(own).length ? [own] : []
+    const filled = (items: Record<string, string>[]) => items.filter((item) => Object.keys(item).length)
+    const envs = filled([own])
+    const buildEnvs: Record<string, string>[] = []
     const deployed = await Environment.find({ deployedOn: { $ne: null }, $or: [{ projectId }, { "source.kind": "central", "source.centralId": context.centralId }] }).lean<IEnvironment[]>()
     for (const env of deployed) {
         try {
@@ -107,12 +109,13 @@ async function readProduction(projectId: string, context: HostContext, run: Host
             const start = result.output.search(/^\{/m)
             if (result.exitCode !== 0 || start < 0) throw new Error("config")
             const { runtime, build } = composeEnvs(JSON.parse(result.output.slice(start)) as IsolationConfig)
-            envs.push(...[...runtime, ...build].filter((item) => Object.keys(item).length))
+            envs.push(...filled(runtime))
+            buildEnvs.push(...filled(build))
         } catch {
             unreadable.push(`o ambiente ${env.name}`)
         }
     }
-    return { envs, unreadable }
+    return { envs, buildEnvs, unreadable }
 }
 
 const hideValues = (text: string, vars: readonly { value: string }[]) => vars.reduce((current, { value }) => (value.length >= 4 ? current.replaceAll(value, "[valor oculto]") : current), text)
@@ -139,6 +142,7 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
         links: read.links,
         port: plan.port,
         production: production.envs,
+        productionBuild: production.buildEnvs,
         databaseKeys: env.databaseKeys,
         noDatabase: env.noDatabase,
         noProduction: env.noProduction,

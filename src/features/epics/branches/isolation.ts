@@ -28,8 +28,10 @@ export interface IsolationInput {
     worktreePath: string
     links: WorktreeLinks
     port: number
-    /** Variáveis da produção, uma por origem; vazio = produção não encontrada. */
+    /** Variáveis da produção em execução, uma por origem. Vazio aqui e em `productionBuild` = produção não encontrada. */
     production: readonly Env[]
+    /** `build.args` da produção: entram na comparação, mas não dizem qual banco ela usa em execução. */
+    productionBuild: readonly Env[]
     databaseKeys: readonly string[]
     noDatabase: boolean
     noProduction: boolean
@@ -51,7 +53,7 @@ interface Database {
     key: string
     kind: "redis" | "other"
     name: string
-    /** O índice do Redis muda conforme o cliente que lê a URL. */
+    /** O banco muda conforme o cliente que lê a URL. */
     ambiguous?: boolean
 }
 
@@ -74,11 +76,23 @@ function redisIndexes(text: string): string[] {
     return [Number.parseInt(index, 10) || 0, /^\d+$/.test(joined) ? Number(joined) : 0].map(String)
 }
 
+const readings = (key: string, kind: Database["kind"], items: string[]): Database[] => {
+    const names = [...new Set(items)]
+    return names.map((name) => ({ key, kind, name, ambiguous: names.length > 1 }))
+}
+
 /** Todo índice que algum cliente usaria: com caminho e `?db=`, uns seguem o caminho, outros a query, e há os que nem leem a query. */
 function redisDatabases(key: string, path: string, query: string): Database[] {
     const params = new URLSearchParams(query)
-    const names = [...new Set([path, ...params.getAll("db"), ...params.getAll("database")].flatMap(redisIndexes))]
-    return names.map((name) => ({ key, kind: "redis", name, ambiguous: names.length > 1 }))
+    return readings(key, "redis", [path, ...params.getAll("db"), ...params.getAll("database")].flatMap(redisIndexes))
+}
+
+/** No libpq, `dbname` da query vale mais que o caminho, e sem nome nenhum o banco é o do usuário. Outros clientes só leem o caminho. */
+function sqlDatabases(key: string, scheme: string, authority: string, path: string, query: string): Database[] {
+    const params = new URLSearchParams(query)
+    const user = params.get("user") ?? decode(authority.slice(0, Math.max(authority.lastIndexOf("@"), 0)).split(":")[0]!)
+    const fallback = scheme.startsWith("postgres") ? user : ""
+    return readings(key, "other", [path || fallback, ...params.getAll("dbname"), ...params.getAll("database")].map((name) => name.toLowerCase()))
 }
 
 /** Banco de uma URI. A lista de hosts do Mongo não cabe em `new URL`, daí a leitura manual. */
@@ -93,17 +107,24 @@ function fromUri(key: string, value: string): Database[] | null {
     if (scheme === "sqlserver") return [{ key, kind: "other", name: (/;\s*database=([^;]+)/i.exec(rest)?.[1] ?? path).toLowerCase() }]
     // Sem nome na URI, o driver do Mongo usa `test`.
     if (scheme.startsWith("mongodb")) return [{ key, kind: "other", name: path || "test" }]
-    return [{ key, kind: "other", name: path }]
+    return sqlDatabases(key, scheme, slash < 0 ? location : location.slice(0, slash), path, query)
+}
+
+/** Conexão do libpq só por variáveis: sem `PGDATABASE`, o banco tem o nome do usuário. */
+function libpqDefault(env: Env): Database[] {
+    const value = (key: string) => env[key]?.trim() ?? ""
+    return (value("PGHOST") || value("PGHOSTADDR")) && value("PGUSER") && !value("PGDATABASE") ? [{ key: "PGUSER", kind: "other", name: value("PGUSER").toLowerCase() }] : []
 }
 
 export function databasesOf(env: Env, marked: readonly string[]): Database[] {
-    return Object.entries(env).flatMap(([key, raw]) => {
+    const named = Object.entries(env).flatMap(([key, raw]): Database[] => {
         const value = raw.trim()
         if (!value) return []
         const uri = fromUri(key, value)
         if (uri) return uri
-        return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "other" as const, name: value.toLowerCase() }] : []
+        return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "other", name: value.toLowerCase() }] : []
     })
+    return [...named, ...libpqDefault(env)]
 }
 
 /** O nome (no Redis, o índice) decide mesmo com outro endereço: dois nomes de host ou portas podem levar ao mesmo servidor. */
@@ -156,7 +177,7 @@ export const composeEnvs = (config: IsolationConfig) => {
 const unique = (items: string[]) => [...new Set(items)].sort()
 
 export function checkIsolation(input: IsolationInput): IsolationReport {
-    const { config, production, databaseKeys } = input
+    const { config, production, productionBuild, databaseKeys } = input
     const blockers: string[] = []
     const services = Object.entries(config.services ?? {})
     if (!services.length) blockers.push("A configuração do Compose não tem serviços para publicar.")
@@ -184,22 +205,25 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
     const live = production.flatMap((env) => databasesOf(env, databaseKeys))
-    const isLive = (item: Database) => live.some((other) => sameDatabase(item, other))
+    const known = [...live, ...productionBuild.flatMap((env) => databasesOf(env, databaseKeys))]
+    const isLive = (item: Database) => known.some((other) => sameDatabase(item, other))
     const keysWhere = (test: (item: Database) => boolean) => unique([...databases.filter(test).map((item) => item.key), ...buildDatabases.filter(test).map((item) => `${item.key} (build.args do Compose)`)])
-    const unclear = keysWhere((item) => item.ambiguous === true)
+    const unclearName = keysWhere((item) => item.ambiguous === true && item.kind === "other")
+    if (unclearName.length) blockers.push(`O nome do banco em ${unclearName.join(", ")} depende do cliente que lê a URL: informe-o só no caminho, como em postgresql://servidor/teste, sem ?dbname= nem ?database=.`)
+    const unclear = keysWhere((item) => item.ambiguous === true && item.kind === "redis")
     if (unclear.length) blockers.push(`O índice do Redis em ${unclear.join(", ")} depende do cliente que lê a URL: informe-o só no caminho, como em redis://servidor:6379/1, sem ?db=.`)
     const same = keysWhere((item) => !item.ambiguous && isLive(item))
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
-    if (!production.length) {
+    if (!production.length && !productionBuild.length) {
         if (!input.noProduction) blockers.push('A configuração de produção não foi encontrada: vincule o projeto a um Ambiente ou marque "Este projeto não tem produção".')
-    } else if ((databases.length || buildDatabases.length) && !live.length) blockers.push("O banco da produção não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
+    } else if ((databases.length || buildDatabases.length) && !live.length) blockers.push("O banco que a produção usa em execução não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
 
     const databaseNames = new Set([...databases, ...buildDatabases].map((item) => item.key))
     const shared = unique(
         [...environments, ...buildArgs].flatMap((env) =>
             Object.entries(env)
-                .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && production.some((other) => other[key] === value))
+                .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && [...production, ...productionBuild].some((other) => other[key] === value))
                 .map(([key]) => key),
         ),
     )
