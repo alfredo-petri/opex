@@ -1,4 +1,5 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
+import type { GitRoute } from "@/features/agentic/git-route"
 
 /**
  * Desenvolvimento agêntico (Integrações › Agentes › Agente Desenvolvedor):
@@ -16,6 +17,11 @@ export interface IAgenticCentral {
     _id: Types.ObjectId
     projectId: string
     projectName: string
+    deletion?: { id: string; phase: "reserving" | "cleaning"; at: Date } | null
+    openingId?: string | null
+    openingAt?: Date | null
+    gitRevision?: string | null
+    integrationWrite?: { id: string; epicId: string } | null
     config: Record<string, unknown>
     lastTest: { at: Date; ok: boolean; message: string } | null
     createdAt: Date
@@ -26,6 +32,11 @@ const AgenticCentralSchema = new Schema<IAgenticCentral>(
     {
         projectId: { type: String, required: true, unique: true },
         projectName: { type: String, required: true },
+        deletion: { type: Schema.Types.Mixed, default: null },
+        openingId: { type: String, default: null },
+        openingAt: { type: Date, default: null },
+        gitRevision: { type: String, default: null },
+        integrationWrite: { type: Schema.Types.Mixed, default: null },
         config: { type: Schema.Types.Mixed, default: {} },
         lastTest: { type: Schema.Types.Mixed, default: null },
     },
@@ -74,6 +85,11 @@ export interface IWorkbenchPr {
     ciFixHeadSha?: string | null
     /** Falhas tratadas na última correção (`sha:ids das verificações`): o mesmo conjunto não é tratado de novo; uma reexecução gera ids novos. */
     ciFixKey?: string | null
+    /** Commit visto sem nenhuma verificação: o merge automático na branch do épico espera a varredura seguinte (OPE-289). */
+    uncheckedSha?: string | null
+    /** Tentativa antiga, recusada ou sem confirmação: acompanhar sem repetir a escrita. */
+    manualMergeRequired?: boolean
+    pendingAdvanceFrom?: string | null
     /** Correções de CI seguidas (zera quando o CI do PR fica verde); limite opcional na central. */
     ciFixAttempts?: number
     /** Aviso de limite de correções de CI já dado para a sequência atual. */
@@ -280,6 +296,7 @@ export interface IAgenticWorkbench {
      * não termina; `null` quando não há exclusão pendente. O registro só é apagado ao final.
      */
     deletionRequestedAt: Date | null
+    centralDeletionId?: string | null
     plans: IPlanVersion[]
     /** Versão do plano aprovado no último "Implementar" (Agente Arquiteto); ausente em mesas antigas. */
     approvedPlanVersion?: number | null
@@ -303,6 +320,8 @@ export interface IAgenticWorkbench {
     forkNotesSynced: boolean
     /** Mesa concluída com forks em aberto aguardando a decisão do usuário (política "Sempre perguntar"). */
     forksDonePrompt: { count: number; at: Date } | null
+    /** Base e destino do código, gravados na abertura (OPE-289); ausente = os da central, lidos na hora. */
+    gitRoute?: GitRoute | null
     pr: IWorkbenchPr | null
     pastPrs: IWorkbenchPr[]
     /** Conclusão manual (sem PR) pela ação "Definir etapa": motivo e etapa de origem; `null` na conclusão pelo merge. */
@@ -315,7 +334,7 @@ export interface IAgenticWorkbench {
      * Reserva identificada do próximo turno (OPE-266): disputada pelo Tentar novamente e pela reconferência do
      * merge. Não muda `runState` (a leitura da mesa não a trata como turno órfão) e expira sozinha.
      */
-    turnClaim?: { id: string; at: Date } | null
+    turnClaim?: { id: string; at: Date; sendingMerge?: boolean } | null
     /**
      * Guia da entrega (OPE-282): `id` é o último guia gerado (`agentic_delivery_guides`), gravado só pela geração; o resto
      * é a última conferência da versão do código (OPE-285). Sem `version`: referência anterior à OPE-285. `request` é o
@@ -379,6 +398,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         refinementPending: { type: Schema.Types.Mixed, default: null },
         previewBackup: { type: Schema.Types.Mixed, default: null },
         deletionRequestedAt: { type: Date, default: null },
+        centralDeletionId: { type: String, default: null },
         plans: { type: [Schema.Types.Mixed] as unknown as IPlanVersion[], default: [] },
         approvedPlanVersion: { type: Number, default: null },
         pendingFeedback: { type: String, default: null },
@@ -390,6 +410,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         forkNotes: { type: [Schema.Types.Mixed] as unknown as IForkNote[], default: [] },
         forkNotesSynced: { type: Boolean, default: true },
         forksDonePrompt: { type: Schema.Types.Mixed, default: null },
+        gitRoute: { type: Schema.Types.Mixed, default: null },
         pr: { type: Schema.Types.Mixed, default: null },
         pastPrs: { type: [Schema.Types.Mixed] as unknown as IWorkbenchPr[], default: [] },
         manualCompletion: { type: Schema.Types.Mixed, default: null },
@@ -408,6 +429,10 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
     { collection: "agentic_workbenches", versionKey: false, timestamps: true, minimize: false },
 )
 // Uma porta por mesa ativa (as concluídas liberam a porta gravando null).
+// Uma abertura cancelada ocupa apenas o _id para impedir uma inserção atrasada.
+AgenticWorkbenchSchema.pre(["find", "findOne", "countDocuments"], function () {
+    this.and([{ centralId: { $exists: true } }])
+})
 AgenticWorkbenchSchema.index({ port: 1 }, { unique: true, partialFilterExpression: { port: { $type: "number" } } })
 // Fila global do build: mesas aguardando, na ordem de chegada.
 AgenticWorkbenchSchema.index({ buildQueuedAt: 1 }, { partialFilterExpression: { buildQueuedAt: { $type: "date" } } })

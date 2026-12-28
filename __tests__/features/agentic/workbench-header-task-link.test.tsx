@@ -11,6 +11,7 @@ vi.mock("@/features/agentic/components/WorkbenchStageBadge", () => ({ WorkbenchS
 vi.mock("@/features/agentic/components/workbench/WorkbenchStageMenu", () => ({ WorkbenchStageMenu: () => null }))
 vi.mock("@/features/agentic/components/workbench/ForkStatusBadge", () => ({ ForksOpenBadge: () => null }))
 
+import { routeText } from "@/features/agentic/git-route"
 import { WorkbenchHeader } from "@/features/agentic/components/workbench/WorkbenchHeader"
 
 const ID = "a".repeat(24)
@@ -46,5 +47,15 @@ describe("WorkbenchHeader — link da tarefa (OPE-146)", () => {
         render(<WorkbenchHeader workbench={workbench({ taskCode: "" })} central={central} connected />)
         const link = document.querySelector(`a[href="/tarefas/${ID}"]`)
         expect(link).toBeTruthy()
+    })
+})
+
+describe("WorkbenchHeader — base e destino (OPE-289)", () => {
+    it("mostra a rota gravada na mesa; sem rota, nada muda", () => {
+        const route = { mode: "isolated", base: "epic/x", target: "epic/x", finalTarget: "main" } as const
+        const { rerender } = render(<WorkbenchHeader workbench={workbench({ route })} central={central} connected />)
+        expect(screen.getAllByText(routeText(route)).length).toBeGreaterThan(0)
+        rerender(<WorkbenchHeader workbench={workbench({ route: null })} central={central} connected />)
+        expect(screen.queryByText(routeText(route))).toBeNull()
     })
 })

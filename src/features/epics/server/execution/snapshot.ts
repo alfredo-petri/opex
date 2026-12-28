@@ -7,12 +7,13 @@ import { loadAgenticSettings } from "@/features/agentic/server/settings"
 import { executionOf, ineligibleReason, type EligibilityInput, type IneligibleReason } from "../../execution/eligibility"
 import { planEpic, type PlanningNode } from "../../graph/planning"
 import type { WaveEdge } from "../../graph/waves"
+import { isDelivered } from "../../integration/rules"
 import { taskKey } from "../../keys"
 import { countsInProgress } from "../../progress"
 import { dependencyStatesFor } from "../gate"
 import { loadEpicData, type EpicData } from "../service"
 import { loadNodeStates, type LeanTask } from "../states"
-import { occupiesLimit, type LeanDispatch } from "./dispatches"
+import { dispatchRouteChanged, occupiesLimit, type LeanDispatch } from "./dispatches"
 
 /**
  * Retrato do épico para decidir a execução: só o banco local, para poder rodar dentro da trava. A tela, a reconciliação e
@@ -20,6 +21,7 @@ import { occupiesLimit, type LeanDispatch } from "./dispatches"
  */
 
 export interface CentralTarget {
+    git?: { baseBranch: string; prTargetBranch: string }
     centralId: string | null
     queueColumn: string | null
     /** Mesas ao mesmo tempo na central. */
@@ -68,7 +70,8 @@ export async function centralsByProject(projectIds: readonly string[]): Promise<
         docs.map((doc): [string, CentralTarget] => {
             const config = parseCentralConfig(doc.config)
             const queueColumn = resolveCentralColumns(settings.columns, config.columns).queue || null
-            return [doc.projectId, { centralId: String(doc._id), queueColumn, limit: config.maxConcurrent, problem: !config.enabled ? "central_disabled" : !queueColumn ? "no_queue" : null }]
+            const { baseBranch, prTargetBranch } = config.git
+            return [doc.projectId, { centralId: String(doc._id), git: { baseBranch, prTargetBranch }, queueColumn, limit: config.maxConcurrent, problem: !config.enabled ? "central_disabled" : !queueColumn ? "no_queue" : null }]
         }),
     )
 }
@@ -104,7 +107,7 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
         const state = states.get(taskKey(id))
         const workbench = workbenches.get(id)
         const central = centrals.get(task.projectId) ?? NO_CENTRAL
-        const flags = { concluded: state?.concluded ?? false, delivered: state?.proof.delivered ?? false, archived: task.archived === true, cancelled: state?.cancelled ?? false }
+        const flags = { concluded: state?.concluded ?? false, delivered: isDelivered(state), archived: task.archived === true, cancelled: state?.cancelled ?? false }
         const counted = countsInProgress(flags)
         const blocked = (dependencies.get(id) ?? []).some((dependency) => !dependency.satisfied)
         const unlocked = !blocked && (dependencies.get(id) ?? []).some((dependency) => dependency.via === "delivery" || dependency.via === "epic")
@@ -116,7 +119,7 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
             cancelled: flags.cancelled,
             blocked,
             unlocked,
-            mergedAt: state?.proof.delivered ? state.proof.pr.mergedAt : null,
+            mergedAt: state?.proof.delivered ? state.proof.pr.mergedAt : state?.integrated?.delivered ? state.integrated.pr.mergedAt : null,
             workbench: workbench ? { id: String(workbench._id), stage: workbench.stage } : null,
             central,
             dispatch,
@@ -148,7 +151,10 @@ export async function loadExecutionSnapshot(epicId: string): Promise<ExecutionSn
             return item.ineligible === null ? [item] : []
         }),
         running: docs.filter(occupiesLimit).length,
-        queued: items.filter((item) => item.dispatch?.status === "queued" && !item.workbench && !item.blocked && !item.central.problem).length,
+        queued: items.filter(({ dispatch, workbench, blocked, central, node }) =>
+            dispatch?.status === "queued" && !workbench && !blocked && !central.problem &&
+            !dispatchRouteChanged(dispatch, data.epic, states.get(node.key), central.git),
+        ).length,
     }
 }
 

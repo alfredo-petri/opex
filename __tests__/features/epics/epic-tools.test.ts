@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FakeGithub } from '../../helpers/fake-github'
+import type { FakeRefs } from '../../helpers/fake-refs'
 import type { MemoryModel } from '../../helpers/memory-model'
 
 /** Ferramentas de épicos e dependências dos agentes sobre os serviços reais, com o GitHub simulado. */
 
 const mocks = vi.hoisted(() => ({
   github: null as unknown as FakeGithub,
+  refs: null as unknown as FakeRefs,
   models: {} as Record<string, MemoryModel>,
   pending: [] as Promise<unknown>[],
   audit: vi.fn(),
@@ -15,6 +17,20 @@ const mocks = vi.hoisted(() => ({
 
 vi.unmock('@/features/epics/server/gate')
 vi.unmock('@/features/epics/server/deliveries')
+vi.mock('@/lib/db/models/Opex', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  const actions = memoryModel()
+  return {
+    OpexSession: (mocks.models.session = memoryModel()), OpexMessage: memoryModel(),
+    OpexPendingAction: { ...actions, findByIdAndUpdate: (id: string, update: Record<string, unknown>) => actions.findOneAndUpdate({ _id: id }, update) },
+  }
+})
+vi.mock('@/features/opex-agent/server/sessions', () => ({ opexDb: vi.fn(), loadSession: vi.fn(), publishSessionUpdated: vi.fn() }))
+vi.mock('@/features/opex-agent/server/runner', () => ({ queueFollowUp: vi.fn() }))
+vi.mock('@/features/maddox-agent/server/settings', () => ({
+  loadMaddoxSettings: async () => ({ settings: { enabled: true, disabledTools: [] } }),
+  maddoxToolMetas: async () => [{ name: 'configure_epic_branch', group: 'epics', risk: 'destructive' }],
+}))
 vi.unmock('@/features/epics/server/model-overrides')
 vi.mock('ai', () => ({ dynamicTool: (def: unknown) => def }))
 vi.mock('@/features/agentic/server/centrals', () => ({ listCentrals: async () => [] }))
@@ -39,9 +55,9 @@ vi.mock('@/features/github/server/events', () => ({ publishGithubUpdated: vi.fn(
 vi.mock('@/features/github/server/mappings', () => ({ getMapping: async () => ({ typeLabels: {}, priorityLabels: {} }) }))
 vi.mock('@/features/github/logic', async (original) => ({ ...(await original<object>()), reverseLabels: () => [], issueTaskType: () => null, mapTaskType: () => ({ value: null }), mapPriority: () => ({ value: 'medium' }) }))
 vi.mock('@/features/github/client', async () => {
-  const { fakeGithub } = await import('../../helpers/fake-github')
-  mocks.github = fakeGithub()
-  return mocks.github.clientMock()
+  mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
+  mocks.github = mocks.refs.github
+  return mocks.refs.clientMock()
 })
 vi.mock('@/lib/db/models/DevTask', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -125,7 +141,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   mocks.pending.length = 0
   for (const item of [...Object.values(mocks.models), ...epicModels]) item.docs.length = 0
-  mocks.github.reset()
+  mocks.refs.reset()
   const project = await mocks.models.project!.create({ name: 'app', repo: REPO, sigla: 'APP', closedColumnKey: 'done', entryColumnKey: 'todo', enabled: true, taskSeq: 100 })
   projectId = String((project as unknown as { _id: string })._id)
   await mocks.models.central!.create({ projectId, config: { enabled: true, columns: { inheritQueue: true, inheritMovement: true, queue: null, onStart: null, onPr: null, onDone: null } } })
@@ -175,6 +191,93 @@ describe('criação e leitura', () => {
     mocks.github.failWhen(null)
     expect(await run('resume_epic_operation', { operationKey: failed.operationKey })).toMatchObject({ status: 'done' })
     expect(tasks()).toHaveLength(2)
+  })
+})
+
+describe('branch de integração', () => {
+  it('get_epic traz a rota herdada e o projectId que as ferramentas pedem', async () => {
+    const epic = await seedEpic()
+    expect((await run('get_epic', { epic })).branches).toMatchObject([{ projectId, repo: REPO, mode: 'Herdar da central', suggestion: expect.stringMatching(/^epic\//) }])
+  })
+
+  it('configurar pede confirmação e recusa projeto de fora do épico', async () => {
+    const epic = await seedEpic()
+    expect(epicTools.find((tool) => tool.name === 'configure_epic_branch')!.risk).toBe('destructive')
+    await expect(run('configure_epic_branch', { epic, projectId: 'f'.repeat(24), mode: 'inherit', preview: 'x' })).rejects.toThrow('não faz parte do épico')
+  })
+
+  const tool = () => epicTools.find((item) => item.name === 'configure_epic_branch')!
+  const saved = () => (Epic as unknown as MemoryModel).docs[0]!.integrations as { state: string; branch: string }[] | undefined
+
+  it('Maddox: o MCP só configura a branch protegida após a decisão única no card da prévia', async () => {
+    const { callMaddoxTool } = await import('@/features/maddox-agent/server/mcp-server')
+    const { OPENCODE_SESSION_META } = await import('@/features/maddox-agent/mcp-protocol')
+    const { beginTurn, liveMessageOf, endTurn } = await import('@/features/opex-agent/server/hub')
+    const { decideAction } = await import('@/features/opex-agent/server/confirmations')
+    const session = await mocks.models.session!.create({ agent: 'maddox', opencodeSessionId: 'ses_m', clientId: null, userId: 'local' })
+    const id = String(session._id)
+    const controller = new AbortController()
+    const messageId = 'a'.repeat(24)
+    beginTurn(id, messageId, controller)
+    try {
+      mocks.refs.set(REPO, 'main', ['app-m1'])
+      mocks.refs.set(REPO, 'epic/x', ['app-m1', 'x1'])
+      mocks.refs.protect(REPO, 'epic/x')
+      const choice = { epic: await seedEpic(), projectId, mode: 'existing', branch: 'epic/x' }
+      const { token } = await run('preview_epic_branch', choice)
+      const result = await callMaddoxTool('owner', 'configure_epic_branch', { ...choice, preview: token, confirmed: true }, { [OPENCODE_SESSION_META]: 'ses_m' })
+      expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('confirmation_required') })
+      expect(saved() ?? []).toEqual([])
+      const card = liveMessageOf(id)!.parts.find((part) => part.type === 'tool')
+      expect(card?.confirmation?.summary).toContain('protegida')
+      const decide = () => decideAction(card!.confirmation!.actionId, 'confirm', 'local', { kind: 'owner', agent: 'maddox' })
+      expect(await decide()).toMatchObject({ status: 'confirmed' })
+      expect(saved()).toMatchObject([{ state: 'active', branch: 'epic/x' }])
+      await expect(decide()).rejects.toMatchObject({ code: 'OPEX_ACTION_DECIDED' })
+    } finally {
+      endTurn(id, controller, { type: 'turn-end', messageId, status: 'complete', error: null })
+    }
+  })
+
+  it('o card traz repositório, rota e avisos do servidor, e só a confirmação do dono os aceita', async () => {
+    mocks.refs.set(REPO, 'main', ['app-m1'])
+    mocks.refs.set(REPO, 'epic/x', ['app-m1', 'x1'])
+    mocks.refs.protect(REPO, 'epic/x')
+    const choice = { epic: await seedEpic(), projectId, mode: 'existing', branch: 'epic/x' }
+    const { token } = await run('preview_epic_branch', choice)
+    const input = tool().input.parse({ ...choice, preview: token }) as never
+    const summary = await tool().describeConfirmation!(input)
+    for (const text of [`em ${REPO}`, 'Hoje:', 'epic/x → PR para epic/x → final: main', 'Ao confirmar, você aceita:', 'protegida']) expect(summary).toContain(text)
+    // Confirmação desligada na ferramenta: ninguém leu o aviso.
+    await expect(run('configure_epic_branch', input)).rejects.toThrow('Só o dono aceita')
+    expect(saved() ?? []).toEqual([])
+    await tool().execute(input, { sessionId: 's1', actorId: 'local', confirmed: true } as never)
+    expect(saved()).toMatchObject([{ state: 'active', branch: 'epic/x' }])
+  })
+
+  it('o que muda entre o card e a confirmação cancela a gravação', async () => {
+    mocks.refs.set(REPO, 'main', ['app-m1'])
+    const choice = { epic: await seedEpic(), projectId, mode: 'create', branch: 'epic/x' }
+    const { token } = await run('preview_epic_branch', choice)
+    const input = tool().input.parse({ ...choice, preview: token }) as never
+    await tool().describeConfirmation!(input)
+    mocks.refs.set(REPO, 'develop', ['app-m1'])
+    mocks.models.central!.docs[0]!.config = { git: { baseBranch: 'develop', prTargetBranch: 'develop' } }
+    await expect(tool().execute(input, { sessionId: 's1', actorId: 'local', confirmed: true } as never)).rejects.toThrow('preview_epic_branch')
+    expect(saved() ?? []).toEqual([])
+    expect(mocks.refs.has(REPO, 'epic/x')).toBe(false)
+  })
+
+  it('sem o token da prévia, ou com um que não vale mais, nada é gravado', async () => {
+    const epic = await seedEpic()
+    mocks.refs.set(REPO, 'main', ['app-m1'])
+    await expect(run('configure_epic_branch', { epic, projectId, mode: 'inherit' })).rejects.toThrow()
+    await expect(run('configure_epic_branch', { epic, projectId, mode: 'inherit', preview: 'inventado' })).rejects.toThrow('preview_epic_branch')
+  })
+
+  it('o modelo não tem como aceitar avisos nem pular a prévia pela entrada', () => {
+    const shape = epicTools.find((tool) => tool.name === 'configure_epic_branch')!.input as unknown as { shape: Record<string, unknown> }
+    expect(Object.keys(shape.shape).sort()).toEqual(['branch', 'epic', 'mode', 'preview', 'projectId'])
   })
 })
 
@@ -267,6 +370,6 @@ describe('conversão', () => {
 })
 
 it('o que muda a estrutura do épico pede confirmação, e a exceção manual não existe para os agentes', () => {
-  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'convert_to_epic', 'reopen_epic', 'resume_epic_execution', 'start_epic_execution', 'start_epic_tasks', 'transfer_epic_tasks', 'unlink_epic_tasks'])
+  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'configure_epic_branch', 'convert_to_epic', 'reopen_epic', 'resume_epic_execution', 'start_epic_execution', 'start_epic_tasks', 'transfer_epic_tasks', 'unlink_epic_tasks'])
   expect(epicTools.some((tool) => /exception|excecao/.test(tool.name))).toBe(false)
 })

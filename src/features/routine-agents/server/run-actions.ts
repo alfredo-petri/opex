@@ -78,7 +78,7 @@ async function executeConfirmedTool(run: RoutineRunDoc, choice: string | null): 
         // A escolha só vale para o mesmo pedido, da mesma conexão (`expected`): mudou → nada é aprovado.
         const mcpApproval = choice && action.approval ? { mcpApproval: { mode: "answer" as const, choice, expected: action.approval } } : {}
         const output = await Promise.race([
-            tool.execute(tool.input.parse(raw), { sessionId: "", actorId: "local", scope: OWNER_SCOPE, secrets, signal: controller.signal, routine: { agentId: String(run.agentId), runId: String(run._id) }, ...mcpApproval }),
+            tool.execute(tool.input.parse(raw), { sessionId: "", actorId: "local", scope: OWNER_SCOPE, confirmed: true, secrets, signal: controller.signal, routine: { agentId: String(run.agentId), runId: String(run._id) }, ...mcpApproval }),
             timeout,
         ]).finally(() => clearTimeout(timer))
         return `Resultado de "${tool.label}" (executada pelo Opex após a confirmação): ${JSON.stringify(compactToolOutput(output)).slice(0, 8_000)}`

@@ -1,3 +1,8 @@
+import { randomUUID } from "node:crypto"
+import { cancelReservation, recoverOpening, recoverReservation, reservationFilter } from "./central-deletion"
+import { withLinksLock } from "@/features/epics/server/lock"
+import { recoverIntegrationWrite } from "@/features/epics/server/integration/write"
+import { Epic } from "@/lib/db/models/Epic"
 import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
@@ -90,7 +95,16 @@ export async function updateCentral(id: string, config: CentralConfig, actorId: 
         AGENT_ROLES.map((role) => ({ label: AGENT_ROLE_LABELS[role].label, config: config.agents[role] })),
         false,
     )
-    await AgenticCentral.updateOne({ _id: doc._id }, { $set: { config } })
+    await withLinksLock(async () => {
+        const gitRevision = await recoverIntegrationWrite(doc.projectId)
+        const branch = config.git.prTargetBranch
+        if (await Epic.exists({ integrations: { $elemMatch: { projectId: doc.projectId, branch, state: { $in: ["active", "creating"] } } } }) ||
+            await AgenticWorkbench.exists({ centralId: id, stage: { $ne: "done" }, "gitRoute.mode": "isolated", "gitRoute.target": branch })) {
+            throw new DomainError(409, `${branch} está em uso como integração de épico. Escolha outro destino final para a central.`, "CENTRAL_TARGET_IN_USE")
+        }
+        const saved = await AgenticCentral.updateOne({ _id: doc._id, gitRevision, integrationWrite: null }, { $set: { config, gitRevision: randomUUID() } })
+        if (!saved.matchedCount) throw new DomainError(409, "A central mudou. Atualize antes de salvar novamente.", "CENTRAL_BUSY")
+    })
     await recordAudit({ userId: actorId, entidade: AGENTIC_AUDIT_CENTRAL, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, antes: before, depois: config })
     centralLogger(id).info("Configuração da central atualizada")
     await publishAgentic({ centralId: id })
@@ -103,19 +117,57 @@ export async function updateCentral(id: string, config: CentralConfig, actorId: 
 
 export async function deleteCentral(id: string, actorId: string): Promise<void> {
     const { doc } = await loadCentral(id)
+    if (doc.openingId) await recoverOpening(id)
     const active = await AgenticWorkbench.countDocuments({ centralId: id, stage: { $ne: "done" } })
     if (active > 0) throw new DomainError(409, `A central tem ${active} mesa(s) em andamento: conclua ou exclua as mesas antes`, "CENTRAL_IN_USE")
-    // Forks das mesas concluídas (sessões e saída); import dinâmico evita o ciclo com `forks.ts`.
+    const changed = () => new DomainError(409, "As mesas da central mudaram. Confira as mesas antes de tentar novamente.", "CENTRAL_IN_USE")
+    const cleaning = doc.deletion?.phase === "cleaning"
+    if (doc.deletion && !cleaning && !await cancelReservation(id, doc.deletion.id, true)) throw changed()
+    const finished = await AgenticWorkbench.find({ centralId: id, stage: "done" }).select({ _id: 1, taskId: 1, gitRoute: 1, pr: 1, completedAt: 1, centralDeletionId: 1 }).lean()
+    const centralDeletionId = cleaning && doc.deletion ? doc.deletion.id : randomUUID()
+    for (const item of finished) {
+        if (cleaning && item.centralDeletionId === centralDeletionId) continue
+        if (item.centralDeletionId && !await recoverReservation(id, item.centralDeletionId)) throw changed()
+        if (item.gitRoute?.mode === "isolated" && item.pr) await (await import("@/features/epics/server/deliveries")).preserveWorkbenchDelivery(item)
+    }
+    if (!cleaning) {
+        // A criação relê deletion sob a mesma trava. Se ela venceu, a conferência do lote abaixo
+        // detecta a mesa nova; se a reserva venceu, a abertura não pode inserir.
+        const claim = await withLinksLock(async () => {
+            if (doc.integrationWrite) await recoverIntegrationWrite(doc.projectId)
+            return AgenticCentral.updateOne({ _id: id, deletion: null, openingId: null, integrationWrite: null }, { $set: { deletion: { id: centralDeletionId, phase: "reserving", at: new Date() } } })
+        })
+        if (!claim.matchedCount) throw changed()
+    }
+    try {
+        for (const item of finished) {
+            if (cleaning && item.centralDeletionId === centralDeletionId) continue
+            const result = await AgenticWorkbench.updateOne(
+                reservationFilter(id, item),
+                { $set: { centralDeletionId } },
+            )
+            if (!result.matchedCount) throw changed()
+        }
+        if (await AgenticWorkbench.exists({ centralId: id, centralDeletionId: { $ne: centralDeletionId } })) throw changed()
+        const fence = await AgenticCentral.updateOne(
+            { _id: id, "deletion.id": centralDeletionId, "deletion.phase": cleaning ? "cleaning" : "reserving" },
+            { $set: { "deletion.phase": "cleaning" } },
+        )
+        if (!fence.matchedCount) throw changed()
+    } catch (error) {
+        if (!cleaning) await cancelReservation(id, centralDeletionId, false)
+        throw error
+    }
     await (await import("./forks")).deleteCentralForks(id)
-    const finished = await AgenticWorkbench.find({ centralId: id }).select({ _id: 1 }).lean()
     await AgenticEvent.deleteMany({ workbenchId: { $in: finished.map((item) => String(item._id)) } })
     const { deleteWorkbenchFiles } = await import("./files")
-    for (const item of finished) await deleteWorkbenchFiles(String(item._id)).catch(() => undefined)
-    await AgenticWorkbench.deleteMany({ centralId: id })
+    for (const item of finished) await deleteWorkbenchFiles(String(item._id))
+    await AgenticWorkbench.deleteMany({ centralId: id, stage: "done", centralDeletionId, _id: { $in: finished.map((item) => item._id) } })
+    if (await AgenticWorkbench.exists({ centralId: id })) throw new DomainError(409, "As mesas da central mudaram. Confira as mesas antes de tentar novamente.", "CENTRAL_IN_USE")
     await import("./attention").then(({ forgetWorkbenchAttention }) => forgetWorkbenchAttention(finished.map((item) => String(item._id)))).catch((error: unknown) => centralLogger(id).warn("Falha ao remover os avisos das mesas", { error: error instanceof Error ? error.message : String(error) }))
     // Memórias do agente desenvolvedor desta central: o canal é arquivado no Engramind (recuperável); falha não bloqueia.
     const archived = await (await import("@/features/ai/server/agent-memory-service")).archiveCentralMemories(id)
-    await AgenticCentral.deleteOne({ _id: doc._id })
+    await AgenticCentral.deleteOne({ _id: doc._id, "deletion.id": centralDeletionId })
     await recordAudit({ userId: actorId, entidade: AGENTIC_AUDIT_CENTRAL, entidadeId: id, acao: AcaoAuditoria.EXCLUIR, antes: { produto: doc.projectName }, depois: { canalMemoriasArquivado: archived } })
     await publishAgentic({ centralId: id })
 }

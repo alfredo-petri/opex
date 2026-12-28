@@ -9,7 +9,7 @@ import { EpicSyncBadge } from "../EpicSyncBadge"
 
 interface DependencyRowProps {
     dependency: DependencyWithSyncDto
-    /** O início da tarefa depende desta entrega (só filha de épico). */
+    /** O início da tarefa depende desta entrega. */
     enforced: boolean
     pending: boolean
     onRemove: () => void
@@ -54,7 +54,7 @@ export function DependencyRow({ dependency, enforced, pending, onRemove, onExcep
                 )}
                 {sync !== "synced" && sync !== "none" && <EpicSyncBadge state={sync} error={syncError} />}
             </div>
-            {enforced && (exception || !satisfied) && (
+            {(exception || (enforced && !satisfied)) && (
                 <div className="pl-[22px]">
                     <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" disabled={pending} onClick={exception ? onUndoException : onException}>
                         {exception ? "Desfazer exceção" : "Liberar com exceção"}

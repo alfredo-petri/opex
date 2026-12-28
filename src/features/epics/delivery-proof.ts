@@ -18,8 +18,17 @@ export interface DeliveryPrFact {
     via: "workbench" | "closes" | "code"
 }
 
+/** Commit da entrega comprovadamente contido em outra branch (OPE-289); `integrationId: null` = destino final. */
+export interface DeliveryContainmentFact {
+    repo: string
+    integrationId: string | null
+    branch: string
+    sha: string
+}
+
 export interface DeliveryFacts {
     prs: readonly DeliveryPrFact[]
+    evidence?: { contained: readonly DeliveryContainmentFact[]; presence?: readonly { integrationId: string; sha: string; ok: boolean }[] } | null
     defaultBranch: string | null
     checkedAt: Date | string | null
     error: string | null
@@ -40,12 +49,15 @@ const refOf = (pr: DeliveryPrFact): DeliveryPrRef => ({ repo: pr.repo, number: p
 const missing = (reason: DependencyReason, pr: DeliveryPrRef | null = null, detail?: string): DeliveryProof => ({ delivered: false, reason, message: detail ? `${DEPENDENCY_REASONS[reason]}: ${detail}` : DEPENDENCY_REASONS[reason], pr })
 
 /** `targetBranch`: branch de destino da central do repositório; sem central, vale a branch padrão gravada nos fatos. */
-export function proofOf(facts: DeliveryFacts | null | undefined, targetBranch: string | null): DeliveryProof {
+export function proofOf(facts: DeliveryFacts | null | undefined, targetBranch: string | null, repo?: string): DeliveryProof {
     const target = targetBranch ?? facts?.defaultBranch ?? null
-    const merged = (facts?.prs ?? []).filter((pr) => pr.state === "merged")
+    const merged = (facts?.prs ?? []).filter((pr) => pr.state === "merged" && (!repo || pr.repo.toLowerCase() === repo.toLowerCase()))
     const proof = target ? merged.find((pr) => pr.baseRef === target) : undefined
     // Um merge já comprovado vale mesmo com a última consulta em erro ou antiga.
     if (proof) return { delivered: true, pr: refOf(proof) }
+    // Entrou por outra branch (a de integração do épico) e o commit chegou ao destino depois.
+    const arrived = merged.find((pr) => pr.mergeSha && facts?.evidence?.contained.some((item) => item.integrationId === null && item.repo.toLowerCase() === pr.repo.toLowerCase() && item.branch === target && item.sha === pr.mergeSha))
+    if (arrived) return { delivered: true, pr: refOf(arrived) }
     if (!facts || (!facts.checkedAt && !facts.error)) return missing("no_data")
     if (facts.error) return missing("check_error", null, facts.error)
     if (!target) return missing("no_data")

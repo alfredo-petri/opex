@@ -272,7 +272,7 @@ describe('merge automático', () => {
   it('PR pronto (mergeable true, estado clean e fora do rascunho) aciona o merge automático', async () => {
     mocks.request.mockResolvedValue({ state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', draft: false, base: { ref: 'main', sha: 'b1' }, head: { ref: 'feat/x', sha: 'h1' } })
     await watchPullRequests()
-    expect(mocks.autoMerge).toHaveBeenCalledWith('w1', { baseBranch: 'main' })
+    expect(mocks.autoMerge).toHaveBeenCalledWith('w1', { baseBranch: 'main', unchecked: false })
     expect(mocks.conflict).not.toHaveBeenCalled()
     expect(mocks.feedback).not.toHaveBeenCalled()
   })

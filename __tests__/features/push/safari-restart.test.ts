@@ -72,7 +72,7 @@ function controlLimits(): void {
 async function workbench(stage: string, forms: { id: string }[] = []): Promise<string> {
     const run = { runState: "idle", pendingPermissions: [], pendingForms: [], turnStartedAt: STARTED }
     await refinements.create({ taskId: "t1", ...run, updatedAt: STARTED, resolved: stage !== "refining", closedAt: null, ...(stage === "refining" ? { pendingForms: [{ id: "f1" }] } : {}) })
-    return String((await workbenches.create({ taskId: "t1", taskCode: "OPE-1", taskTitle: "Tarefa", stage, updatedAt: STARTED, ...run, pendingForms: forms }))._id)
+    return String((await workbenches.create({ centralId: "c1", taskId: "t1", taskCode: "OPE-1", taskTitle: "Tarefa", stage, updatedAt: STARTED, ...run, pendingForms: forms }))._id)
 }
 
 /** A memória de um processo não passa para o seguinte. */

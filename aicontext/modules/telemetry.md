@@ -28,6 +28,10 @@ fala com o Prometheus.
 | `observability.detail.open` | Navegador | Do clique na operação até o detalhe aparecer | — |
 | `epics.health.open` | Navegador | Da troca para o modo Saúde até a saúde aparecer nos cartões | `epic_health_open` |
 | `epics.health.read` | Servidor | Consulta da saúde de um épico | — |
+| `epics.integration.configure` | Servidor | Escolha, criação, troca ou remoção da branch de um repositório do épico | — |
+| `epics.route.resolve` | Servidor | Base e destino de uma filha de épico ao abrir a mesa, com a conferência no GitHub | — |
+| `epics.integration.confirm` | Servidor | Conferência do commit de uma entrega na branch do épico ou no destino final, uma por consulta: `ok` = está lá, `cancelled` = ainda não, `error` = branch ausente ou GitHub sem resposta | — |
+| `epics.integration.first_merge` | Servidor | Primeira entrega em cada branch configurada, contada uma vez; o tempo não se aplica | — |
 | `epics.models.save` | Servidor | Troca ou volta à herança do modelo de uma etapa do épico, pela tela ou por um agente | — |
 | `prognostic.findings.open` | Navegador | Da abertura da aba Saúde de uma entrega até os achados aparecerem | `prognostic_findings_open` |
 | `prognostic.proposal.convert` | Servidor | Criação da tarefa e da issue de uma proposta aprovada; a nova tentativa conta de novo | — |
@@ -193,6 +197,8 @@ Tempo real em `private-app`: `telemetry-updated` (`{ environment }`, a cada grav
 - A prévia comprova só o caminho até o MongoDB. Prometheus e Umami são conferidos em produção.
 - Os totais do Prometheus reiniciam a cada deploy; as contagens usam `increase`, que trata o reinício e é aproximada.
 - Bloqueador de anúncios pode impedir o Umami sem afetar as outras fontes.
+- Uso da branch de integração: `epics.integration.first_merge` com `ok` ÷ `epics.integration.configure` com `ok` mostra quantas
+  configurações chegaram a receber uma entrega. `configure` também conta trocas e remoções, então a razão é uma aproximação.
 - O grafo de épicos mantém a coleta própria (`epic_graph_metrics`, ver `epics.md`) e usa daqui só o ambiente e a versão.
 
 ## Testes

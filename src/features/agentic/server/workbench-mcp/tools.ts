@@ -69,6 +69,7 @@ async function getWorkbench(scope: WorkbenchMcpScope) {
         mesa: { tipo: doc.kind === "plugin" ? "plugin" : "repositório", etapa: workbenchStageLabel(stage, doc.kind === "plugin" ? "plugin" : "repo"), estado: doc.runState },
         ...(scope.fork ? { conversaAtual: `Fork ${scope.fork.number}` } : {}),
         branch: doc.branch,
+        ...(doc.gitRoute ? { rotaDoCodigo: { base: doc.gitRoute.base, destinoDoPr: doc.gitRoute.target, destinoFinal: doc.gitRoute.finalTarget } } : {}),
         worktree: doc.worktreePath,
         ...(doc.kind === "plugin" && doc.plugin ? { plugin: { id: doc.plugin.pluginId, pastaDeTrabalho: doc.plugin.workDir } } : {}),
         plano: {

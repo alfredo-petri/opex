@@ -82,6 +82,8 @@ export interface GraphNodeDto {
     archived: boolean
     /** Merge comprovado na branch de destino. */
     delivered: boolean
+    /** Merge comprovado na branch de integração do épico; `null` = herda da central ou nó de fora (OPE-289). */
+    integrated?: boolean | null
     /** Conta no progresso deste épico (externa e raiz nunca contam). */
     counted: boolean
     pr: DeliveryPrRef | null

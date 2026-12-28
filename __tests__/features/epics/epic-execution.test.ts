@@ -587,6 +587,44 @@ describe('tarefa aprovada numa análise (OPE-278)', () => {
 })
 
 describe('decisões do dono', () => {
+  it('com limite de uma mesa, a seleção retida por troca de rota deixa outra entrega automática abrir', async () => {
+    setCentral({ maxConcurrent: 1 })
+    const busy = await task('APP-90', { epicId: null })
+    await openBench(busy, 'manual')
+    const a = await task('APP-2')
+    const b = await task('APP-3')
+    await startEpicTasks(epicId, [a], ACTOR, 'tela', { [projectId]: JSON.stringify([epicId, null, REPO, 'inherited', 'main', 'main', 'main']) })
+    await settle()
+    await automatic(1)
+    expect(dispatchesOf(b)).toHaveLength(0)
+    setCentral({ maxConcurrent: 1, git: { baseBranch: 'develop', prTargetBranch: 'main' } })
+    await stage(busy, { stage: 'done', runState: 'idle' })
+    await reconcileEpicExecution(epicId)
+    await settle()
+    expect(benchOf(a)).toBeFalsy()
+    expect((await getEpicExecution(epicId)).tasks.find((item) => item.taskId === a)?.dispatch?.hold).toBe('route_changed')
+    expect(dispatchesOf(b)).toMatchObject([{ origin: 'automatic', status: 'started' }])
+    expect(benchOf(b)).toBeTruthy()
+  })
+
+  it('a rota confirmada acompanha o card até a vaga e só uma nova confirmação libera a troca', async () => {
+    setCentral({ maxConcurrent: 1 })
+    await openBench(await task('APP-90', { epicId: null }), 'manual')
+    const card = await task('APP-2')
+    const routes = (base: string) => ({ [projectId]: JSON.stringify([epicId, null, REPO, 'inherited', base, 'main', 'main']) })
+    await startEpicTasks(epicId, [card], ACTOR, 'tela', routes('main'))
+    await settle()
+    expect(dispatchesOf(card)).toMatchObject([{ status: 'queued', expectedRoute: routes('main')[projectId] }])
+    setCentral({ git: { baseBranch: 'develop', prTargetBranch: 'main' } })
+    await pumpAllCentralQueues()
+    expect(benchOf(card)).toBeFalsy()
+    expect((await getEpicExecution(epicId)).tasks).toMatchObject([{ dispatch: { hold: 'route_changed' } }])
+    await expect(openBench(card, 'queue')).rejects.toMatchObject({ status: 409 })
+    await startEpicTasks(epicId, [card], ACTOR, 'tela', routes('develop'))
+    await settle()
+    expect(dispatchesOf(card)).toMatchObject([{ status: 'started', expectedRoute: routes('develop')[projectId] }])
+  })
+
   it('o card retirado da fila não volta sozinho; devolver à automação encaminha de novo', async () => {
     setCentral({ maxConcurrent: 1 })
     await openBench(await task('APP-90', { epicId: null }), 'manual')
@@ -1506,7 +1544,13 @@ describe('pontos de entrada', () => {
 
   it('tela: iniciar as escolhidas e devolver a retirada à automação', async () => {
     const [a, b] = [await task('APP-2'), await task('APP-3')]
-    expect((await call(selectionRoute, { taskIds: [a] })).status).toBe(200)
+    const expectedRoutes = { [projectId]: JSON.stringify([epicId, null, REPO, 'inherited', 'main', 'main', 'main']) }
+    setCentral({ git: { baseBranch: 'develop', prTargetBranch: 'main' } })
+    expect((await call(selectionRoute, { taskIds: [a, b], expectedRoutes })).status).toBe(409)
+    expect(dispatchesOf(a)).toHaveLength(0)
+    expect(dispatchesOf(b)).toHaveLength(0)
+    setCentral({})
+    expect((await call(selectionRoute, { taskIds: [a], expectedRoutes })).status).toBe(200)
     expect(opened()).toEqual(['APP-2'])
     setCentral({ maxConcurrent: 1 })
     await automatic()

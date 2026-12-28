@@ -1,6 +1,8 @@
 import { dbConnect } from "@/lib/db"
+import type { QueryFilter } from "mongoose"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { NOT_OCCUPYING_STAGES } from "../constants"
+import { isolationBlocker } from "@/features/epics/server/integration/compatibility"
 
 /**
  * Vagas do limite de mesas da central (`maxConcurrent`). Ocupam vaga as mesas não concluídas que
@@ -41,10 +43,16 @@ export async function occupiedSlots(centralId: string, excludeId?: string | null
     return AgenticWorkbench.countDocuments({ centralId, stage: { $nin: [...NOT_OCCUPYING_STAGES] }, $nor:[{stage:'building',remoteWaiting:true,runState:'running'},{stage:'building',runState:'failed',failedImageVerification:{$ne:null}}], ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
 }
 
+/** Só as retomadas que este executor pode lançar têm prioridade sobre uma abertura. */
+export function resumeFilter(centralId: string): QueryFilter<IAgenticWorkbench> {
+    return { centralId, pendingTurn: { $ne: null }, ...(isolationBlocker() ? { "gitRoute.mode": { $ne: "isolated" as const } } : {}) }
+}
+
 /** Retomadas aguardando vaga na central, na ordem de chegada (FIFO). */
 export async function waitingResumes(centralId: string): Promise<IAgenticWorkbench[]> {
     await dbConnect()
-    return AgenticWorkbench.find({ centralId, pendingTurn: { $ne: null } }).sort({ "pendingTurn.queuedAt": 1, _id: 1 }).lean()
+    // A espera permanece no banco para o executor compatível, sem consumir vaga neste.
+    return AgenticWorkbench.find(resumeFilter(centralId)).sort({ "pendingTurn.queuedAt": 1, _id: 1 }).lean()
 }
 
 /** Vagas que sobram para as mesas novas da fila: as retomadas passam na frente. */

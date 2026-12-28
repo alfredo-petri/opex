@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
 vi.mock('@/features/color-palette/components/ColorPaletteField', () => ({ ColorPaletteField: () => null }))
+// A branch de cada repositório lê a API por conta própria (epic-integration-screen.test.tsx).
+vi.mock('@/features/epics/components/integration/EpicIntegrationSection', () => ({ EpicIntegrationSection: ({ epicId }: { epicId: string }) => <section aria-label="Branch de cada repositório">{epicId}</section> }))
 
 vi.mock('@/features/epics/components/fields/EpicModelsTab', () => ({ EpicModelsTab: ({ epicId }: { epicId: string }) => <p>modelos de {epicId}</p> }))
 
@@ -26,6 +28,7 @@ describe('EpicEditDialog', () => {
     const body = screen.getByLabelText('Título').closest('.overflow-y-auto')
     expect(body).not.toBeNull()
     expect(body!.contains(screen.getByLabelText('Limite de tarefas em paralelo'))).toBe(true)
+    expect(body!.contains(screen.getByRole('region', { name: 'Branch de cada repositório' }))).toBe(true)
     expect(body!.contains(screen.getByRole('heading', { name: 'Editar o épico OPE-1' }))).toBe(false)
     expect(body!.contains(screen.getByRole('button', { name: 'Salvar' }))).toBe(false)
     expect(body!.contains(screen.getByRole('button', { name: 'Cancelar' }))).toBe(false)

@@ -43,7 +43,9 @@ vi.mock('@/lib/db/models/Agentic', async () => {
   // O schema real aplica `startedAt` por padrão; o dublê em memória precisa do mesmo default.
   const baseCreate = workbench.create
   workbench.create = (doc: Record<string, unknown>) => baseCreate({ startedAt: new Date(), ...doc })
-  return { AgenticWorkbench: workbench, AgenticCentral: memoryModel(), AgenticEvent: memoryModel() }
+  const AgenticCentral = memoryModel()
+  await AgenticCentral.create({ _id: 'c1' })
+  return { AgenticWorkbench: workbench, AgenticCentral, AgenticEvent: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({
   loadCentral: mocks.loadCentral,

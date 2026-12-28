@@ -55,6 +55,22 @@ beforeEach(() => {
 })
 
 describe('listCentralQueue', () => {
+  it('na prévia mantém a retomada isolada para o original e abre a avulsa na vaga livre', async () => {
+    const cid = await central({ config: { maxConcurrent: 1, columns: { queue: 'fila' } } })
+    const pending = pendingTurn('2026-10-15T10:00:00Z')
+    const id = await openWorkbench(cid, 'x1', 'plan_review', { pendingTurn: pending, gitRoute: { mode: 'isolated' } })
+    const next = await task(1)
+    vi.stubEnv('OPEX_PREVIEW', '1')
+    try {
+      await pumpCentralQueue(cid)
+      expect(mocks.startPending).not.toHaveBeenCalled()
+      expect(mocks.start).toHaveBeenCalledWith(cid, next)
+      expect(mocks.models.workbench.docs[0]).toMatchObject({ _id: id, pendingTurn: pending })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('lista os cards da fila na ordem do kanban, com posição, ignorando quem já tem mesa', async () => {
     const cid = await central()
     const third = await task(30)

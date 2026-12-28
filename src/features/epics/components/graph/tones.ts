@@ -1,4 +1,4 @@
-import { AlertTriangle, Archive, Ban, CheckCircle2, CircleDashed, CircleDot, ClipboardCheck, Clock, GitPullRequest, Hourglass, Loader2, Lock, MessageCircleQuestion, MonitorPlay, ShieldQuestion, Flag, type LucideIcon } from "lucide-react"
+import { AlertTriangle, Archive, Ban, CheckCircle2, CircleDashed, CircleDot, ClipboardCheck, Clock, GitMerge, GitPullRequest, Hourglass, Loader2, Lock, MessageCircleQuestion, MonitorPlay, ShieldQuestion, Flag, type LucideIcon } from "lucide-react"
 import type { DeliveryStateId } from "../../graph/delivery-state"
 import type { DeliveryTone } from "../../graph/types"
 
@@ -29,6 +29,7 @@ export const STATE_ICONS: Record<DeliveryStateId, LucideIcon> = {
     cancelled: Ban,
     archived: Archive,
     delivered: CheckCircle2,
+    integrated: GitMerge,
     concluded_unproven: ShieldQuestion,
     working: Loader2,
     waiting_slot: Hourglass,

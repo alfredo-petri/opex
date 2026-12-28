@@ -10,6 +10,10 @@ import { EPIC_EXECUTION_MODES, HOLD_REASONS, MAX_PARALLEL_MAX, MAX_PARALLEL_MIN,
 import { CENTRAL_PROBLEMS, INELIGIBLE_LABELS } from "@/features/epics/execution/eligibility"
 import { updateEpicExecutionSchema } from "@/features/epics/execution/schemas"
 import type { EpicExecutionDto } from "@/features/epics/execution/types"
+import { routeText } from "@/features/agentic/git-route"
+import { INTEGRATION_MODE_LABELS, INTEGRATION_MODES, type IntegrationMode } from "@/features/epics/integration/constants"
+import { integrationChoiceSchema } from "@/features/epics/integration/schemas"
+import type { EpicIntegrationsDto, IntegrationPreviewDto } from "@/features/epics/integration/types"
 import { issueRefKey, parseBlockerKey, parseIssueRef, taskKey } from "@/features/epics/keys"
 import { convertEpicSchema, createEpicSchema, updateEpicSchema, type EpicChildInput, type EpicDependencyInput } from "@/features/epics/schemas"
 import { linkChildren, unlinkChildren } from "@/features/epics/server/children"
@@ -19,6 +23,7 @@ import { configureEpicExecution, pauseEpicExecution, resumeEpicExecution, startE
 import { getEpicExecution } from "@/features/epics/server/execution/view"
 import { getEpicGraph } from "@/features/epics/server/graph-view"
 import { importEpicIssues } from "@/features/epics/server/import"
+import { checkEpicIntegration, configureIntegration, getEpicIntegrations, previewIntegration } from "@/features/epics/server/integration/service"
 import { getEpicModels, setEpicModel } from "@/features/epics/server/models"
 import { resumeOperation, startOperation } from "@/features/epics/server/operations"
 import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic, updateEpic } from "@/features/epics/server/service"
@@ -37,6 +42,7 @@ import { resolveBlockerKeys, resolveTask, resolveTaskIds, slimTask, taskRefSchem
 const epicRef = taskRefSchema.describe("Épico: código (ex.: OPX-123), issue ou id da tarefa principal")
 const taskRefs = z.array(taskRefSchema).min(1).max(EPIC_MAX_CHILDREN)
 const blockerRefs = z.array(taskRefSchema).max(TASK_MAX_BLOCKERS)
+const epicProjectId = z.string().describe("Projeto do repositório (projectId em branches de get_epic)")
 const DEFAULT_COLOR = "#8000FF"
 const DEFAULT_ICON = "target"
 
@@ -54,6 +60,30 @@ const closeInput = z.object({
 
 const epicIdOf = async (ref: string) => (await resolveTask(ref)).id
 
+const branchChoiceShape = {
+    epic: epicRef,
+    projectId: epicProjectId,
+    mode: z.enum(INTEGRATION_MODES),
+    branch: z.string().optional().describe("Obrigatória em existing; em create, o padrão é a sugestão de get_epic"),
+}
+
+/** Prévia real da mudança, calculada agora no servidor. */
+async function previewBranch({ epic, projectId, mode, branch }: { epic: string; projectId: string; mode: IntegrationMode; branch?: string }) {
+    const epicId = await epicIdOf(epic)
+    const repo = (await getEpicIntegrations(epicId)).repos.find((item) => item.projectId === projectId)
+    if (!repo) throw new OpexToolError("Este projeto não faz parte do épico: veja os projectId em branches de get_epic.")
+    const choice = integrationChoiceSchema.parse(mode === "inherit" ? { mode } : { mode, branch: branch ?? (mode === "create" ? repo.suggestion : "") })
+    return { epicId, choice, preview: await previewIntegration(epicId, projectId, { choice, current: repo.integration?.id ?? null }) }
+}
+
+function assertPreviewed(preview: IntegrationPreviewDto, token: string): void {
+    if (preview.token !== token) throw new OpexToolError("O que a prévia mostrou mudou, ou o token não é desta escolha. Rode preview_epic_branch de novo.")
+}
+
+/** Card de confirmação: repositório, antes e depois, consequências e avisos que o dono aceita ao confirmar. */
+const branchSummary = (epic: string, { repo, current, route, consequences, confirmations }: IntegrationPreviewDto) =>
+    [`Mudar a branch do épico ${epic} em ${repo}.`, `Hoje: ${current.label}.`, `Próximas mesas: ${routeText(route)}.`, ...consequences, ...(confirmations.length ? [`Ao confirmar, você aceita: ${confirmations.map((item) => item.message).join(" ")}`] : [])].join(" ")
+
 const slimSummary = (epic: EpicSummaryDto) => ({ code: epic.code, title: epic.title, id: epic.id, status: epic.status, column: epic.columnKey, columnName: epic.columnName, progress: epic.progress, sync: epic.sync, concludedAt: epic.concludedAt })
 
 const slimChild = (child: EpicChildDto) => ({
@@ -65,6 +95,7 @@ const slimChild = (child: EpicChildDto) => ({
     priority: child.priority,
     concluded: child.concluded,
     delivered: child.delivered,
+    ...(child.integrated === null ? {} : { integratedInEpicBranch: child.integrated }),
     ...(child.pr ? { pr: child.pr.url } : {}),
     ...(child.counted ? {} : { outOfProgress: child.cancelled ? "cancelada" : "arquivada" }),
     workbench: child.workbench?.stage ?? null,
@@ -75,14 +106,33 @@ const slimChild = (child: EpicChildDto) => ({
     ...(child.syncError ? { syncError: child.syncError } : {}),
 })
 
-const slimEpic = (epic: EpicDetailDto) => ({
+/** Só os repositórios com algo a dizer: o que herda da central sem problema aparece apenas com a rota. */
+const slimBranches = ({ repos }: EpicIntegrationsDto) =>
+    repos.map((repo) => ({
+        projectId: repo.projectId,
+        project: repo.projectName,
+        repo: repo.repo,
+        mode: repo.integration ? "branch do épico" : INTEGRATION_MODE_LABELS.inherit,
+        ...(repo.integration ? { branch: repo.integration.branch } : { suggestion: repo.suggestion }),
+        ...(repo.route ? { route: routeText(repo.route) } : {}),
+        ...(repo.impediment ? { impediment: repo.impediment } : {}),
+        ...(repo.notice ? { notice: repo.notice } : {}),
+    }))
+
+const slimEpic = (epic: EpicDetailDto, branches: EpicIntegrationsDto) => ({
     ...slimSummary(epic),
+    branches: slimBranches(branches),
     issue: epic.issue?.url ?? null,
     children: epic.children.map(slimChild),
     divergences: epic.divergences.map(({ label, message }) => ({ label, message })),
     checkedAt: epic.checkedAt,
     ...(epic.checkError ? { checkError: epic.checkError } : {}),
 })
+
+const epicResult = async (epicId: string) => {
+    const [epic, branches] = await Promise.all([getEpic(epicId), getEpicIntegrations(epicId)])
+    return slimEpic(epic, branches)
+}
 
 const slimDependencies = (dependencies: TaskDependenciesDto) => ({
     enforced: dependencies.enforced,
@@ -120,7 +170,7 @@ async function linkResult(epicId: string, result: Awaited<ReturnType<typeof link
 
 async function executionResult(epicId: string, run: (epicId: string) => Promise<EpicExecutionDto>) {
     const execution = await run(epicId)
-    const { epic, nodes, divergences } = await getEpicGraph(epicId)
+    const [{ epic, nodes, divergences }, branches] = await Promise.all([getEpicGraph(epicId), getEpicIntegrations(epicId)])
     const { code, status, progress } = epic
     const codes = new Map(nodes.flatMap((node) => (node.task ? [[node.task.id, node.task.code] as const] : [])))
     // A mesma lista "Precisa de mim" da tela.
@@ -138,6 +188,7 @@ async function executionResult(epicId: string, run: (epicId: string) => Promise<
         next: execution.eligible.map((id) => codes.get(id) ?? id),
         waiting: execution.tasks.flatMap((task) => (task.ineligible && task.ineligible !== "finished" && task.ineligible !== "not_counted" ? [{ task: codes.get(task.taskId) ?? task.taskId, why: task.dispatch?.hold ? HOLD_REASONS[task.dispatch.hold] : INELIGIBLE_LABELS[task.ineligible] }] : [])),
         needsOwner: attention.map((item) => ({ task: item.label, kind: item.kind, what: ATTENTION_LABELS[item.kind], detail: item.detail, action: item.action.label, ...(item.action.href ? { link: item.action.href } : {}) })),
+        branches: slimBranches(branches),
         progress,
     }
 }
@@ -266,9 +317,9 @@ const readTools = [
         group: "epics",
         label: "Ler épico",
         risk: "read",
-        description: "Um épico com todas as tarefas filhas na ordem: coluna, mesa, entrega comprovada, o que bloqueia cada uma e por quê, e as divergências com o GitHub que esperam decisão.",
+        description: "Um épico com todas as tarefas filhas na ordem: coluna, mesa, entrega comprovada, o que bloqueia cada uma e por quê, a branch de cada repositório (branches: base e destino dos PRs) e as divergências com o GitHub que esperam decisão.",
         input: z.object({ epic: epicRef }),
-        execute: async ({ epic }) => slimEpic(await getEpic(await epicIdOf(epic))),
+        execute: async ({ epic }) => epicResult(await epicIdOf(epic)),
     }),
     defineTool({
         name: "list_epic_available_tasks",
@@ -439,7 +490,11 @@ const writeTools = [
         description: "Reenvia ao GitHub os vínculos que faltam, compara os dois lados e verifica de novo os merges do épico. O que só existe no GitHub vira divergência para o dono decidir; nada é apagado.",
         input: z.object({ epic: epicRef }),
         summarize: (input) => `Sincronizar o épico ${input.epic} com o GitHub`,
-        execute: async ({ epic }) => slimEpic(await syncEpic(await epicIdOf(epic))),
+        execute: async ({ epic }) => {
+            const id = await epicIdOf(epic)
+            const synced = await syncEpic(id)
+            return slimEpic(synced, await getEpicIntegrations(id))
+        },
     }),
     defineTool({
         name: "configure_epic_execution",
@@ -451,6 +506,29 @@ const writeTools = [
         input: z.object({ epic: epicRef, mode: z.enum(EPIC_EXECUTION_MODES).optional(), maxParallel: z.number().int().min(MAX_PARALLEL_MIN).max(MAX_PARALLEL_MAX).nullable().optional(), flow: z.enum(TASK_AGENTIC_FLOWS).nullable().optional() }),
         summarize: (input) => `Configurar a execução do épico ${input.epic}`,
         execute: async ({ epic, ...rest }, context) => executionResult(await epicIdOf(epic), (id) => configureEpicExecution(id, updateEpicExecutionSchema.parse(rest), context.actorId, "agente")),
+    }),
+    defineTool({
+        name: "preview_epic_branch",
+        group: "epics",
+        label: "Ver mudança na branch do épico",
+        risk: "read",
+        description:
+            "Mostra o que mudaria na branch de integração do épico num repositório, sem gravar nem criar nada: configuração atual, rota das próximas mesas, consequências, avisos e o que impede. mode: inherit (volta a usar a base e o destino da central), existing (usa uma branch que já existe) ou create (cria a branch no GitHub a partir do destino final da central). O token devolvido é exigido por configure_epic_branch.",
+        input: z.object(branchChoiceShape),
+        execute: async (input) => {
+            const { route, ...rest } = (await previewBranch(input)).preview
+            return { ...rest, route: routeText(route) }
+        },
+    }),
+    defineTool({
+        name: "check_epic_branch",
+        group: "epics",
+        label: "Conferir branch do épico",
+        risk: "write",
+        description: "Confere no GitHub se a branch do épico num repositório ainda existe com o mesmo histórico. Quando ela volta ao normal, as mesas na fila seguem sozinhas. Não cria nem altera branch.",
+        input: z.object({ epic: epicRef, projectId: epicProjectId }),
+        summarize: (input) => `Conferir a branch do épico ${input.epic} no GitHub`,
+        execute: async ({ epic, projectId }) => ({ branches: slimBranches(await checkEpicIntegration(await epicIdOf(epic), projectId)) }),
     }),
     defineTool({
         name: "set_epic_model",
@@ -477,6 +555,29 @@ const writeTools = [
 
 /** Sempre com confirmação por padrão. */
 const confirmedTools = [
+    defineTool({
+        name: "configure_epic_branch",
+        group: "epics",
+        label: "Configurar branch do épico",
+        risk: "destructive",
+        description:
+            "Grava a branch de integração do épico num repositório: base das próximas mesas e destino dos PRs delas. Rode antes preview_epic_branch com os mesmos epic, projectId, mode e branch, e mande o token dela em preview. Os avisos são mostrados ao dono na confirmação e só ele aceita; se algo mudar depois da prévia, a gravação é recusada. Mesas abertas não mudam de destino e nenhuma branch é apagada.",
+        input: z.object({ ...branchChoiceShape, preview: z.string().min(1).max(64).describe("token devolvido por preview_epic_branch") }),
+        describeConfirmation: async (input) => {
+            const { preview } = await previewBranch(input)
+            assertPreviewed(preview, input.preview)
+            if (preview.blockers.length) throw new OpexToolError(preview.blockers.join(" "))
+            return branchSummary(input.epic, preview)
+        },
+        execute: async (input, context) => {
+            const { epicId, choice, preview } = await previewBranch(input)
+            assertPreviewed(preview, input.preview)
+            // O token cobre os avisos: os que valem agora são os que o dono leu no card. Sem card, ninguém os aceitou.
+            if (preview.confirmations.length && !context.confirmed) throw new OpexToolError(`Só o dono aceita estes avisos, na confirmação ou nas configurações do épico: ${preview.confirmations.map((item) => item.message).join(" ")}`)
+            const saved = await configureIntegration(epicId, input.projectId, { choice, current: preview.current.id, preview: input.preview, confirmations: preview.confirmations.map((item) => item.id) }, context.actorId)
+            return { branches: slimBranches(saved) }
+        },
+    }),
     defineTool({
         name: "start_epic_tasks",
         group: "epics",

@@ -12,5 +12,9 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute<{ id: string }>(async ({ req, params }) => {
     const body = await parseBody(req, decideOpexActionSchema)
     if (!body.ok) return body.response
+    if (/^[a-f0-9]{24}$/i.test(params.id)) {
+        const { decideAction } = await import("@/features/opex-agent/server/confirmations")
+        return ok(await decideAction(params.id, body.data.decision, getLocalUser().id, MADDOX_OWNER_SCOPE))
+    }
     return ok(await decideMaddoxPermission(params.id, body.data.decision, getLocalUser().id, MADDOX_OWNER_SCOPE))
 })

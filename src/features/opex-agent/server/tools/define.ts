@@ -35,6 +35,8 @@ export interface OpexToolContext {
      * `auto` (só "Permitir uma vez"; uma opção diferente vira card).
      */
     mcpApproval?: McpApprovalCallMode
+    /** O dono confirmou esta chamada no card do Opex. Só quem executa a ação confirmada liga; a entrada do modelo não. */
+    confirmed?: boolean
 }
 
 /** Sessão do agente da chamada, ou `null` sem conversa (token de sistema). */
@@ -81,12 +83,21 @@ export interface OpexToolDef<I = unknown> {
     /** Frase do card de confirmação ("Excluir o apontamento de 2 h da GO-DEV-12"). */
     // Sintaxe de método: permite guardar ferramentas de entradas diferentes numa lista `OpexTool`.
     summarize?(input: I): string
+    /**
+     * Frase do card montada no servidor com o estado atual (ex.: o que a prévia de verdade mostra), no lugar de `summarize`.
+     * Lança quando a ação não pode ser confirmada: o modelo recebe o motivo e nenhum card aparece.
+     */
+    describeConfirmation?(input: I): Promise<string>
     /** Entrada sem segredos para exibir e guardar no histórico (padrão: a própria entrada). */
     redact?(input: I): unknown
     execute(input: I, context: OpexToolContext): Promise<unknown>
 }
 
 export type OpexTool = OpexToolDef<unknown>
+
+/** Texto do card de confirmação de uma ferramenta do app. */
+export const confirmationSummary = async (tool: OpexTool, input: unknown, fallback: string): Promise<string> =>
+    tool.describeConfirmation ? tool.describeConfirmation(tool.input.parse(input)) : (tool.summarize?.(input) ?? fallback)
 
 export function defineTool<I>(def: OpexToolDef<I>): OpexToolDef<I> {
     return def

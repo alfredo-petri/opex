@@ -93,7 +93,9 @@ describe('registro de ferramentas', () => {
     )
     for (const tool of sensitive) expect({ name: tool.name, risk: tool.risk }).toEqual({ name: tool.name, risk: 'destructive' })
     // Toda ferramenta destrutiva tem a frase do card de confirmação.
-    for (const tool of OPEX_TOOLS.filter((item) => item.risk === 'destructive')) expect(typeof tool.summarize).toBe('function')
+    for (const tool of OPEX_TOOLS.filter((item) => item.risk === 'destructive')) {
+      expect(typeof (tool.describeConfirmation ?? tool.summarize), tool.name).toBe('function')
+    }
   })
 
   it('sem ajuste, só as destrutivas pedem confirmação; o ajuste da ferramenta vence o risco', () => {

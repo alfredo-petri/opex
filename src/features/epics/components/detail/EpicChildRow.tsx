@@ -31,6 +31,7 @@ function Situation({ child }: { child: EpicChildDto }) {
 /** Uma tarefa no índice do épico: coluna, etapa da mesa, bloqueio, PR e vínculo com o GitHub. */
 export function EpicChildRow({ child, column, handle, onUnlink }: { child: EpicChildDto; column: BoardColumnView | undefined; handle: ReactNode; onUnlink: () => void }) {
     const { task, workbench, pr } = child
+    const merged = child.delivered || Boolean(child.integrated)
     return (
         <div className={cn("flex items-start gap-2 rounded-md border bg-card px-2 py-2 text-sm", !child.counted && "opacity-60")}>
             <span className="pt-0.5">{handle}</span>
@@ -48,11 +49,12 @@ export function EpicChildRow({ child, column, handle, onUnlink }: { child: EpicC
                         </Link>
                     )}
                     {pr && (
-                        <a href={pr.url} target="_blank" rel="noreferrer" title={child.delivered ? `Mergeado em ${pr.baseRef}` : `Destino: ${pr.baseRef}`} className={cn("inline-flex items-center gap-1 rounded-sm font-mono hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", child.delivered && "text-success")}>
+                        <a href={pr.url} target="_blank" rel="noreferrer" title={merged ? `Mergeado em ${pr.baseRef}` : `Destino: ${pr.baseRef}`} className={cn("inline-flex items-center gap-1 rounded-sm font-mono hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", merged && "text-success")}>
                             <GitPullRequest className="h-3 w-3" aria-hidden /> #{pr.number}
                         </a>
                     )}
-                    {child.concluded && !child.delivered && <span>Sem merge comprovado</span>}
+                    {child.integrated && !child.delivered && <span>Integrada na branch do épico</span>}
+                    {child.concluded && !merged && <span>Sem merge comprovado</span>}
                     {child.reopenedAfterDelivery && <span className="text-warning">Reaberta depois da entrega</span>}
                     {child.sync !== "synced" && child.sync !== "none" && <EpicSyncBadge state={child.sync} error={child.syncError} />}
                 </div>

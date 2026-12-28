@@ -6,6 +6,7 @@ import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import type { OpencodeFormDto, OpencodePermissionDto } from "@/lib/ai/opencode-events"
 import type { ChatFileDto } from "@/lib/chat-files/kind"
 import type { ForkIntegrationTarget, ForkMode, ForkStatus, PendingTurnAction, RunState, WorkbenchModelRole, WorkbenchStage } from "./constants"
+import type { GitRouteDto } from "./git-route"
 import type { ReconnectInfoDto } from "./reconnect"
 import type { AgenticSettings, CentralConfig } from "./schemas"
 
@@ -134,6 +135,8 @@ export interface WorkbenchDto {
     sessionId: string | null
     sessionDirectory: string | null
     branch: string | null
+    /** Base e destino do código gravados na abertura; ausente = os da central (OPE-289). */
+    route?: GitRouteDto | null
     worktreePath: string | null
     port: number | null
     previewUrl: string | null

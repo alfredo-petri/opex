@@ -7,6 +7,7 @@ export type DeliveryStateId =
     | "cancelled"
     | "archived"
     | "delivered"
+    | "integrated"
     | "concluded_unproven"
     | "working"
     | "waiting_slot"
@@ -75,16 +76,18 @@ export function workbenchState(workbench: GraphWorkbenchDto): StateBase {
     return { ...state, label }
 }
 
-type StateInput = Pick<GraphNodeDto, "concluded" | "cancelled" | "archived" | "delivered" | "workbench" | "queue" | "blockers">
+type StateInput = Pick<GraphNodeDto, "concluded" | "cancelled" | "archived" | "delivered" | "integrated" | "workbench" | "queue" | "blockers">
 
 /** Mesa aberta (a concluída só conta enquanto espera vaga para reabrir). */
 export const hasActiveWorkbench = (node: Pick<GraphNodeDto, "workbench">) => Boolean(node.workbench && (node.workbench.stage !== "done" || node.workbench.waitingSlot))
 
 export function deliveryStateOf(node: StateInput): DeliveryState {
     const none = { warning: null }
-    if (node.cancelled && !node.delivered) return { id: "cancelled", label: "Cancelada", tone: "muted", action: "view-history", ...none }
+    if (node.cancelled && !node.delivered && !node.integrated) return { id: "cancelled", label: "Cancelada", tone: "muted", action: "view-history", ...none }
     if (node.archived && !node.concluded) return { id: "archived", label: "Arquivada", tone: "muted", action: "view-history", ...none }
     if (node.concluded && node.delivered) return { id: "delivered", label: "Entregue", tone: "done", action: "view-delivery", ...none }
+    // O código já está na branch do épico; falta só ela chegar ao destino final.
+    if (node.concluded && node.integrated) return { id: "integrated", label: "Integrada no épico", tone: "done", action: "view-delivery", ...none }
     if (node.concluded) return { id: "concluded_unproven", label: "Concluída sem merge comprovado", tone: "attention", action: "view-delivery", ...none }
     if (node.workbench && hasActiveWorkbench(node)) {
         const warning = node.blockers.length ? `Mesa aberta com pré-requisito pendente: ${node.blockers.map((item) => item.label).join(", ")}` : null

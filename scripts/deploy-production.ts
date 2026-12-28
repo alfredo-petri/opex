@@ -316,6 +316,9 @@ export function runDeploy(config: DeployConfig, deps: DeployDeps): DeployResult 
     })
 
     step('Copiando os arquivos de configuração', () => {
+      // Deploy antigo também usa env_file: .env. Preserve opções personalizadas e nunca
+      // imprima o arquivo. Sem o preload persistente, a aplicação recusa rotas isoladas.
+      must(run(persistRouteGuard(remoteFile('.env'))), 'Proteção de rollback das branches de épico')
       must(exec('cp', ['--', ...config.composeFiles, `${remoteDir}/`]), 'Cópia dos arquivos de Compose')
     })
 
@@ -398,6 +401,18 @@ export function runDeploy(config: DeployConfig, deps: DeployDeps): DeployResult 
   }
 
   return { image, previousImage, steps }
+}
+
+/** O .env da instalação permanece no servidor mesmo quando a execução antiga repõe os dois YAML. */
+export function persistRouteGuard(file: string): string {
+  return `set -e
+file=${shellQuote(file)}
+if grep -Eq '^[[:space:]]*(export[[:space:]]+)?NODE_OPTIONS[[:space:]]*=' "$file"; then
+  exit 0
+else
+  test "$?" = 1 || exit 1
+  printf '\\nNODE_OPTIONS=--require=/app/epic-routes-v1.cjs\\n' >> "$file"
+fi`
 }
 
 /** Ponto de entrada: lê o ambiente, executa o deploy e devolve o código de saída. */

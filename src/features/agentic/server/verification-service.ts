@@ -3,6 +3,8 @@ import { AgenticWorkbench as Mesa, type IAgenticWorkbench } from "@/lib/db/model
 import { githubRequest } from "@/features/github/client"
 import { publishAgentic } from "./centrals"
 import { cleanHead, contract, publishBranch } from "./verification-branch"
+import { protectedRefs } from "../git-route"
+import { currentPrProblem } from "./pr-route"
 import { canRetryDispatch, type Verification } from "../verification"
 import type { CentralConfig, VerificationSettings } from "../schemas"
 import { logger } from "@/lib/logger"
@@ -136,9 +138,10 @@ export async function startVerification(
         })
         return
     }
-    if (remote && [spec?.ref, "main", config.git.prTargetBranch, config.git.baseBranch].includes(branch))
+    const reserved = protectedRefs(config.git, doc.gitRoute, spec?.ref).includes(branch)
+    if (remote && reserved)
         throw new Error("A prévia não pode publicar a branch base ou de destino.")
-    if (!spec || !repo || [spec.ref, "main", config.git.prTargetBranch, config.git.baseBranch].includes(branch)) {
+    if (!spec || !repo || reserved) {
         await saveVerification(doc, {
             ...v,
             status: "unavailable",
@@ -181,6 +184,12 @@ export async function resumeDispatch(doc: IAgenticWorkbench, v: Verification) {
     const dispatch = v.dispatch
     if (dispatch?.phase !== "reserved" || !doc.worktreePath || doc.branch !== v.branch) return
     const { repo, branch, sha } = v
+    // Publicar a branch atualiza um PR já aberto: ele precisa continuar sendo o desta mesa (OPE-289).
+    const problem = await currentPrProblem(doc).catch(() => "Não foi possível conferir o Pull Request no GitHub antes de publicar. Tente de novo na aba Verificações.")
+    if (problem) {
+        await saveVerification(doc, { ...v, dispatch: { ...dispatch, phase: "rejected" }, status: "failed", kind: "unknown", message: problem })
+        return
+    }
     try {
         if ((await cleanHead(doc.worktreePath, branch)) !== sha) {
             await saveVerification(doc, { ...v, status: "stale" })

@@ -8,6 +8,7 @@ import { STAGE_ROLE, workbenchPath, type WorkbenchStage } from "@/features/agent
 import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
 import { formatDateTime } from "@/features/tasks/format"
 import type { GraphNodeDto } from "../../../graph/types"
+import { CodeRoute, EpicNextRoute } from "../../integration/CodeRoute"
 import { WorkbenchProgressBar, WorkbenchTime } from "../WorkbenchProgress"
 import { PanelField } from "./PanelFields"
 
@@ -41,6 +42,11 @@ function WorkbenchDetails({ taskId, stage }: { taskId: string; stage: WorkbenchS
                     <span className="break-all font-mono text-xs">{workbench.branch}</span>
                 </PanelField>
             )}
+            {workbench.route && (
+                <PanelField label="Código">
+                    <CodeRoute route={workbench.route} />
+                </PanelField>
+            )}
             <PanelField label="Aberta em">{formatDateTime(workbench.startedAt)}</PanelField>
             {workbench.turnStartedAt && workbench.runState === "running" && <PanelField label="Executando desde">{formatDateTime(workbench.turnStartedAt)}</PanelField>}
         </>
@@ -48,10 +54,17 @@ function WorkbenchDetails({ taskId, stage }: { taskId: string; stage: WorkbenchS
 }
 
 /** Mesa, fila, ambiente e PR da tarefa. */
-export function DevelopmentTab({ node, readOnly }: { node: GraphNodeDto; readOnly: boolean }) {
+export function DevelopmentTab({ epicId, node, readOnly }: { epicId: string; node: GraphNodeDto; readOnly: boolean }) {
     const { workbench, queue, pr, task } = node
     const proof = pr && pr.number !== workbench?.pr?.number ? pr : null
-    if (!workbench && !queue && !proof) return <p className="text-sm text-muted-foreground">{node.kind === "epic" ? "A tarefa principal não abre mesa: o desenvolvimento acontece nas tarefas do épico." : "Esta tarefa ainda não tem mesa de trabalho."}</p>
+    const nextRoute = !readOnly && !workbench && node.kind === "delivery" && !node.concluded && node.projectId ? <EpicNextRoute epicId={epicId} projectId={node.projectId} /> : null
+    if (!workbench && !queue && !proof)
+        return (
+            <div className="space-y-3">
+                <p className="text-sm text-muted-foreground">{node.kind === "epic" ? "A tarefa principal não abre mesa: o desenvolvimento acontece nas tarefas do épico." : "Esta tarefa ainda não tem mesa de trabalho."}</p>
+                {nextRoute}
+            </div>
+        )
     return (
         <dl className="space-y-4">
             {workbench && task && (
@@ -81,6 +94,7 @@ export function DevelopmentTab({ node, readOnly }: { node: GraphNodeDto; readOnl
                 </>
             )}
             {queue && <PanelField label="Fila da central">{queue.position ? `Posição ${queue.position}` : queue.hold ? queue.hold.label : "Na fila, à espera dos pré-requisitos"}</PanelField>}
+            {nextRoute && <PanelField label="Código">{nextRoute}</PanelField>}
             {workbench?.previewUrl && (
                 <PanelField label="Ambiente">
                     <OutsideLink href={workbench.previewUrl}>{workbench.previewUrl}</OutsideLink>
@@ -92,7 +106,7 @@ export function DevelopmentTab({ node, readOnly }: { node: GraphNodeDto; readOnl
                 </PanelField>
             )}
             {proof && (
-                <PanelField label="Entregue por">
+                <PanelField label={node.integrated && !node.delivered ? "Integrada no épico por" : "Entregue por"}>
                     <OutsideLink href={proof.url}>{`${proof.repo}#${proof.number}`}</OutsideLink>
                 </PanelField>
             )}

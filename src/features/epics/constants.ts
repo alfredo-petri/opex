@@ -68,6 +68,8 @@ export const DEPENDENCY_REASONS = {
     no_pr: "Nenhum PR mergeado encontrado",
     open_pr: "PR aberto, ainda sem merge",
     wrong_branch: "PR mergeado em outra branch",
+    integrated_only: "Integrada na branch do épico, aguardando chegar ao destino final",
+    not_in_integration: "Entregue fora da branch de integração do épico",
     cancelled: "Pré-requisito cancelado: remova, troque ou libere com uma exceção",
     deleted: "Pré-requisito excluído: remova a dependência ou libere com uma exceção",
     no_pr_possible: "Entrega sem PR: libere com uma exceção",

@@ -362,6 +362,13 @@ describe('rank_ready_tasks', () => {
     expect(row('CRM-118')?.verdict ?? 'epic').toBe('epic')
   })
 
+  it('tarefa avulsa que espera a entrega de um épico chegar ao destino final não é indicada como pronta', async () => {
+    mocks.blocksFor.mockResolvedValueOnce(new Map([['t89', [{ label: 'OPX-786', message: 'O código ainda está só na branch do épico' }]]]))
+    mocks.listTasks.mockResolvedValue({ tasks: [linked(89, 'Tarefas e Agenda')] })
+    const ranking = (await run('rank_ready_tasks')({ projectIds: ['p1'] })).ranking as { code: string; verdict: string }[]
+    expect(ranking.find((row) => row.code === 'CRM-89')).toMatchObject({ verdict: 'blocked' })
+  })
+
   it('carrega o grafo em lote (uma consulta por nível)', async () => {
     await run('rank_ready_tasks')({ projectIds: ['p1'] })
     const queries = mocks.graphql.mock.calls.map(([query]) => [...String(query).matchAll(/i(\d+): issue/g)].length)

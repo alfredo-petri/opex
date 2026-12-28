@@ -3,6 +3,8 @@
 // de DB. Os testes que exercitam o banco fazem vi.mock('@/lib/db'), então nada conecta
 // de fato — este valor só destrava o carregamento do módulo. ??= respeita um valor real
 // já exportado pelo ambiente (CI/dev).
+// Simula o servidor compatível sem propagar NODE_OPTIONS a processos filhos.
+Object.assign(process, { opexEpicRoutesRuntime: 'v1' })
 process.env.MONGODB_URI ??= 'mongodb://localhost:27017/opex-test'
 
 // A configuração das integrações (`@nandobfer/integracoes`) vem do banco com fallback para o `.env`.
@@ -108,6 +110,11 @@ vi.mock('@/features/epics/server/execution/reconcile', async (importOriginal) =>
   const actual = (await importOriginal()) as Record<string, unknown>
   const idle = () => vi.fn(async () => undefined)
   return { ...actual, reconcileEpicExecution: idle(), reconcileEpics: idle(), reconcileTaskEpic: idle(), reconcileRunningEpics: idle(), reconcileEpicsLater: vi.fn() }
+})
+// Branch de integração dos épicos (OPE-289): sem rota por padrão; os testes dela usam a real (`vi.unmock`).
+vi.mock('@/features/epics/server/integration/route', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  return { ...actual, prepareRoute: vi.fn(async () => ({ route: null, confirm: async () => null })), assertWorkbenchRoute: vi.fn(async () => undefined), integrationBranchesOf: vi.fn(async () => []), routeImpediments: vi.fn(async () => new Map()), recheckFailedRoutes: vi.fn(async () => 0) }
 })
 vi.mock('@/features/epics/server/gate', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>

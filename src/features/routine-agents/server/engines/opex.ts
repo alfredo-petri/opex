@@ -1,6 +1,6 @@
 import { dynamicTool, isLoopFinished, streamText, type ModelMessage, type ToolSet } from "ai"
 import { describeAiError, prepareModel, samplingOptions, type PreparedModel } from "@nandobfer/integracoes/modules/integrations/ia/ai/stream"
-import { toolErrorMessage, type OpexTool, type OpexToolContext } from "@/features/opex-agent/server/tools/define"
+import { confirmationSummary, toolErrorMessage, type OpexTool, type OpexToolContext } from "@/features/opex-agent/server/tools/define"
 import { OWNER_SCOPE } from "@/features/opex-agent/server/scope"
 import { compactToolOutput, redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
 import { redactToolCalls } from "@/features/opex-agent/history"
@@ -190,11 +190,16 @@ export async function runOpexEngine(input: EngineInput): Promise<EngineResult> {
                 const confirms = !internal && needsConfirmation(def, overrides)
                 // MCP que pede a aprovação ele mesmo (Google, OPE-259 D1): sem o card prévio; o desafio do servidor decide.
                 if (!internal && run.snapshot.confirmIrreversible && confirms && !def.serverApproval) {
-                    const parsed = def.input.parse(raw)
+                    const summary = await confirmationSummary(def, def.input.parse(raw), `Executar "${def.label}"`)
+                    // Enquanto o texto era montado, outra ferramenta do passo pode ter encerrado o turno.
+                    if (activation.outcome !== null) {
+                        input.onStep({ kind: "tool", label: `${def.label} (não executada: turno já encerrado)`, toolName: def.name, durationMs: 0 })
+                        return TURN_ALREADY_CLOSED
+                    }
                     activation.outcome = {
                         kind: "confirmation",
                         action: {
-                            summary: def.summarize?.(parsed) ?? `Executar "${def.label}"`,
+                            summary,
                             kind: "tool",
                             toolName: def.name,
                             toolLabel: def.label,

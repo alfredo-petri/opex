@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { framerMotionMock } from '../../helpers/framer-motion'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 
-const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refine: vi.fn(), useTaskDetail: vi.fn(), updateTask: vi.fn(), refinement: vi.fn(), adversarial: vi.fn(), queue: vi.fn(), epicModels: vi.fn() }))
+const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refine: vi.fn(), useTaskDetail: vi.fn(), updateTask: vi.fn(), refinement: vi.fn(), adversarial: vi.fn(), queue: vi.fn(), epicModels: vi.fn(), integrations: vi.fn((): Record<string, unknown> => ({ data: undefined, isError: false, isFetching: true, refetch: () => undefined })) }))
 
 /** Modelos do catálogo do OpenCode (o popover usa a busca e a variante). */
 const MODELS = [
@@ -64,6 +64,8 @@ vi.mock('@/features/agentic/hooks/useAgentic', () => ({
 }))
 // Agente Refinador (OPE-137): disponível e sem refinamento, salvo quando o caso define outro estado.
 vi.mock('@/features/refinement/hooks/useRefinement', () => ({ useTaskRefinement: mocks.refinement, useRefinementRealtime: vi.fn() }))
+// Rota do código da filha de épico (OPE-289): a consulta de branches é do caso.
+vi.mock('@tanstack/react-query', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), useQuery: mocks.integrations }))
 // Agente Adversário (OPE-187): desligado salvo quando o caso define outro estado.
 vi.mock('@/features/adversarial-agent/hooks/useAdversarial', () => ({ useAdversarialSettings: mocks.adversarial }))
 // Modelos do épico (OPE-292): nenhum, salvo quando o caso define.
@@ -346,6 +348,7 @@ describe('StartWorkbench · modelos (OPE-134)', () => {
   })
 
   it('tarefa de épico (OPE-292): mostra o modelo do épico, herda dele e não o copia para a mesa', () => {
+    mocks.integrations.mockReturnValue({ fetchStatus: 'idle', data: { repos: [{ projectId: 'p1', repo: 'org/app', route: { mode: 'isolated', base: 'epic/x', target: 'epic/x', finalTarget: 'main' }, integration: { id: 'i1' } }] } })
     mocks.epicModels.mockReturnValue({ overrides: { planning: { model: 'openai/gpt-5', variant: null } }, isError: false, retry: vi.fn() })
     renderStart({}, { epicId: 'e1' })
     expect(mocks.epicModels).toHaveBeenCalledWith('e1')
@@ -353,7 +356,7 @@ describe('StartWorkbench · modelos (OPE-134)', () => {
     const planning = section(openModels(), 'Planejamento')
     expect(within(planning).getByRole('radio', { name: 'Padrão do épico' })).toBeTruthy()
     fireEvent.click(startButton())
-    expect(mocks.mutate).toHaveBeenCalledWith({ centralId: 'c1', taskId: 't1', text: undefined }, expect.anything())
+    expect(mocks.mutate).toHaveBeenCalledWith({ centralId: 'c1', taskId: 't1', text: undefined, expectedRoute: expect.stringContaining('epic/x') }, expect.anything())
   })
 
   it('modelos do épico ainda carregando não mostram os da central; a falha oferece tentar de novo', () => {

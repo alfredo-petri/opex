@@ -83,7 +83,7 @@ export const OPEX_TOOL_GROUP_LABELS: Record<OpexToolGroup, { label: string; desc
     },
     memories: { label: "Memórias do agente", description: "Listar, ler, criar, editar e excluir as memórias (instruções permanentes) do Agente Opex (globais, do dono e do cliente), do Agente Adversário e do agente desenvolvedor (globais e por central)" },
     tasks: { label: "Tarefas", description: "Listar, ler, criar, editar, mover, comentar, arquivar e as features de IA das tarefas" },
-    epics: { label: "Épicos", description: "Listar, criar, converter, vincular tarefas, dependências, sincronizar com o GitHub, concluir, reabrir e arquivar épicos (converter, transferir, desvincular, concluir e arquivar pedem confirmação)" },
+    epics: { label: "Épicos", description: "Listar, criar, converter, vincular tarefas, dependências, branch de integração, sincronizar com o GitHub, concluir, reabrir e arquivar épicos (configurar a branch, converter, transferir, desvincular, concluir e arquivar pedem confirmação)" },
     previews: { label: "Prévias", description: "Nova prévia com IA, correções, estimativa e aprovação (cria a tarefa)" },
     time: { label: "Horas", description: "Períodos ativos e horas agênticas apontadas" },
     workbenches: { label: "Mesas de trabalho", description: "Abrir, planejar, implementar, aprovar, corrigir e excluir mesas" },

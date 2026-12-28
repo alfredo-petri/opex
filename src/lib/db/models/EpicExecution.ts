@@ -20,6 +20,7 @@ export interface IEpicDispatch {
     runId: string | null
     cycle: number
     origin: EpicDispatchOrigin
+    expectedRoute?: string | null
     status: EpicDispatchStatus
     /** Coluna da fila usada: trocar a coluna na central não conta como retirada pelo dono. */
     queueColumn: string
@@ -48,6 +49,7 @@ const EpicDispatchSchema = new Schema<IEpicDispatch>(
         runId: { type: String, default: null },
         cycle: { type: Number, default: 1 },
         origin: { type: String, required: true },
+        expectedRoute: { type: String, default: null },
         status: { type: String, required: true },
         queueColumn: { type: String, required: true },
         fromColumn: { type: String, default: null },

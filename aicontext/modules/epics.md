@@ -1,4 +1,4 @@
-# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-292)
+# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-289, OPE-292)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -16,7 +16,8 @@ o GitHub recebe a filiação (sub-issues) e os bloqueios (`blocked by`). Código
 - **Dependências** (`task_dependencies`, no máximo 50 por tarefa): a bloqueadora é uma tarefa (`task:<id>`) ou uma issue
   externa (`issue:<repo>#<n>`). Ciclos são recusados com o caminho; o vínculo filha → épico entra na conta. Excluir a
   bloqueadora não libera ninguém: a dependência passa a apontar para a issue dela ou fica como `deleted:<id>`.
-- **O início só é travado em filha de épico.** Em tarefa avulsa as dependências são informativas.
+- Filhas aguardam as dependências. Na avulsa, a entrega com rota isolada exige prova final desde antes do PR, salvo exceção auditada.
+  A rota gravada na mesa prevalece sobre a configuração atual. As demais dependências da avulsa são informativas.
 - **Épico ativo sempre tem coluna.** A coluna e o épico têm a mesma identidade (nome, cor e ícone): editar um lado atualiza o
   outro. A coluna de um épico não pode ser excluída pelo quadro (409 `COLUMN_OF_EPIC`).
   O diálogo de edição (`EpicEditDialog`) cabe na altura da janela: os campos rolam e o título e as ações ficam sempre visíveis.
@@ -28,7 +29,8 @@ o GitHub recebe a filiação (sub-issues) e os bloqueios (`blocked by`). Código
 
 ### Prova de entrega (`delivery-proof.ts`, puro)
 
-Só um PR **mergeado na branch de destino** libera quem depende: a da central do projeto da bloqueadora
+Só um PR **mergeado na branch de destino** libera quem depende (entre filhas do mesmo épico com branch própria, ver "Branch de
+integração"): a da central do projeto da bloqueadora
 (`git.prTargetBranch`) ou, sem central, a branch padrão do repositório. Issue fechada e tarefa em Concluído são conclusões
 administrativas e **não** liberam.
 
@@ -55,6 +57,90 @@ quando a que esperou vaga é liberada). A conferência e a gravação ocorrem so
 na reabertura, essa gravação única já tira a mesa de "Concluída" e a põe em planejamento, e os efeitos na tarefa vêm depois.
 `launchTurn` e retomada recusam só a raiz: a filha com mesa em andamento segue, e uma dependência nova apenas avisa. A filha
 bloqueada ainda pode ser refinada pela página da tarefa.
+
+### Branch de integração (OPE-289)
+
+Na prévia compartilhada (`OPEX_PREVIEW=1`) ou sem a proteção de rollback do Compose de produção
+(`deployment.md`), a simulação indica o bloqueio e desabilita a confirmação de criação ou ativação.
+A gravação e a execução de mesas isoladas são recusadas. O observador ignora essas mesas e a fila
+preserva as retomadas isoladas para o original. A seleção da fila e as conferências de prioridade
+durante a abertura, o refinamento e a retomada só consideram esperas executáveis nesta instância.
+A prévia nunca substitui a rota pela da central.
+
+Cada conferência reserva as entregas antes de ler as pontas. Uma resposta atrasada perde a reserva; duas aberturas podem
+usar a última conferência concluída se ambas confirmaram a mesma integração, commit e ponta. Uma consulta pendente,
+inconclusiva ou negativa impede o início. Um 404 só comprova ausência se o repositório
+continuar acessível. Perda de acesso preserva a prova anterior, conta como falha de consulta e impede um novo início dependente.
+Durante a recarga das branches ou após erro, o cache não habilita o início. Na abertura direta pelo grafo ou pela mesa,
+`expectedRoute` identifica épico, integração, repositório, modo, base e destinos; mudança exige nova confirmação.
+Ao iniciar entregas selecionadas, `expectedRoutes` identifica as rotas por projeto. Sob a trava, uma divergência recusa
+o lote inteiro antes do encaminhamento e a tela recarrega as branches para nova confirmação.
+Cada encaminhamento da seleção guarda `expectedRoute`. Se a rota mudar enquanto o card espera vaga, a fila segura
+só esse card (`route_changed`), inclusive na abertura pelo refinamento. Em **Iniciar disponíveis**, selecionar de novo
+mostra a rota atual e, ao confirmar, atualiza o encaminhamento existente. Enquanto aguarda essa confirmação,
+o card não reserva vaga no limite de mesas do épico; as demais entregas disponíveis podem avançar.
+Desvincular a bloqueadora preserva a rota da mesa: se isolada, uma avulsa dependente ainda exige prova final ou exceção auditada.
+Sem vínculo, a conferência usa o repositório, o PR individual e a branch de origem registrados em `evidence.routes`.
+Excluir a mesa concluída mantém a exigência de prova final ou exceção auditada. Mesmo se a tarefa mudar de projeto,
+a prova exige o repositório original e a branch de destino desse repositório em conjunto.
+Se a gravação falhar no merge, a sincronização recupera a rota da mesa junto com o PR. A exclusão de uma mesa
+isolada com PR, inclusive em lote ao excluir a central, exige preservar essa entrega antes de remover os registros.
+Sem confirmação local completa do merge, o Opex consulta o GitHub. Se o PR ainda estiver aberto ou fechado sem
+merge, a rota e o número continuam disponíveis para a sincronização. Falha de consulta ou gravação impede a exclusão.
+Reconferir um repositório preserva os PRs dos demais, inclusive quando os números coincidem.
+Reabrir, inclusive pela fila, exige preservar a entrega anterior antes de trocar a rota. Se a gravação falhar,
+a mesa continua concluída com o PR e a rota originais. A fila retira só essa reabertura da espera e registra
+um aviso com o pedido e o motivo; após corrigir o acesso, o dono pode pedir a reabertura de novo.
+Busca a incorporação por ancestralidade ou PR consolidado no destino atual da central original (sem central, na branch padrão
+registrada), inclusive depois da remoção da branch de origem. As provas de destinos anteriores ficam no histórico.
+Cada envio do comando da prévia remota confere os PRs, inclusive ao reconectar um job sem confirmação. Acompanhar um
+job já confirmado não envia o comando de início.
+
+Por padrão, as filhas saem da base da central e os PRs vão para o destino dela (**Herdar da central**). Cada repositório do épico pode
+ter uma **branch de integração**, que passa a ser a base das próximas mesas e o destino dos PRs delas. Regras puras em `integration/`,
+servidor em `server/integration/`. Levar a branch do épico ao destino final (PR final), mantê-la atualizada e apagá-la ficam com o dono.
+
+- **Configuração** (`epics.integrations[]`; ausente = herda, sem migração): Herdar da central, Usar branch existente ou Criar branch, a
+  partir do **destino final** da central (o que só está na base não entra no épico), com o nome sugerido `epic/<código>-<título>`. Só em
+  épico ativo. A troca não apaga nada: a anterior fica
+  como `retired`. Os resultados das conferências ficam em `integrationChecks`, à parte da configuração.
+- **Sempre com prévia**: rota nova, consequências, impedimentos e avisos. O modo de merge da central entra no token e é
+  reconferido depois da consulta de compartilhamento, sob a mesma trava da edição da central; se mudou,
+  é preciso confirmar outra vez. A reserva vincula a revisão da central à gravação condicional no épico.
+  Se a trava expirar, quem editar a central primeiro cancela a reserva no próprio épico, impedindo a
+  gravação atrasada. A central recusa como destino final uma integração ativa, em criação ou com mesa aberta.
+  Branch já usada por outro épico (`shared`) ou protegida no
+  GitHub (`protected`) pede aceite. São recusadas a branch padrão, a base e o destino da central, a branch de uma mesa e nomes fora de
+  letras, números e `. _ / -` (o nome entra em comandos). A prévia tem um `token`
+  com o que ela mostrou: se a configuração, a rota ou os avisos mudaram, a gravação é recusada (409 `EPIC_INTEGRATION_CHANGED`) e a tela
+  mostra a prévia nova.
+- **Trocar ou remover** é recusado com mesa aberta nessa branch, com entrega que só existe nela ou com criação em andamento. Sair de
+  Herdar é permitido com mesas abertas: elas continuam no destino com que abriram.
+- **Criar** grava a reserva (`creating`) antes de chamar o GitHub, que não sobrescreve uma branch existente. Sem resposta, a reserva
+  fica e, depois de 1 minuto, a tela deixa a pessoa decidir se usa a branch encontrada, cria de novo ou volta a herdar. Numa troca, a
+  branch anterior só é aposentada quando a nova está pronta; se a criação é recusada, ela continua valendo.
+- **Rota da mesa** (`agentic_workbenches.gitRoute`, `agentic/git-route.ts`): calculada e conferida no GitHub fora da trava e gravada na
+  mesma operação que cria a mesa. Se algo mudou no intervalo, a abertura é recusada (409 `EPIC_INTEGRATION_CHANGED`). A rota vale até o
+  fim, com o repositório: mudar a central, o vínculo do projeto ou o épico não redireciona mesa aberta, nem no modo herdado. A reabertura calcula outra. Tarefa avulsa, plugin
+  e mesa aberta antes da OPE-289 não têm rota e seguem a central.
+- **Falha nunca vira outra branch.** Branch ausente, com histórico reescrito, sem acesso ou GitHub fora do ar: a mesa não abre, o card
+  fica retido com "Branch do épico indisponível" sem segurar os demais, e o turno de uma mesa aberta não começa (409
+  `EPIC_ROUTE_UNAVAILABLE`). A bomba da fila e a rotina `epics-sync` conferem de novo (no máximo 1 vez por minuto) e a fila volta
+  sozinha.
+- **Duas provas**: a **final** (`proof`) vale para quem está fora do épico, para o épico como bloqueador e para o Prognóstico. A **de
+  integração** (`integrated`) vale entre filhas do mesmo épico, quando o repositório da bloqueadora tem branch própria; se ele herda,
+  vale a final, inclusive entre repositórios. Uma tarefa avulsa que depende de uma entrega só integrada também espera a final.
+- **A prova de integração acompanha a branch**: a cada conferência, o commit tem de continuar nela (`evidence.presence`). Se a branch volta
+  a um ponto anterior ou some, as irmãs voltam a esperar; corrigida, são liberadas. Falha de leitura não muda o que já se sabia.
+- **Entrega anterior à configuração** só libera as irmãs se o commit dela estiver na branch do épico. Sem isso, o motivo é "Entregue em
+  …, ainda não está na branch do épico".
+- **Chegada ao destino final** (`task_deliveries.evidence`): comprovada pelo commit no histórico do destino ou por um PR mergeado da
+  integração para o destino que o continha (cobre squash e rebase, mesmo com a branch já apagada). O campo fica fora de `prs`, junto com
+  a rota de cada PR. Falha de leitura nunca vira prova nem apaga a que existe. Mesa, rotina e tela gravam por `saveDelivery`
+  (`server/delivery-store.ts`), que recalcula sobre a versão atual (`revision`), então nenhuma perde a gravação da outra.
+- **Ao iniciar**: os diálogos de início mostram a rota de cada repositório e só liberam o botão com ela na tela (`useStartRoute`); se a
+  consulta falha, há "Tentar novamente".
+- **Estados**: "Integrada no épico" no grafo e na lista. Concluir o épico com entregas só na branch dele é permitido, com aviso.
 
 ### Progresso (`progress.ts`, puro)
 
@@ -133,6 +219,8 @@ Importar uma issue (épico ou rotina do GitHub) passa pela mesma reserva por rep
   **Abrir mesa** e **Refinar tarefa** com o motivo. O mesmo vale para a raiz.
 - `EpicsProvider` (layouts de `/tarefas` e `/desenvolvimento`) compartilha épicos e bloqueios. Fora dele, cards e formulário
   funcionam sem épicos.
+- **Branch de cada repositório** (`components/integration/`): seção do diálogo de edição do épico. Cada mudança é gravada na
+  confirmação, sem depender do Salvar. A rota aparece antes de abrir a mesa (central, grafo e início da execução) e no cabeçalho da mesa.
 - **Visualização Épicos e grafo**: ver "Grafo interativo".
 - **Observabilidade**: o painel da raiz tem um botão que abre a observabilidade do projeto com o épico já filtrado (ver
   `modules/observability.md`).
@@ -300,7 +388,7 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
   novos inícios: aprovar, reabrir ou retomar uma mesa nunca é travado por ele.
 - **Fluxo das filhas** (`flow`): a escolha da tarefa vence, depois a do épico, depois o padrão da central (`resolveCentralFlow`). A
   tela mostra a origem.
-- **Critério de entrega** fixo: merge na branch de destino, a mesma prova do portão.
+- **Critério de entrega** fixo: a mesma prova do portão (na branch do épico, quando o repositório tem uma, ou no destino da central).
 - Épico anterior à OPE-274 não tem o campo: `executionOf` aplica os padrões na leitura, sem migração.
 
 ### Modelos por etapa (`epics.modelOverrides`, OPE-292)
@@ -340,7 +428,7 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
 - **Aviso de entrega liberada** (modo Assistido): `releaseNotice` é gravado junto com `suggestedTaskIds` e só sai depois de
   publicado (`publishAppEventStrict`). Os épicos assistidos ativos passam pela rotina, que repete o aviso pendente com a mesma `key`
   se o Opex caiu ou o Pusher falhou; a tela ignora a chave repetida. Entrega que deixou de estar disponível sai do aviso.
-- **Retidos na fila** (`holdsFor`): "Épico pausado", "Limite do épico", nova tentativa, tentativas esgotadas, entrega já terminada
+- **Retidos na fila** (`holdsFor`): "Épico pausado", "Limite do épico", nova tentativa, tentativas esgotadas, branch do épico indisponível, entrega já terminada
   ou registro de um ciclo anterior. O card fica sem posição e não segura os demais. Tudo é conferido de novo na trava que cria a
   mesa (409 `EPIC_EXECUTION_HELD`).
 - **Card sem mais o que abrir** (entrega comprovada por fora, tarefa que saiu do épico, épico ou ciclo encerrado): volta à coluna de
@@ -441,6 +529,8 @@ Nos contadores, nunca ids de tarefa ou épico nem textos.
 | `POST /api/epics/[id]/execution/{start,pause,resume}` | Inicia · pausa (motivo opcional) · retoma a execução automática |
 | `POST /api/epics/[id]/execution/selection` | Inicia as entregas escolhidas (`taskIds`) |
 | `POST /api/epics/[id]/execution/tasks/[taskId]` | `return` devolve à automação · `retry` tenta abrir de novo · `release` libera a tarefa aprovada numa análise |
+| `GET /api/epics/[id]/integrations` | Rota, conferência e impedimento de cada repositório do épico |
+| `POST/PUT /api/epics/[id]/integrations/[projectId]` | `preview`, `check` ou `branches` · grava a escolha (recusa se a configuração mudou desde a prévia) |
 | `GET /api/epics/[id]/metrics` | Indicadores do épico, com cobertura |
 | `POST /api/epics/[id]/sync` · `/reconcile` | Sincroniza agora · decide uma divergência |
 | `POST /api/epics/sub-issues` | Sub-issues de uma issue, para o assistente (só leitura) |
@@ -463,7 +553,9 @@ entrega comprovada também acorda as filas das centrais.
 
 Grupo `epics` do Agente Opex (`src/features/opex-agent/server/tools/epics.ts`), também no Maddox do dono e fora do portal.
 Ver `modules/opex-agent.md`. As ferramentas de execução usam os mesmos comandos e proteções da tela; iniciar, retomar e reabrir pedem
-confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automação. `needsOwner` traz a mesma lista "Precisa de mim" da
+confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automação. `get_epic` traz `branches`. `preview_epic_branch` mostra a mudança e devolve o
+`token` que `configure_epic_branch` exige; a confirmação traz repositório, antes e depois, consequências e avisos lidos no servidor, e só a
+pessoa os aceita. `needsOwner` traz a mesma lista "Precisa de mim" da
 tela, com o tipo da pendência, a ação e o link.
 
 ## Testes
@@ -474,4 +566,5 @@ envio e entregas), `epic-lifecycle` (criação, retomada, conversão, reconcilia
 `epic-graph-screen`, `graph-metrics`, `epic-evolution` (análises, propostas e lugar no desenho), `epic-health-screen`, `epic-cycles` (regras
 e estado de desenvolvimento) e `epic-cycles-screen`. Da execução: `epic-planning`, `epic-execution` (fila real, com só a abertura da mesa
 simulada, e um caso por gatilho), `epic-metrics`, `epic-execution-screen`, `epic-execution-actions` e `epic-mobile-screen` (a página no celular). Dos modelos: `epic-models` (serviço), `epic-models-tab` e
-`__tests__/features/agentic/epic-model-inheritance` (precedência); os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`.
+`__tests__/features/agentic/epic-model-inheritance` (precedência); os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. Da branch de integração: `epic-integration-rules`, `-service`, `-delivery`,
+`-flow`, `-telemetry` e `-screen`, mais `agentic/git-route` e `agentic/workflow-git-route` (mesa e varredura do PR). O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`; branches, commits e CI em `fake-refs.ts`. Fora desses testes, o `setup.ts` deixa as mesas sem rota.

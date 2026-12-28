@@ -268,6 +268,10 @@ padrão `preview.yml`) e serviço Compose (`previewService`, padrão `app`) no m
   Estado `remote-preview-<tentativa>.json` fora do worktree, na pasta do backup, guarda tentativa, SHA, runId
   e confirmação de publicação. A URL do run aparece no log da aba Build e o selo **GitHub Action** do
   resumo do build vira o link do run (nova aba) quando o log traz a URL (OPE-214); reconexão retoma o mesmo job do script, que por sua vez retoma o run registrado. O agendador existente e a reconciliação de turnos continuam cobrindo reinícios.
+  Se faltou confirmação do host, a prévia remota consulta primeiro o PID ou resultado do job reservado. Se existir,
+  só acompanha; sem resposta conclusiva, preserva a reserva. Se estiver ausente, confere os PRs antes de reenviar.
+  Um destino divergente interrompe a retomada automática e encerra a aba Build e seu stream com a mesma falha
+  exibida na mesa. Se o dono pediu para parar durante a conferência, ambos registram a interrupção.
 - O runner baixa o artefato daquela execução, valida SHA/tentativa/checksum, confere backup (só
   quando ligado na central) e worktree, revalida porta e importa a imagem. Publica com override
   Compose por tentativa, `--no-build --pull never`, mesma variável de porta/projeto/serviço. Porta
@@ -1076,6 +1080,39 @@ depois do planejamento e a conferência de desvios depois da implementação, an
   - **Recusa por conflito (OPE-266)**: o prompt manda o agente, em qualquer recusa, **não** resolver, não atualizar a branch e não repetir o comando — só responder `{"ok": false, "error": "<mensagem do GitHub>"}`. Ao fim de todo turno de `merging_pr`, o GitHub é consultado **antes** da resposta do agente, sempre pelo **PR gravado na mesa** (repositório da `pr.url`, `repoFromPrUrl` — a mesma identidade da varredura; o vínculo atual do projeto só vale na falta dela) (`readPullMergeState`, `server/pull-merge-state.ts`: relê até 4 vezes, a cada 2 s, enquanto `mergeable` é `null`). Mergeado conclui normalmente (mesmo com `ok:false` do agente). Não mergeado e **com conflito** (`pullHasConflict`) — inclusive o surgido entre a checagem da varredura e o `gh pr merge`, e mesmo quando o agente só relata a recusa em texto —: grava `pr.conflictBaseSha`/`pr.conflictHeadSha`, avisa "O GitHub recusou o merge do PR #N por conflito com `<base>`: resolvendo automaticamente.", conta a métrica `conflict` e encadeia `resolving_conflicts` (mesmo `conflictPrompt` da varredura, no mesmo turno, ocupando a vaga). Concluída a resolução, a mesa volta a `pr_open` e a varredura reaplica feedback → CI → revisão automática → merge automático sobre o **novo head** (nunca repete o merge sobre a revisão em conflito). Mesmo estado já tratado (SHAs iguais, `conflictUntried` falso) não encadeia outra resolução: falha visível em `merging_pr` ("continua em conflito… resolva manualmente"), sem ciclo. Falha na resolução fica em `resolving_conflicts`/`failed` com o erro. Recusa **sem** conflito (verificações, revisões, regras, base `behind`) mantém o tratamento acima (erro do agente ou "não confirmou o merge").
   - **Estado inconclusivo** (o GitHub segue calculando depois das releituras, ou a consulta falhou): a etapa falha em `merging_pr` e a mesa fica marcada em `pr.mergeRecheckAt`. Se a consulta falhou, o motivo da recusa do agente continua à frente do erro, com a falha da confirmação entre parênteses. A varredura `agentic-pr-watch` reconfere essas mesas (`merging_pr` + `failed` + marcadas, sem espera por vaga) a cada execução, por `handleMergeRecheck`, **sem nunca reenviar o merge**: PR mergeado conclui (como o merge manual) e só desmarca depois da conclusão — uma falha no meio mantém a mesa elegível à próxima varredura; PR fechado sem merge dá o mesmo aviso da varredura (uma vez), não resolve nada e continua marcado — reaberto, volta a `open` e a reconferência segue; conflito novo (só em PR aberto) inicia `resolving_conflicts` e desmarca; mesmo estado já tratado ou bloqueio sem conflito desmarca e avisa (a falha fica para o dono); ainda calculando espera a próxima varredura. Qualquer resultado conclusivo do merge também desmarca.
   - **Tentar novamente em `merging_pr`** consulta o GitHub antes: com conflito confirmado inicia `resolving_conflicts` (grava os SHAs; vale mesmo para um estado já tentado, pois é um clique do dono) em vez de repetir `gh pr merge`; sem conflito ou sem como consultar (aviso), repete o merge. O Tentar novamente e a reconferência disputam a **mesma reserva atômica** do turno (`claim` do `launchTurn`): uma reserva identificada em `turnClaim` (`{ id, at }`), gravada só se a mesa ainda está em `merging_pr`, no estado e na tentativa — `turnStartedAt` — que foram consultados e sem outra reserva válida. A reserva não muda o `runState`, então abrir a mesa nesse intervalo não a trata como turno órfão; o turno só é registrado como ativo no processo se não houver outro (nunca sobrescreve o de quem tomou a reserva); o registro no processo e a gravação do início são serializados por mesa, então uma chamada com reserva vencida que chegue antes nunca faz a dona atual desistir (ela entra depois que a vencida perde a condição); e a transição inteira (etapa, `running`, SHAs do conflito e o consumo da reserva) é uma única gravação condicionada ao id da reserva. A reserva expira sozinha em 1 min (menos que o intervalo da varredura) se o processo cair ou o banco falhar antes. Quem perde recebe 409 `WORKBENCH_BUSY` (na varredura, a mesa é ignorada) e nunca há dois turnos na mesma mesa. Se a gravação do início falhar, nada muda: a mesa continua em `merging_pr` + `failed`, marcada, e a varredura seguinte tenta de novo.
+- Antes de publicar a branch de uma mesa com rota, o Opex confere também todos os PRs abertos pela origem, inclusive
+  os ainda sem vínculo com a mesa. Um único destino divergente impede a publicação.
+- **Rota do código (OPE-289)**: a filha de épico grava em `gitRoute` o repositório, a base e o destino com que abriu (`git-route.ts`), e
+  `applyRoute` os troca na configuração lida, só em memória. Vale para prompts, revisões, verificação antes da aprovação, guia da entrega
+  e limpeza, que nunca apaga a branch do épico. Regras e modos em `epics.md`, "Branch de integração".
+  - Antes de cada turno, a branch do épico é conferida no GitHub: ausente ou reescrita, o turno não começa.
+  - O repositório é sempre o da rota (`workbenchRepo`): trocar o vínculo do projeto não leva junto a mesa aberta.
+  - **O PR é conferido no GitHub antes de qualquer publicação da branch** (prévia, verificação, abertura e etapas do PR,
+    `server/pr-route.ts`): repositório, branch de origem e destino têm de ser os gravados. Senão, nada é enviado nem comentado (409
+    `EPIC_ROUTE_UNAVAILABLE`).
+  - **PR com destino diferente do gravado**: a varredura não resolve conflito, não corrige CI e não faz o merge. Ela explica o motivo, e o
+    Opex não altera o PR.
+  - **Merge na branch do épico (OPE-289, F34–F37)**: com a automação ligada, após revisão e CI aprovados
+    (ou segunda varredura sem checks no mesmo SHA, com aviso), o servidor reconfere o PR, a origem e os dois
+    SHAs. Valida que o commit de teste do GitHub tem exatamente esses pais (base e origem), e usa
+    `git-receive-pack` com a ponta anterior obrigatória e a ref exata da rota (F38–F41). A central precisa
+    estar ativa na reserva e no envio. A edição da central e a reserva do envio usam a trava dos vínculos.
+    Excluir, Parar e Definir etapa cancelam a reserva durante as consultas; durante o envio
+    (30 s, reserva renovada por 60 s), essas ações pedem nova tentativa. Se o Git recusar a atualização
+    da referência e a nova ponta contiver a anterior, a próxima varredura reconfere o PR e o CI antes de
+    tentar novamente. Se a leitura do avanço falhar temporariamente após recusa explícita, `pr.pendingAdvanceFrom`
+    guarda a ponta anterior: só há novo envio após comprovar ancestralidade, conferir o PR e aprovar o CI.
+    Se a reconferência confirmar que a ponta continua igual, o Opex encerra a espera e orienta o dono
+    a fazer o merge manual no GitHub para a branch de integração registrada na mesa.
+    Se o destino final vigente coincidir com a integração, a varredura e a reserva bloqueiam o merge e
+    indicam como corrigir a central, mantendo o PR e a rota. Sem commit verificável ou sem confirmação
+    da escrita, inclusive por proteção que exige PR, a mesa pede merge manual no destino indicado e não repete
+    a escrita. Trocar a base do PR não redireciona essa operação. Sem
+    `gh pr merge` ou alternativa em outra branch. Só a confirmação do PR mergeado no GitHub conclui a mesa.
+    Com a automação desligada, a varredura indica merge manual, destino e pendências. Tentativas antigas em
+    `merging_pr` interrompidas ou com falha são reconferidas pela rotina, por Tentar novamente e por Reconectar:
+    se o merge ocorreu, seguem à conclusão; senão, voltam a `pr_open` com `pr.manualMergeRequired`, sem
+    repetir a tentativa antiga. Mesas herdadas e avulsas mantêm o fluxo pelo agente.
 - **Conclusão (merge)**: a tarefa vai para a coluna configurada em "Ao concluir" (se houver) — que
   é a coluna de conclusão do vínculo, então a issue é **fechada** pela sincronização do serviço de
   tarefas —, a limpeza é feita pela IA (volta a sessão ao diretório da central, remove o **backup do
@@ -1954,6 +1991,26 @@ subagentes: o turno **espera**.
   assinada); a mensagem mostra as miniaturas (ampliam) e os demais para baixar. A auditoria do chat
   ao vivo registra `anexos` (nomes).
 - **Limpeza**: excluir a mesa (ou a central) apaga os anexos dela; descartar o fork apaga os do fork;
+  antes de apagar forks, eventos ou arquivos, a exclusão da central reserva no banco todas as mesas concluídas.
+  Uma reabertura em espera ou já iniciada impede a reserva e mantém o material intacto. Durante a reserva,
+  a mesa não aceita reabertura. Após 90 s, reabrir ou repetir a exclusão pode cancelar uma reserva abandonada.
+  O cancelamento e a entrada em limpeza disputam o mesmo identificador na central. Iniciada a limpeza, as
+  mesas continuam protegidas mesmo em caso de falha ou reinício: repetir a exclusão retoma a operação.
+  A reserva é gravada sob a mesma trava de banco da abertura. Planejamento e refinamento, manuais ou
+  pela fila, releem a central antes de inserir e recusam novas mesas desde a reserva até o fim da limpeza.
+  Imediatamente antes da inserção, a abertura ocupa `openingId` na central somente se `deletion` estiver
+  vazio. A exclusão exige `openingId` vazio na mesma escrita que reserva a central. Essa guarda não vence
+  com a trava dos épicos. Após 90 s, outra abertura ou a exclusão pode recuperá-la: primeiro ocupa o
+  `_id` reservado em `agentic_workbenches` se a mesa ainda não existe, depois libera apenas aquela reserva.
+  A marca permanente de cancelamento não tem `centralId`, fica fora das consultas de mesas e impede que o
+  titular atrasado insira a mesa. Se a inserção já ocorreu, a recuperação preserva a mesa.
+  A recusa de uma reabertura em espera só remove o pedido e publica o aviso se ação e data da espera ainda coincidirem.
+  `central-deletion-mongo.test.ts` usa duas conexões em banco descartável: no CI e na prévia, o serviço Mongo do job
+  (`TEST_MONGO_PORT`); localmente, `mongod` no PATH ou `TEST_MONGOD_BINARY` apontando para o binário.
+  No runner hospedado do GitHub, quando o workflow da branch padrão ainda não oferece o serviço,
+  o teste sobe `mongo:8.0` pelo Docker em porta aleatória de loopback e remove o container no fim.
+  O validador de workflows aceita `services` somente no job de testes com `mongo:8.0`, porta dinâmica
+  `27017/tcp` e a variável do passo de testes vinculada à porta do serviço, sem opções ou serviços extras.
   sem uso, a limpeza oportunista (`cleanupPendingAgenticFilesThrottled`, no máximo 1×/hora, disparada
   pelas reservas) remove os sem dono há mais de 24 h (objeto primeiro, depois o registro).
 

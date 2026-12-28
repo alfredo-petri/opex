@@ -16,20 +16,22 @@ export interface ExecutionAction {
 export const EXECUTION_BUSY_REASON = "Termine a edição ou a escolha em andamento"
 export const NOTHING_ELIGIBLE_REASON = "Nenhuma entrega disponível agora"
 
-type ExecutionInput = Pick<EpicExecutionDto, "mode" | "state" | "active" | "eligible">
+type ExecutionInput = Pick<EpicExecutionDto, "mode" | "state" | "active" | "eligible"> & Partial<Pick<EpicExecutionDto, "tasks">>
 
 /** Ações do estado atual, na ordem da barra do desktop. `busy`: edição ou escolha em andamento. */
-export function executionActions({ mode, state, active, eligible }: ExecutionInput, busy: boolean): ExecutionAction[] {
+export function executionActions({ mode, state, active, eligible, tasks }: ExecutionInput, busy: boolean): ExecutionAction[] {
     if (!active) return [{ id: "reopen-epic", label: "Retomar desenvolvimento", variant: "default", blocked: null }]
     const automatic = mode === "automatic"
     const startBlock = busy ? EXECUTION_BUSY_REASON : null
     const actions: ExecutionAction[] = []
-    if (mode !== "manual")
+    const changed = tasks?.filter((task) => task.dispatch?.hold === "route_changed").length ?? 0
+    const available = eligible.length + changed
+    if (mode !== "manual" || changed)
         actions.push({
             id: "start-available",
-            label: eligible.length ? `Iniciar disponíveis (${eligible.length})` : "Iniciar disponíveis",
+            label: available ? `Iniciar disponíveis (${available})` : "Iniciar disponíveis",
             variant: automatic ? "outline" : "default",
-            blocked: startBlock ?? (eligible.length ? null : NOTHING_ELIGIBLE_REASON),
+            blocked: startBlock ?? (available ? null : NOTHING_ELIGIBLE_REASON),
         })
     if (automatic && state === "idle") actions.push({ id: "start-epic", label: "Iniciar épico", variant: "default", blocked: startBlock })
     if (state === "running") actions.push({ id: "pause-epic", label: "Pausar", variant: "outline", blocked: null })

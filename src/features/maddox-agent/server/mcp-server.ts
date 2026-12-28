@@ -78,6 +78,18 @@ export async function callMaddoxTool(scope: MaddoxMcpScope, name: string, args: 
         const { settings } = await loadMaddoxSettings()
         if (!settings.enabled) throw new McpAccessError(MADDOX_MCP_REFUSALS.disabled)
         const toolScope = await authorizeMaddoxTool(name, call.scope, settings)
+        if (scope === "owner" && name === "configure_epic_branch") {
+            const { liveMessageOf, publishLine } = await import("@/features/opex-agent/server/hub")
+            const { requestConfirmation } = await import("@/features/opex-agent/server/confirmations")
+            const live = liveMessageOf(sessionId)
+            if (!live) throw new McpAccessError("Abra a confirmação na conversa ativa do Maddox.")
+            const id = `branch:${crypto.randomUUID()}`
+            const confirmation = await requestConfirmation(sessionId, live.id, tool, args, id)
+            if (liveMessageOf(sessionId)?.id !== live.id) throw new McpAccessError("O turno terminou. Peça uma nova prévia.")
+            publishLine(sessionId, { type: "tool-start", id, name, group: "epics", label: tool.label })
+            publishLine(sessionId, { type: "tool-end", id, state: "done", output: null, error: null, confirmation, durationMs: null })
+            return mcpTextResult({ status: "confirmation_required", summary: confirmation.summary, instruction: "Aguarde o dono decidir no card. A decisão volta à conversa; não repita a chamada." })
+        }
         const output = await tool.execute(tool.input.parse(args), { sessionId: call.sessionId, actorId: actorIdOf(toolScope), scope: toolScope })
         log.info({ tool: name, sessionId, scope, durationMs: Date.now() - startedAt, ok: true }, "[maddox] ferramenta do Opex")
         return mcpTextResult(compactToolOutput(output))

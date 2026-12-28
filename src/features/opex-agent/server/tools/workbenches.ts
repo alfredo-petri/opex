@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { MANUAL_STAGES } from "@/features/agentic/constants"
+import { routeText } from "@/features/agentic/git-route"
 import { manualStageOptions } from "@/features/agentic/logic"
 import { formReplySchema, permissionReplySchema, setWorkbenchStageSchema, startWorkbenchSchema, workbenchModelSchema } from "@/features/agentic/schemas"
 import { listWorkbenchEvents } from "@/features/agentic/server/hub"
@@ -45,6 +46,7 @@ function slimWorkbench(workbench: WorkbenchDto) {
         error: workbench.error,
         agenticFlow: workbench.agenticFlow,
         branch: workbench.branch,
+        ...(workbench.route ? { route: routeText(workbench.route) } : {}),
         previewUrl: workbench.previewUrl,
         pr: workbench.pr,
         models: workbench.models,

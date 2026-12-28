@@ -30,7 +30,7 @@ async function acquire(holder: string): Promise<boolean> {
     }
 }
 
-export async function withLinksLock<T>(run: () => Promise<T>): Promise<T> {
+export async function withLinksLock<T>(run: (stillHeld: () => Promise<boolean>) => Promise<T>): Promise<T> {
     await dbConnect()
     const holder = randomUUID()
     for (let attempt = 0; !(await acquire(holder)); attempt++) {
@@ -38,7 +38,7 @@ export async function withLinksLock<T>(run: () => Promise<T>): Promise<T> {
         await wait(WAIT_MS)
     }
     try {
-        return await run()
+        return await run(async () => Boolean(await EpicLock.exists({ _id: LOCK_ID, holder, expiresAt: { $gt: new Date() } })))
     } finally {
         await EpicLock.updateOne({ _id: LOCK_ID, holder }, { $set: { expiresAt: new Date(0) } })
     }

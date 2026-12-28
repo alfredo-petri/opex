@@ -79,11 +79,20 @@ describe('confirmações do Agente Opex', () => {
     expect(actionId).toBeTruthy()
   })
 
+  it('ferramenta com prévia: o card mostra o que o servidor apurou, e a que não pode ser confirmada não vira card', async () => {
+    const described = { ...tool, describeConfirmation: vi.fn(async ({ id }: { id: string }) => `Mudar ${id} em o/app. Hoje: herda.`) }
+    await requestConfirmation(SESSION, MESSAGE, described as unknown as OpexTool, { id: 'x1' }, 'call-1')
+    expect(actions().docs[0]).toMatchObject({ summary: 'Mudar x1 em o/app. Hoje: herda.' })
+    described.describeConfirmation.mockRejectedValueOnce(new Error('A prévia mudou'))
+    await expect(requestConfirmation(SESSION, MESSAGE, described as unknown as OpexTool, { id: 'x1' }, 'call-2')).rejects.toThrow('A prévia mudou')
+    expect(actions().docs).toHaveLength(1)
+  })
+
   it('confirmar executa a ferramenta, atualiza o card e devolve o resultado ao agente', async () => {
     const actionId = await pending()
     const result = await decideAction(actionId, 'confirm', 'local')
     expect(result.status).toBe('confirmed')
-    expect(mocks.execute).toHaveBeenCalledWith({ id: 'x1' }, { sessionId: SESSION, actorId: 'local', scope: { kind: 'owner' } })
+    expect(mocks.execute).toHaveBeenCalledWith({ id: 'x1' }, { sessionId: SESSION, actorId: 'local', scope: { kind: 'owner' }, confirmed: true })
     expect((messages().docs[0]!.parts as Doc[])[0]).toMatchObject({ confirmation: { status: 'confirmed' }, output: expect.stringContaining('x1') })
     expect(mocks.queueFollowUp).toHaveBeenCalledWith(SESSION, expect.objectContaining({ kind: 'confirmation', display: 'Confirmado: Excluir x1', text: expect.stringContaining('CONFIRMOU') }))
     expect(actions().docs[0]!.input).toBeNull()

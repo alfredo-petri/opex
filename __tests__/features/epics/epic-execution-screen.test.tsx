@@ -90,9 +90,12 @@ const metrics = (): EpicMetricsDto => ({
 })
 const respond = (data: unknown) => ({ data: { success: true, data } })
 const pending = () => new Promise(() => undefined)
+/** Rota do código (OPE-289): sem ela na tela, nenhuma mesa abre. */
+const routes = { epicId: 'e', editable: true, repos: [{ projectId: 'amostra', projectName: 'Amostra', repo: 'o/amostra', central: { base: 'main', target: 'main' }, integration: null, route: { mode: 'inherited', base: 'main', target: 'main', finalTarget: 'main' }, impediment: null, notice: null, suggestion: 'epic/x', tasks: 3 }] }
+const other = (url: string) => (url.endsWith('/integrations') ? Promise.resolve(respond(routes)) : pending())
 
 async function mount(state: Partial<EpicExecutionDto> = {}, shown = graph()) {
-  mocks.get.mockImplementation((url: string) => (url.endsWith('/execution') ? Promise.resolve(respond(execution(state))) : url.endsWith('/metrics') ? Promise.resolve(respond(metrics())) : pending()))
+  mocks.get.mockImplementation((url: string) => (url.endsWith('/execution') ? Promise.resolve(respond(execution(state))) : url.endsWith('/metrics') ? Promise.resolve(respond(metrics())) : other(url)))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
@@ -123,6 +126,7 @@ describe('barra de execução', () => {
     expect(dialog.textContent).toContain('1 mesa abre agora; 1 entrega espera vaga.')
     expect(dialog.textContent).toContain('Até 3 em paralelo neste épico')
     expect(mocks.post).not.toHaveBeenCalled()
+    await within(dialog).findByRole('list', { name: 'Branches usadas' })
     const started = respond(execution({ state: 'running', running: 1 }))
     mocks.post.mockImplementation(async () => {
       mocks.get.mockImplementation((url: string) => (url.endsWith('/execution') ? Promise.resolve(started) : pending()))
@@ -177,6 +181,16 @@ describe('barra de execução', () => {
 })
 
 describe('iniciar disponíveis', () => {
+  it('permite conferir a nova rota quando o único card está retido na fila', async () => {
+    const { bar } = await mount({ mode: 'assisted', eligible: [], queued: 1, tasks: [
+      { taskId: 'a', ineligible: 'queued', dispatch: { status: 'queued', origin: 'selection', hold: 'route_changed', attempts: 0 } },
+    ] })
+    click(bar, 'Iniciar disponíveis (1)')
+    fireEvent.click(card(A))
+    click(screen.getByRole('region', { name: 'Escolha das entregas' }), 'Iniciar escolhidas')
+    expect(await within(screen.getByRole('alertdialog')).findByRole('list', { name: 'Branches usadas' })).toBeTruthy()
+  })
+
   it('escolhe pelo grafo só o que está disponível e envia as escolhidas', async () => {
     const { shown, bar } = await mount({ mode: 'assisted' })
     click(bar, 'Iniciar disponíveis (2)')
@@ -194,8 +208,12 @@ describe('iniciar disponíveis', () => {
     expect(dialog.textContent).toContain('1 abre agora, 1 espera vaga (1 de 2 vagas livres)')
     expect(dialog.textContent).toContain('B espera A')
     mocks.post.mockResolvedValue(respond(execution({ mode: 'assisted', eligible: [] })))
+    await within(dialog).findByRole('list', { name: 'Branches usadas' })
     click(dialog, 'Iniciar')
-    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`/epics/${shown.epic.id}/execution/selection`, { taskIds: ['a', 'c'] }))
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(`/epics/${shown.epic.id}/execution/selection`, {
+      taskIds: ['a', 'c'],
+      expectedRoutes: { amostra: JSON.stringify([shown.epic.id, null, 'o/amostra', 'inherited', 'main', 'main', 'main']) },
+    }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Escolha das entregas' })).toBeNull())
   })
 

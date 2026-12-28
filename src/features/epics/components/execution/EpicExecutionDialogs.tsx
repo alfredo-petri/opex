@@ -11,7 +11,9 @@ import { retainedIds, startableIds, startForecast, type StartForecast } from "..
 import type { EpicExecutionDto } from "../../execution/types"
 import type { GraphNodeDto } from "../../graph/types"
 import { useEpicExecutionMutations } from "../../hooks/useEpicExecution"
+import { useStartRoute } from "../../hooks/useEpicIntegrations"
 import type { ExecutionDialog } from "../../hooks/useGraphActions"
+import { EpicRouteList } from "../integration/CodeRoute"
 
 interface EpicExecutionDialogsProps {
     dialog: ExecutionDialog
@@ -62,6 +64,8 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
     const now = total(rows, "now")
     const later = total(rows, "later")
     const retained = retainedIds(execution).length
+    const routed = nodes.flatMap((node) => (node.kind === "delivery" && node.counted && !node.concluded && node.projectId ? [node.projectId] : []))
+    const { block } = useStartRoute(execution.epicId, routed)
     return (
         <ConfirmDialog
             open
@@ -70,6 +74,7 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
             description="O Opex abre as mesas das entregas liberadas, na ordem recomendada, até o épico terminar ou você pausar."
             confirmLabel={resume ? "Retomar" : "Iniciar épico"}
             pending={mutation.isPending}
+            confirmDisabled={Boolean(block)}
             onConfirm={() => mutation.mutate(undefined, { onSuccess: onClose, onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível iniciar o épico")) })}
         >
             <Facts label="O que acontece">
@@ -79,9 +84,12 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
                 </li>
                 <li>{maxParallel === null ? "Sem limite próprio: vale o limite de mesas de cada central." : `Até ${maxParallel} em paralelo neste épico, sem passar do limite de cada central.`}</li>
                 {retained > 0 && <li>{retained === 1 ? "1 tarefa aprovada numa análise continua esperando" : `${retained} tarefas aprovadas em análises continuam esperando`} sua liberação: abra a tarefa no grafo e escolha Liberar para o automático.</li>}
-                <li>Cada entrega libera as próximas só depois do merge na branch de destino.</li>
+                <li>Cada entrega libera as próximas só depois do merge comprovado: na branch do épico, quando o repositório tem uma, ou no destino da central.</li>
                 <li>Você continua aprovando os planos, respondendo às perguntas{flow === "auto_pr" ? "" : ", testando as prévias"} e fazendo o merge dos PRs.</li>
             </Facts>
+            <div className="mt-3">
+                <EpicRouteList epicId={execution.epicId} projectIds={routed} />
+            </div>
         </ConfirmDialog>
     )
 }
@@ -117,6 +125,8 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
     const chosen = startableIds(execution, nodes).filter((id) => taskIds.includes(id))
     const rows = startForecast(chosen.flatMap((id) => byTask.get(id)?.projectId ?? []), execution.centrals)
     const later = total(rows, "later")
+    const routed = rows.map((row) => row.projectId)
+    const { block, expectedRoutes, retry } = useStartRoute(execution.epicId, routed)
     const impeded = execution.tasks.flatMap((task) => (task.ineligible && EXPLAINED.has(task.ineligible) && !chosen.includes(task.taskId) && byTask.has(task.taskId) ? [{ node: byTask.get(task.taskId)!, reason: task.ineligible }] : []))
     return (
         <ConfirmDialog
@@ -127,19 +137,25 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
             items={chosen.flatMap((id) => (byTask.has(id) ? [`${byTask.get(id)!.label} ${byTask.get(id)!.title}`] : []))}
             confirmLabel={chosen.length ? "Iniciar" : "Nada para iniciar"}
             pending={startTasks.isPending}
+            confirmDisabled={Boolean(block)}
             onConfirm={() => {
                 if (!chosen.length) return onClose()
-                startTasks.mutate(chosen, {
+                if (block) return
+                startTasks.mutate({ taskIds: chosen, expectedRoutes }, {
                     onSuccess: () => {
                         onDone()
                         onClose()
                     },
-                    onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível iniciar as entregas")),
+                    onError: (error) => {
+                        retry()
+                        onFailure(apiErrorMessage(error, "Não foi possível iniciar as entregas"))
+                    },
                 })
             }}
         >
             <div className="space-y-3">
                 <Forecast rows={rows} nodes={nodes} />
+                <EpicRouteList epicId={execution.epicId} projectIds={routed} />
                 {chosen.length < taskIds.length && (
                     <p role="status" className="text-sm text-warning">
                         {deliveries(taskIds.length - chosen.length)} deixaram de estar disponíveis e ficaram de fora.

@@ -4,6 +4,9 @@ import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { Epic, type IEpicExecution } from "@/lib/db/models/Epic"
 import { EpicDispatch } from "@/lib/db/models/EpicExecution"
 import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
+import { routeIdentity } from "@/features/agentic/git-route"
+import { INTEGRATION_ERROR } from "../../integration/constants"
+import { getEpicIntegrations } from "../integration/service"
 import { EPIC_AUDIT_ENTITY } from "../../constants"
 import { EPIC_EXECUTION_ERROR, EPIC_EXECUTION_MODE_LABELS, EPIC_FLOW_INHERIT_LABEL, type EpicCommandSource, type EpicExecutionChange } from "../../execution/constants"
 import { executionOf, INELIGIBLE_LABELS } from "../../execution/eligibility"
@@ -105,7 +108,7 @@ export async function resumeEpicExecution(epicId: string, actorId: string, sourc
 }
 
 /** "Iniciar disponíveis": encaminha as entregas escolhidas. Respeita as vagas da central, não a pausa nem o limite do épico. */
-export async function startEpicTasks(epicId: string, taskIds: readonly string[], actorId: string, source: EpicCommandSource = "tela"): Promise<EpicExecutionDto> {
+export async function startEpicTasks(epicId: string, taskIds: readonly string[], actorId: string, source: EpicCommandSource = "tela", expectedRoutes?: Record<string, string>): Promise<EpicExecutionDto> {
     const ids = [...new Set(taskIds)]
     const { root, codes, released, execution } = await withLinksLock(async () => {
         await loadActiveEpic(epicId)
@@ -114,16 +117,28 @@ export async function startEpicTasks(epicId: string, taskIds: readonly string[],
         const missing = ids.filter((id) => !byId.has(id))
         if (missing.length) throw new DomainError(400, "Uma das tarefas não é mais deste épico", EPIC_EXECUTION_ERROR.notEligible, { taskIds: missing })
         const chosen = ids.map((id) => byId.get(id)!)
+        if (expectedRoutes) {
+            // Sob a trava, antes de liberar ou encaminhar qualquer card. A leitura das rotas usa só o banco local.
+            const { repos } = await getEpicIntegrations(epicId)
+            const projects = new Set(chosen.filter(({ task }) => task.taskType !== "plugin").map(({ task }) => task.projectId))
+            for (const projectId of projects) {
+                const current = repos.find((item) => item.projectId === projectId)
+                if (!current?.route || current.integration?.state === "creating" || expectedRoutes[projectId] !== routeIdentity({ ...current.route, epicId, repo: current.repo, integrationId: current.integration?.id ?? null })) {
+                    throw new DomainError(409, "A rota das entregas mudou. Confira as branches atualizadas e confirme novamente.", INTEGRATION_ERROR.changed)
+                }
+            }
+        }
         // O card que a automação já pôs na fila passa a ser uma escolha do dono.
         const held = chosen.filter((item) => item.ineligible === "queued" && item.dispatch?.status === "queued")
         const fresh = chosen.filter((item) => !held.includes(item))
         const refused = fresh.filter((item) => item.ineligible !== null && !((item.ineligible === "withdrawn" || item.ineligible === "failed" || item.ineligible === "awaiting_release") && !item.central.problem && !item.blocked))
         if (refused.length) throw new DomainError(409, refused.map((item) => `${item.task.code}: ${INELIGIBLE_LABELS[item.ineligible!].toLowerCase()}`).join("; "), EPIC_EXECUTION_ERROR.notEligible, { taskIds: refused.map((item) => item.id) })
-        for (const item of held) await EpicDispatch.updateOne({ _id: item.dispatch!._id, status: "queued" }, { $set: { origin: "selection", runId: null, actorId, attempts: 0, nextAttemptAt: null } })
+        const confirmed = (task: typeof chosen[number]["task"]) => task.taskType === "plugin" ? undefined : expectedRoutes?.[task.projectId]
+        for (const item of held) await EpicDispatch.updateOne({ _id: item.dispatch!._id, status: "queued" }, { $set: { origin: "selection", expectedRoute: confirmed(item.task) ?? item.dispatch!.expectedRoute ?? null, runId: null, actorId, attempts: 0, nextAttemptAt: null } })
         // Escolher a entrega já é liberá-la.
         const retained = fresh.filter((item) => item.ineligible === "awaiting_release").map((item) => item.id)
         if (retained.length) await releaseTasks(retained)
-        for (const item of fresh) await createDispatch(snapshot, item, "selection", actorId)
+        for (const item of fresh) await createDispatch(snapshot, item, "selection", actorId, confirmed(item.task))
         return { root: snapshot.root, codes: chosen.map((item) => item.task.code), released: held.map((item) => item.id), execution: snapshot.execution }
     })
     await audit(root as EpicRoot["root"], actorId, source, {}, { iniciadas: codes.join(", ") })

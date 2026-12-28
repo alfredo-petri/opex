@@ -6,6 +6,18 @@ import { DEFAULT_VERIFICATION as config } from "@/features/agentic/schemas"
 const ci = readFileSync(".github/workflows/ci-cd.yml", "utf8")
 const preview = readFileSync(".github/workflows/preview.yml", "utf8")
 describe("contrato de verificação", () => {
+    it.each([ci, preview])("oferece MongoDB descartável a cada shard do Vitest %#", (text) => {
+        const job = parse(text).jobs.vitest
+        expect(job.services.mongo).toMatchObject({ image: "mongo:8.0", ports: ["27017/tcp"] })
+        expect(job.steps.find((step: { run?: string }) => step.run?.startsWith("pnpm test --shard")).env.TEST_MONGO_PORT)
+            .toBe("${{ job.services.mongo.ports[27017] }}")
+        for (const changed of [
+            text.replace("mongo:8.0", "mongo:latest"),
+            text.replace("TEST_MONGO_PORT:", "OUTRA_PORTA:"),
+            text.replace("    services:", "    services:\n      extra: { image: redis }"),
+            text.replace("        image: mongo:8.0", "        image: mongo:8.0\n        options: --privileged"),
+        ]) expect(requiredJobs(changed, config, text === preview)).toBeNull()
+    })
     it("identifica etapas de validação e exige o desvio de todos os jobs para reconstrução", () => {
         const steps: Record<string, string> = {}
         requiredJobs(preview, config, true, "both", steps)

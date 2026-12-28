@@ -72,7 +72,9 @@ vi.mock('@/lib/db/models/Refinement', async () => {
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   const workbenches = memoryModel()
-  return { AgenticWorkbench: { ...workbenches, create: (doc: Record<string, unknown>) => workbenches.create({ startedAt: new Date(), pendingTurn: null, ...doc }) }, AgenticCentral: memoryModel(), AgenticEvent: memoryModel() }
+  const AgenticCentral = memoryModel()
+  await AgenticCentral.create({ _id: 'c1' })
+  return { AgenticWorkbench: { ...workbenches, create: (doc: Record<string, unknown>) => workbenches.create({ startedAt: new Date(), pendingTurn: null, ...doc }) }, AgenticCentral, AgenticEvent: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({
   loadCentral: mocks.loadCentral,
@@ -103,6 +105,8 @@ vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.task, moveTas
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
+import { EpicDispatch } from '@/lib/db/models/EpicExecution'
+import { prepareRoute } from '@/features/epics/server/integration/route'
 import { TaskRefinement } from '@/lib/db/models/Refinement'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
 import {
@@ -267,6 +271,31 @@ describe('Abrir mesa e gerar o plano com refinamento (item 8)', () => {
 })
 
 describe('fila da central e coluna Opencode (item 19)', () => {
+  it.each([true, false])('a central entrou em limpeza após a leitura inicial: recusa a fila (refinamento: %s)', async (refining) => {
+    if (refining) mocks.snapshot.mockResolvedValue(snapshot())
+    const central = { projectId: 'p1', projectName: 'App' }
+    const config = defaultCentralConfig('/home/u/app')
+    mocks.loadCentral.mockResolvedValueOnce({ doc: central, config })
+      .mockResolvedValue({ doc: { ...central, deletion: { phase: 'cleaning' } }, config })
+    await expect(startWorkbenchFromQueue('c1', 't1')).rejects.toMatchObject({ code: 'CENTRAL_DELETING' })
+    expect(byTask('t1')).toBeUndefined()
+    expect(mocks.continueRefinement).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('confere a rota da seleção antes de criar a mesa (refinamento: %s)', async (refining) => {
+    const dispatches = EpicDispatch as unknown as { docs: unknown[] }
+    dispatches.docs.push({ taskId: 't1', status: 'queued', expectedRoute: 'rota confirmada' })
+    if (refining) mocks.snapshot.mockResolvedValue(snapshot({ queuedStart: { text: 'pedido guardado', fileIds: [], modelOverrides: null } }))
+    vi.mocked(prepareRoute).mockRejectedValueOnce(new Error('A rota exibida mudou'))
+    try {
+      await expect(startWorkbenchFromQueue('c1', 't1')).rejects.toThrow('A rota exibida mudou')
+      expect(prepareRoute).toHaveBeenCalledWith('t1', 'rota confirmada')
+      expect(byTask('t1')).toBeUndefined()
+    } finally {
+      dispatches.docs.pop()
+    }
+  })
+
   it('refinamento não concluído: a mesa nasce em Refinando com o pedido guardado sem vaga', async () => {
     mocks.snapshot.mockResolvedValue(snapshot({ queuedStart: { text: 'pedido guardado', fileIds: [], modelOverrides: null } }))
     await startWorkbenchFromQueue('c1', 't1')

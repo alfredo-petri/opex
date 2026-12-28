@@ -10,7 +10,7 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { appChannel } from "@/lib/pusher/channel-names"
 import { epicGraphPath, EPICS_QUERY_KEY } from "../constants"
 import { EPIC_EXECUTION_UPDATED_EVENT } from "../execution/constants"
-import type { EpicTaskExecutionAction, UpdateEpicExecutionInput } from "../execution/schemas"
+import type { EpicTaskExecutionAction, StartEpicTasksInput, UpdateEpicExecutionInput } from "../execution/schemas"
 import type { EpicExecutionDto, EpicExecutionEvent } from "../execution/types"
 import type { EpicGraphDto } from "../graph/types"
 import { refreshEpics } from "./useEpics"
@@ -85,9 +85,9 @@ export function useEpicExecutionMutations(epicId: string) {
         onError: (error) => toast.error(apiErrorMessage(error, "Não foi possível iniciar o épico")),
         onSettled,
     })
-    const startTasks = useMutation<EpicExecutionDto, unknown, string[]>({
-        mutationFn: (taskIds) => post("selection", { taskIds }),
-        onSuccess: (execution, taskIds) => {
+    const startTasks = useMutation<EpicExecutionDto, unknown, StartEpicTasksInput>({
+        mutationFn: (input) => post("selection", input),
+        onSuccess: (execution, { taskIds }) => {
             save(execution)
             toast.success(taskIds.length === 1 ? "Entrega encaminhada: a mesa abre quando houver vaga" : `${taskIds.length} entregas encaminhadas: as mesas abrem conforme as vagas`)
         },

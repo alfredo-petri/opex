@@ -6,6 +6,7 @@ import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agenti
 import { getLocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import type { WorkbenchStage } from "@/features/agentic/constants"
+import { applyRoute } from "@/features/agentic/git-route"
 import { resolveGuideAgent } from "@/features/agentic/logic"
 import { PLUGIN_BASE_BRANCH } from "@/features/agentic/plugin-flow"
 import { worktreePathFor } from "@/features/agentic/prompts"
@@ -124,7 +125,7 @@ interface CheckedVersion {
     revision: CodeRevision
 }
 
-const baseRefOf = (doc: IAgenticWorkbench, config: CentralConfig) => `origin/${doc.kind === "plugin" ? PLUGIN_BASE_BRANCH : config.git.baseBranch}`
+const baseRefOf = (doc: IAgenticWorkbench, config: CentralConfig) => `origin/${doc.kind === "plugin" ? PLUGIN_BASE_BRANCH : applyRoute(config, doc.gitRoute).git.baseBranch}`
 const worktreeOf = (doc: IAgenticWorkbench, config: CentralConfig) => doc.worktreePath || (doc.kind === "plugin" ? null : worktreePathFor(config, doc.taskCode))
 
 async function readWorktree(doc: IAgenticWorkbench, config: CentralConfig, worktree: string | null, signal: AbortSignal): Promise<CodeRevision> {

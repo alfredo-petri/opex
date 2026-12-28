@@ -1,6 +1,7 @@
 import type { CiFailure } from "./ci"
 import { PLUGIN_BASE_BRANCH } from "./plugin-flow"
 import type { AgentRole } from "./constants"
+import { isIsolated, manualEpicMerge, protectedRefs, type GitRoute } from "./git-route"
 import { backupExistsCommand, shellQuote } from "./preview-backup"
 import { extractModelJson } from "@/lib/ai/model-json"
 import { previewMarkerEnv } from "@/lib/preview-marker"
@@ -22,6 +23,8 @@ export interface WorkbenchContext {
     worktreePath: string
     branch: string
     composeProject: string
+    /** Rota do código da mesa (filha de épico, OPE-289). */
+    route?: GitRoute | null
 }
 
 /** Caminhos do backup do MongoDB da prévia usados nos prompts (OPE-54). */
@@ -71,6 +74,18 @@ export const PLAN_BASE_RULE = "Parta da versão do plano indicada no cabeçalho 
 
 const JSON_RULE = "Termine a resposta com um bloco ```json``` contendo SOMENTE o objeto pedido (sem comentários)."
 
+/** Planejamento de uma filha com branch própria do épico: o checkout principal pode não ter o código já integrado. */
+export function routePlanningNote(route: GitRoute | null | undefined): string {
+    if (!isIsolated(route)) return ""
+    return [
+        "",
+        "## Branch do épico",
+        `O código desta tarefa parte de \`${route.base}\` e o PR vai para ela, não para \`${route.finalTarget}\`. As outras entregas do épico podem existir só nessa branch, e o checkout atual pode estar em outra.`,
+        `- Rode \`git fetch origin\` e leia o código por \`origin/${route.base}\` (\`git show origin/${route.base}:<arquivo>\`, \`git grep <termo> origin/${route.base}\`, \`git ls-tree -r --name-only origin/${route.base}\`), sem trocar de branch.`,
+        "- Se a branch não existir, pare e avise. Não planeje sobre outra branch.",
+    ].join("\n")
+}
+
 export function planPrompt(config: CentralConfig, ctx: WorkbenchContext, taskMarkdown: string, additionalInfo: string | null = null): string {
     const info = (additionalInfo ?? "").trim()
     const parts = [
@@ -80,6 +95,7 @@ export function planPrompt(config: CentralConfig, ctx: WorkbenchContext, taskMar
         "Produza um plano de implementação em Markdown, em português do Brasil, com: entendimento da tarefa, abordagem, arquivos a criar/alterar, passos numerados, testes, riscos e dúvidas em aberto.",
         "Se algo essencial estiver ambíguo, pergunte (ferramenta de perguntas) antes de fechar o plano.",
         "Responda apenas com o plano (ele será exibido ao usuário e usado na implementação).",
+        routePlanningNote(ctx.route),
         "",
         "---",
         taskMarkdown,
@@ -236,6 +252,9 @@ export function implementPrompt(config: CentralConfig, ctx: WorkbenchContext, pl
             "## 1. Worktree (obrigatório antes de editar qualquer arquivo)",
             `- Se o diretório ${ctx.worktreePath} já for um worktree deste repositório, reutilize-o (é uma nova rodada sobre o mesmo trabalho).`,
             `- Senão, a partir de ${ctx.sessionDirectory}: \`git fetch origin\` e \`git worktree add -b ${ctx.branch} ${ctx.worktreePath} origin/${config.git.baseBranch}\` (se a branch já existir, use \`git worktree add ${ctx.worktreePath} ${ctx.branch}\`).`,
+            isIsolated(ctx.route)
+                ? `- A base desta tarefa é a branch do épico, \`${ctx.route.base}\`. Se o worktree ou a branch já existia, traga o código dela com \`git fetch origin\` e \`git merge origin/${ctx.route.base}\`, sem rebase. Se ela não existir em origin, pare e avise: NÃO use outra branch no lugar nem a recrie.`
+                : "",
             `- MOVA ESTA SESSÃO para ${ctx.worktreePath} com a ferramenta de mover sessão do OpenCode (session_move) e confirme o diretório atual antes de continuar.`,
             setup ? `- No worktree, rode os comandos de preparo:\n\`\`\`sh\n${setup}\n\`\`\`` : "",
             "",
@@ -475,15 +494,21 @@ export function ciFixPrompt(
 }
 
 export function mergePrPrompt(config: CentralConfig, ctx: WorkbenchContext, pr: { number: number; url: string; baseBranch: string }): string {
+    if (isIsolated(ctx.route)) throw new Error(manualEpicMerge(ctx.route.target))
     return [
         `Você agora é o agente de MERGE. O PR #${pr.number} (${pr.url}) está pronto: sem conflitos e com as verificações exigidas satisfeitas. Faça o merge — sem nova aprovação do usuário.`,
         `- Trabalhe no worktree ${ctx.worktreePath}, branch ${ctx.branch}. Confirme o diretório atual e, se não for o worktree, ajuste antes de continuar.`,
+        ctx.route
+            ? `- Antes do merge, confira o destino: \`gh pr view ${pr.number} --json baseRefName\` precisa devolver \`${ctx.route.target}\`. Se for outro, NÃO faça o merge nem altere o PR: responda com {"ok": false, "error": "O PR aponta para outra branch"}.`
+            : "",
         `- Faça o merge preservando o histórico: \`gh pr merge ${pr.number} --merge\`. NÃO use squash nem rebase.`,
         `- NÃO use \`--admin\`, \`--auto\`, force-push nem contorne as proteções do repositório.`,
         `- Se o GitHub recusar o merge (conflito com a branch de destino, verificações, revisões obrigatórias, regras de branch), NÃO tente resolver, NÃO atualize a branch e NÃO repita o comando: pare e responda com {"ok": false, "error": "<mensagem do GitHub>"}. O Opex confere o estado do PR no GitHub e, se for conflito, encaminha sozinho a resolução.`,
         "- NÃO apague a branch remota nesta etapa (a exclusão é um passo separado) e NÃO abra outro Pull Request.",
         `- ${JSON_RULE} Formato: {"ok": true} quando o PR estiver mergeado, ou {"ok": false, "error": "motivo"}.`,
-    ].join("\n") + extra(config, "pr")
+    ]
+        .filter(Boolean)
+        .join("\n") + extra(config, "pr")
 }
 
 export function deletePrBranchPrompt(config: CentralConfig, ctx: WorkbenchContext, pr: { number: number; url: string; branch: string }): string {
@@ -491,7 +516,7 @@ export function deletePrBranchPrompt(config: CentralConfig, ctx: WorkbenchContex
         `O PR #${pr.number} (${pr.url}) foi mergeado. Apague a branch remota de origem \`${pr.branch}\` — sem nova aprovação do usuário.`,
         `- Trabalhe no worktree ${ctx.worktreePath} (repositório do projeto). Confirme o diretório atual e, se não for o worktree, ajuste antes de continuar.`,
         `- Apague só a branch remota de origem: \`git push origin --delete ${pr.branch}\`.`,
-        `- NUNCA apague a branch de destino \`${config.git.prTargetBranch}\` nem a branch padrão do repositório; apague apenas \`${pr.branch}\`.`,
+        `- NUNCA apague a branch de destino \`${config.git.prTargetBranch}\`${isIsolated(ctx.route) ? `, a branch \`${ctx.route.finalTarget}\`` : ""} nem a branch padrão do repositório; apague apenas \`${pr.branch}\`.`,
         "- Se a branch remota já não existir, considere a exclusão concluída (idempotente).",
         `- ${JSON_RULE} Formato: {"ok": true} quando a branch remota tiver sido apagada (ou já não existir), ou {"ok": false, "error": "motivo"}.`,
     ].join("\n") + extra(config, "pr")
@@ -518,8 +543,11 @@ export function cleanupPrompt(
         backup ? `- Apague o backup do MongoDB da prévia (obrigatório): \`rm -rf ${shellQuote(backup.dir)}\` — o arquivo ${shellQuote(backup.path)} não pode continuar existindo.` : "",
         hasPreview && config.cleanup.teardownEnvironment ? `- Derrube a prévia: \`docker compose -p ${ctx.composeProject} down --remove-orphans\` (rode no worktree, se ele ainda existir).` : "",
         config.cleanup.removeWorktree && ctx.worktreePath ? `- Remova o worktree (se ainda existir): \`git worktree remove --force ${ctx.worktreePath}\` e depois \`git worktree prune\`.` : "",
-        config.cleanup.deleteBranch && ctx.branch ? `- Apague a branch local \`${ctx.branch}\` se ela ainda existir (\`git branch -D ${ctx.branch}\`); não apague a remota.` : "",
-        `- \`git fetch origin\` e, se for seguro (sem alterações locais), atualize ${config.git.prTargetBranch} no repositório principal.`,
+        config.cleanup.deleteBranch && ctx.branch && !protectedRefs(config.git, ctx.route).includes(ctx.branch) ? `- Apague a branch local \`${ctx.branch}\` se ela ainda existir (\`git branch -D ${ctx.branch}\`); não apague a remota.` : "",
+        // A branch do épico não fica no repositório principal: trocar a branch dele atrapalharia as outras mesas.
+        isIsolated(ctx.route)
+            ? "- `git fetch origin --prune`. Não troque a branch do repositório principal nem apague a branch do épico, local ou remota."
+            : `- \`git fetch origin\` e, se for seguro (sem alterações locais), atualize ${config.git.prTargetBranch} no repositório principal.`,
           ].filter(Boolean)
     const intro =
         options.reason === "deletion"

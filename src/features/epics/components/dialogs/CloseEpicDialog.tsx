@@ -55,6 +55,11 @@ export function CloseEpicDialog({ epic, mode, columns, remaining, pending, onCon
             pending={pending}
             onConfirm={() => !missingTarget && mode && onConfirm(mode, { removeColumn, moveRemainingTo: removeColumn ? target : null, ...(conclude && monitored ? { keepMonitoring } : {}) })}
         >
+            {conclude && Boolean(epic.awaitingFinal) && (
+                <p className="mb-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+                    {epic.awaitingFinal === 1 ? "1 entrega está" : `${epic.awaitingFinal} entregas estão`} só na branch do épico, sem chegar ao destino final. Concluir não leva esse código adiante nem libera quem espera por ele fora do épico.
+                </p>
+            )}
             {monitored &&
                 (conclude ? (
                     <div className="mb-3 flex items-center justify-between gap-3 rounded-md border p-3">

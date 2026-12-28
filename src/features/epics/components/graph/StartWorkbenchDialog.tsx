@@ -15,15 +15,18 @@ import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
 import { useMoveTask, useTaskDetail } from "@/features/tasks/hooks/useTasks"
 import { blockedMessage } from "../../constants"
 import type { GraphNodeDto } from "../../graph/types"
+import { useStartRoute } from "../../hooks/useEpicIntegrations"
+import { EpicNextRoute } from "../integration/CodeRoute"
 import { PanelField } from "./panel/PanelFields"
 
 interface StartWorkbenchDialogProps {
+    epicId: string
     node: GraphNodeDto & { task: NonNullable<GraphNodeDto["task"]> }
     onClose: () => void
 }
 
 /** Confirmação curta antes de abrir a mesa: central, fluxo e modelo. Sem vaga, oferece a fila da central. */
-export function StartWorkbenchDialog({ node, onClose }: StartWorkbenchDialogProps) {
+export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDialogProps) {
     const { task } = node
     const centrals = useCentrals()
     const settings = useAgenticSettings()
@@ -32,6 +35,8 @@ export function StartWorkbenchDialog({ node, onClose }: StartWorkbenchDialogProp
     const move = useMoveTask()
     const [modelOverrides, setModelOverrides] = useState<Partial<Record<WorkbenchModelRole, ModelOverride>>>({})
     const central = centrals.data?.find((item) => item.projectId === node.projectId) ?? null
+    const projectId = node.projectId && node.taskType !== "plugin" ? node.projectId : null
+    const code = useStartRoute(epicId, projectId ? [projectId] : [])
     const availability = settings.data?.availability
     const loading = centrals.isLoading || settings.isLoading || detail.isLoading
     const pending = start.isPending || move.isPending
@@ -50,11 +55,11 @@ export function StartWorkbenchDialog({ node, onClose }: StartWorkbenchDialogProp
                 ? availability.reason
                 : node.blockers.length
                   ? blockedMessage(node.blockers)
-                  : null
+                  : code.block
 
     const confirm = () => {
-        if (!central) return
-        start.mutate({ centralId: central.id, taskId: task.id, ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}) }, { onSuccess: onClose })
+        if (!central || block) return
+        start.mutate({ centralId: central.id, taskId: task.id, expectedRoute: code.expectedRoute, ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}) }, { onSuccess: onClose, onError: () => code.retry() })
     }
     const enqueue = () => {
         if (queueColumn) move.mutate({ task: { id: task.id, code: task.code, columnId: task.columnId }, target: queueColumn, targetLabel: "a fila da central" }, { onSuccess: onClose })
@@ -70,6 +75,11 @@ export function StartWorkbenchDialog({ node, onClose }: StartWorkbenchDialogProp
                 <dl className="space-y-4">
                     <PanelField label="Central">{central ? central.projectName : loading ? "Carregando…" : "Nenhuma"}</PanelField>
                     {central && <PanelField label="Fluxo">{TASK_AGENTIC_FLOW_LABELS[resolveCentralFlow(central.config.environment.publishPreview, detail.data?.agenticFlow)]}</PanelField>}
+                    {central && projectId && (code.block || code.repos[0]?.route) && (
+                        <PanelField label="Código">
+                            <EpicNextRoute epicId={epicId} projectId={projectId} />
+                        </PanelField>
+                    )}
                     {central && settings.data && (
                         <PanelField label="Modelo">
                             <StartWorkbenchModelSettings
@@ -90,7 +100,7 @@ export function StartWorkbenchDialog({ node, onClose }: StartWorkbenchDialogProp
                         </PanelField>
                     )}
                 </dl>
-                {!loading && block && (
+                {!loading && block && block !== code.block && (
                     <p role="alert" className="text-sm text-warning">
                         {block}.{" "}
                         {!central && !failure && (
@@ -98,6 +108,11 @@ export function StartWorkbenchDialog({ node, onClose }: StartWorkbenchDialogProp
                                 Configurar centrais
                             </Link>
                         )}
+                    </p>
+                )}
+                {!loading && !block && !start.isError && code.repos[0]?.impediment && (
+                    <p className="text-sm text-muted-foreground">
+                        O Opex confere a branch de novo ao iniciar.
                     </p>
                 )}
                 {start.isError && (
@@ -118,7 +133,7 @@ export function StartWorkbenchDialog({ node, onClose }: StartWorkbenchDialogProp
                         Cancelar
                     </Button>
                     {busy && queueColumn ? (
-                        <Button type="button" onClick={enqueue} disabled={pending}>
+                        <Button type="button" onClick={enqueue} disabled={pending || Boolean(code.block)}>
                             {pending && <Loader2 className="animate-spin" aria-hidden />} Colocar na fila
                         </Button>
                     ) : (

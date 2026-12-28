@@ -11,6 +11,10 @@ acesso; o dono liga o Maddox por cliente no portal de orçamentos (OPE-101).
 Página `/agente-maddox` (categoria **Agentes** da sidebar, OPE-122): Visão geral das conversas, Histórico
 (conversas do dono e do portal, só leitura) e Memórias — ver `modules/agent-metrics.md`.
 
+Para `configure_epic_branch` (OPE-289), o MCP da conversa do dono cria um card persistente do Opex com a prévia e
+os avisos do servidor. Ele continua válido depois do turno. Confirmar revalida acesso, ferramenta e prévia, executa uma
+única vez e devolve o resultado à conversa. A permissão genérica do OpenCode não aceita avisos.
+
 ## Onde fica e como abre (item único dos agentes)
 
 - O Maddox **divide o item da barra lateral com o Agente Opex** (`AgentChatNavItem`, em
@@ -259,7 +263,7 @@ auditado (`ClienteOrcamentoMaddoxAgent`) e publica `maddox-client-config-updated
 | `GET/PATCH/DELETE …/sessions/[id]` | Detalhe; renomear/arquivar/trocar o modelo (`{ model: null }` = padrão); excluir (com a sessão do OpenCode) |
 | `POST …/sessions/[id]/messages` · `…/files` · `GET …/stream` · `POST …/interrupt` | Mesmo contrato do Agente Opex |
 | `POST …/files/[id]/complete` · `GET/DELETE …/files/[id]` | Arquivos do chat |
-| `POST …/actions/[id]` | `{ decision: "confirm" \| "cancel" }` da permissão do OpenCode |
+| `POST …/actions/[id]` | `{ decision: "confirm" \| "cancel" }` da permissão do OpenCode ou da configuração de branch pelo dono |
 | `POST …/forms/[id]` | `{ answer }` ou `{ cancel: true }` da pergunta do OpenCode |
 | `GET …/models` | Catálogo do OpenCode para o seletor da sessão |
 | `GET /api/cliente/maddox/status` | `{ enabled, available, reason, modelLabel, model, variant, color, files }` |
