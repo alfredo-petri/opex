@@ -243,6 +243,12 @@ describe('trocar e remover', () => {
     expect(preview.consequences.join(' ')).toContain(`Confira o destino ${BRANCH} e faça o merge dos PRs das filhas manualmente no GitHub`)
   })
 
+  it('com automação ligada a simulação indica a branch autorizada para a escrita', async () => {
+    mocks.models.central!.docs[0]!.config = { git: { baseBranch: 'develop', prTargetBranch: 'main', autoMerge: true } }
+    const preview = await previewIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null })
+    expect(preview.consequences.join(' ')).toContain(`grava somente em ${BRANCH}`)
+  })
+
   it('entrega que só existe na branch atual impede a mudança até o código estar na próxima', async () => {
     await create()
     const { id } = live()!

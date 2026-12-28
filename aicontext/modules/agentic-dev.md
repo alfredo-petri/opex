@@ -1092,12 +1092,15 @@ depois do planejamento e a conferência de desvios depois da implementação, an
     `EPIC_ROUTE_UNAVAILABLE`).
   - **PR com destino diferente do gravado**: a varredura não resolve conflito, não corrige CI e não faz o merge. Ela explica o motivo, e o
     Opex não altera o PR.
-  - **Merge manual na branch do épico (OPE-289, F34)**: a leitura da base e o `gh pr merge` são operações
-    separadas. Como o executor não tem escrita restrita à integração, a varredura orienta o dono a conferir
-    o destino e fazer o merge no GitHub. A regra substitui o disparo automático da etapa 7 e de D6 do plano v1
-    para rotas isoladas, inclusive em esperas e tentativas antigas. O CI continua acompanhado: sem verificações,
-    a segunda varredura do mesmo commit (`pr.uncheckedSha`) avisa que nenhuma rodou. O merge manual é detectado
-    normalmente. Mesas herdadas e avulsas continuam seguindo a configuração da central.
+  - **Merge na branch do épico (OPE-289, F34–F37)**: com a automação ligada, após revisão e CI aprovados
+    (ou segunda varredura sem checks no mesmo SHA, com aviso), o servidor reconfere o PR, a origem e os dois
+    SHAs e envia `POST /repos/{repo}/merges` com `base` da rota e `head` igual ao commit verificado. A escrita
+    exige permissão do token do GitHub na branch. Trocar a base do PR não redireciona essa operação. Sem
+    `gh pr merge` ou alternativa em outra branch. Só a confirmação do PR mergeado no GitHub conclui a mesa.
+    Com a automação desligada, a varredura indica merge manual, destino e pendências. Tentativas antigas em
+    `merging_pr` interrompidas ou com falha são reconferidas pela rotina, por Tentar novamente e por Reconectar:
+    se o merge ocorreu, seguem à conclusão; senão, voltam a `pr_open` com `pr.manualMergeRequired`, sem
+    repetir a tentativa antiga. Mesas herdadas e avulsas mantêm o fluxo pelo agente.
 - **Conclusão (merge)**: a tarefa vai para a coluna configurada em "Ao concluir" (se houver) — que
   é a coluna de conclusão do vínculo, então a issue é **fechada** pela sincronização do serviço de
   tarefas —, a limpeza é feita pela IA (volta a sessão ao diretório da central, remove o **backup do

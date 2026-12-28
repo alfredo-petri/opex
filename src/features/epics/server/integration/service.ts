@@ -32,7 +32,7 @@ import { savedImpediment } from "./route"
  * vínculos, a mesma da abertura das mesas, e nenhuma consulta ao GitHub roda dentro dela.
  */
 
-type CentralGit = { baseBranch: string; prTargetBranch: string }
+type CentralGit = { baseBranch: string; prTargetBranch: string; autoMerge: boolean }
 
 interface RepoContext {
     epic: IEpic
@@ -48,8 +48,8 @@ async function centralGits(projectIds: readonly string[]): Promise<Map<string, C
     const centrals = projectIds.length ? await AgenticCentral.find({ projectId: { $in: [...projectIds] } }).select({ projectId: 1, config: 1 }).lean() : []
     return new Map(
         centrals.map((central) => {
-            const { baseBranch, prTargetBranch } = parseCentralConfig(central.config).git
-            return [central.projectId, { baseBranch, prTargetBranch }]
+            const { baseBranch, prTargetBranch, autoMerge } = parseCentralConfig(central.config).git
+            return [central.projectId, { baseBranch, prTargetBranch, autoMerge }]
         }),
     )
 }
@@ -207,7 +207,7 @@ async function evaluate(context: RepoContext, choice: IntegrationChoice): Promis
         consequences.push(`As próximas mesas saem de ${git.baseBranch} e abrem o PR para ${git.prTargetBranch}.`)
         if (current) consequences.push(`A branch ${current.branch} continua no GitHub.`)
     }
-    if (branch) consequences.push(`Confira o destino ${branch} e faça o merge dos PRs das filhas manualmente no GitHub, mesmo com o merge automático ligado na central.`)
+    if (branch) consequences.push(git.autoMerge ? `O merge automático das filhas usa o commit verificado e grava somente em ${branch}.` : `Confira o destino ${branch} e faça o merge dos PRs das filhas manualmente no GitHub.`)
     if (!current && branch) {
         const open = await openInherited(epicId, context.projectId)
         if (open.length) consequences.push(`As mesas já abertas (${open.join(", ")}) continuam com o destino que tinham.`)

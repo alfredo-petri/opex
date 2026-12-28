@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   moveTask: vi.fn(async () => undefined),
   blocksAutoMerge: vi.fn(async () => false),
+  merge: vi.fn(async (_path: string, _body: { base: string; head: string }) => ({ sha: 'merge7' })),
 }))
 
 vi.unmock('@/features/epics/server/integration/route')
@@ -46,7 +47,9 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
 }))
 vi.mock('@/features/github/client', async () => {
   mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
-  return mocks.refs.clientMock()
+  const client = mocks.refs.clientMock()
+  return { ...client, githubRequest: (path: string, options?: { method?: string; body?: { base: string; head: string } }) =>
+    path.endsWith('/merges') && options?.method === 'POST' ? mocks.merge(path, options.body!) : client.githubRequest(path, options) }
 })
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
@@ -113,7 +116,7 @@ import { Epic, TaskDelivery, TaskDependency, type IEpic } from '@/lib/db/models/
 import type { GitRoute } from '@/features/agentic/git-route'
 import { watchPullRequests } from '@/features/agentic/server/pr-watch'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
-import { deleteWorkbench, handlePrAutoMerge, handlePrMerged, implement, reopen, retry, startPendingTurn, startWorkbench } from '@/features/agentic/server/workflow'
+import { deleteWorkbench, handlePrAutoMerge, handlePrMerged, implement, reconnect, reopen, retry, startPendingTurn, startWorkbench } from '@/features/agentic/server/workflow'
 import { integrationOf } from '../../helpers/epic-integration'
 
 const benches = AgenticWorkbench as unknown as MemoryModel
@@ -260,18 +263,78 @@ describe('varredura do PR', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 
-  it('acompanha o CI e exige merge manual mesmo quando passa', async () => {
+  it('só envia o SHA aprovado à integração e aguarda o GitHub confirmar o PR', async () => {
     await open()
     pull(BRANCH)
     checks(null)
     await watchPullRequests()
     expect(steps()).toContain('aguardando as verificações (CI) deste commit')
+    expect(mocks.merge).not.toHaveBeenCalled()
     expect(mocks.runTurn).not.toHaveBeenCalled()
     checks('success')
     await watchPullRequests()
-    expect(steps()).toContain(`Merge manual necessário: confira o destino ${BRANCH}`)
+    expect(mocks.merge).toHaveBeenCalledWith(`/repos/${REPO}/merges`, expect.objectContaining({ base: BRANCH, head: 'h1' }))
     expect(mocks.runTurn).not.toHaveBeenCalled()
     expect(bench().stage).toBe('pr_open')
+    pull(BRANCH, { merged: true, state: 'closed', merge_commit_sha: 'merge7' })
+    await watchPullRequests()
+    expect(mocks.recordMerge).toHaveBeenCalledWith(taskId, expect.objectContaining({ mergeCommitSha: 'merge7', baseRef: BRANCH }), expect.anything())
+  })
+
+  it('trocar o destino durante a escrita não redireciona o merge para main', async () => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    mocks.merge.mockImplementationOnce(async (_path, body) => {
+      pull('main')
+      mocks.refs.commit(REPO, body.base, body.head, 'merge7')
+      return { sha: 'merge7' }
+    })
+    await watchPullRequests()
+    expect(mocks.refs.head(REPO, BRANCH)).toBe('merge7')
+    expect(mocks.refs.head(REPO, 'main')).toBe('app-m2')
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('com a automação desligada informa destino, merge manual e pendências de revisão e CI', async () => {
+    const config = defaultCentralConfig('/home/u/app')
+    await centrals.updateOne({ _id: 'c1' }, { $set: { config } })
+    await open()
+    pull(BRANCH)
+    checks(null)
+    mocks.blocksAutoMerge.mockResolvedValueOnce(true)
+    await watchPullRequests()
+    expect(steps()).toContain(`Merge manual necessário: confira o destino ${BRANCH}`)
+    expect(steps()).toContain('aguardando a revisão automática')
+    expect(steps()).toContain('aguardando as verificações')
+    expect(steps()).not.toContain('Merge automático')
+    checks('success')
+    await watchPullRequests()
+    expect(mocks.merge).not.toHaveBeenCalled()
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('com a automação ligada aguarda a revisão sem prometer merge pelo agente', async () => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    mocks.blocksAutoMerge.mockResolvedValueOnce(true)
+    await watchPullRequests()
+    expect(steps()).toContain(`Destino do merge: ${BRANCH}`)
+    expect(steps()).toContain('aguardando a revisão automática')
+    expect(mocks.merge).not.toHaveBeenCalled()
+  })
+
+  it('recusa do GitHub não aciona o agente nem conclui a entrega', async () => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    mocks.merge.mockRejectedValueOnce(new Error('Branch protegida'))
+    await watchPullRequests()
+    expect(mocks.merge).toHaveBeenCalledTimes(1)
+    expect(bench().stage).toBe('pr_open')
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    expect(mocks.recordMerge).not.toHaveBeenCalled()
   })
 
   it('troca da base após a conferência não dispara merge nem reserva um turno', async () => {
@@ -284,7 +347,7 @@ describe('varredura do PR', () => {
     })
     await watchPullRequests()
     expect(mocks.blocksAutoMerge).toHaveBeenCalled()
-    expect(steps()).toContain('Merge manual necessário')
+    expect(mocks.merge).not.toHaveBeenCalled()
     await watchPullRequests()
     expect(steps()).toContain(`o destino desta mesa é ${BRANCH}`)
     expect(bench().stage).toBe('pr_open')
@@ -292,7 +355,7 @@ describe('varredura do PR', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 
-  it('sem nenhuma verificação, a segunda varredura do mesmo commit exige merge manual', async () => {
+  it('sem verificações, só envia o merge na segunda varredura do mesmo SHA', async () => {
     await open()
     pull(BRANCH)
     await watchPullRequests()
@@ -300,9 +363,11 @@ describe('varredura do PR', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
     pull(BRANCH, { head: { ref: 'feat/ope-2', sha: 'h2' } })
     await watchPullRequests()
+    expect(mocks.merge).not.toHaveBeenCalled()
     expect(mocks.runTurn).not.toHaveBeenCalled()
     await watchPullRequests()
-    expect(steps()).toContain('Nenhuma verificação (CI) neste commit. Merge manual necessário')
+    expect(steps()).toContain('Nenhuma verificação (CI) neste commit.')
+    expect(mocks.merge).toHaveBeenCalledWith(`/repos/${REPO}/merges`, expect.objectContaining({ base: BRANCH, head: 'h2' }))
     expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 
@@ -591,11 +656,38 @@ describe('merge', () => {
     expect(bench().stage).toBe('pr_open')
   })
 
-  it('tentar de novo com o PR redirecionado é recusado', async () => {
+  it('tentar de novo com o PR redirecionado volta a acompanhar sem reenviar', async () => {
     await open({ stage: 'merging_pr', runState: 'failed', lastStage: 'merging_pr', lastPrompt: { stage: 'merging_pr', text: 'merge' } })
     pull('main')
-    await expect(retry(String(bench()._id))).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    await retry(String(bench()._id))
+    expect(bench().stage).toBe('pr_open')
+    expect(mocks.merge).not.toHaveBeenCalled()
     expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it.each(['retry', 'watch', 'reconnect'])('recupera tentativa interrompida e acompanha manualmente (%s)', async (via) => {
+    await open({ stage: 'merging_pr', runState: 'interrupted', lastPrompt: { stage: 'merging_pr', text: 'merge' } })
+    pull(BRANCH)
+    checks('success')
+    if (via === 'retry') await retry(String(bench()._id))
+    else if (via === 'reconnect') await reconnect(String(bench()._id))
+    else await watchPullRequests()
+    expect(bench()).toMatchObject({ stage: 'pr_open', runState: 'idle', pr: { manualMergeRequired: true } })
+    await watchPullRequests()
+    expect(steps()).toContain(`Merge manual necessário: confira o destino ${BRANCH}`)
+    expect(mocks.merge).not.toHaveBeenCalled()
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it.each(['retry', 'watch', 'reconnect'])('reconhece merge concluído sem marca de reconferência (%s)', async (via) => {
+    await open({ stage: 'merging_pr', runState: 'interrupted', lastPrompt: { stage: 'merging_pr', text: 'merge' } })
+    pull(BRANCH, { merged: true, state: 'closed', merge_commit_sha: 'merge7' })
+    if (via === 'retry') await retry(String(bench()._id))
+    else if (via === 'reconnect') await reconnect(String(bench()._id))
+    else await watchPullRequests()
+    expect(mocks.recordMerge).toHaveBeenCalledWith(taskId, expect.objectContaining({ mergeCommitSha: 'merge7', baseRef: BRANCH }), expect.anything())
+    expect(mocks.merge).not.toHaveBeenCalled()
+    expect(turns().some(turn => turn.stage === 'merging_pr')).toBe(false)
   })
 
   it('o merge confirmado registra a entrega com o destino do GitHub e a rota da mesa', async () => {

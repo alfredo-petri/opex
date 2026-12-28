@@ -26,7 +26,7 @@ import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-stat
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
 import { WORKBENCH_MODEL_ROLE_INFO, AGENTIC_AUDIT_WORKBENCH, PENDING_TURN_LABELS, RUNNING_STAGES, STAGE_ROLE, WORKBENCH_MODEL_ROLE_LABELS, WORKBENCH_STAGE_LABELS, type PendingTurnAction, type WorkbenchModelRole, type WorkbenchStage } from "../constants"
-import { activeRunId, asAgenticFlow, canRun, conflictUntried, isRefinementStage, pullHasConflict, repoFromPrUrl, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, inheritedRoleAgent, modelOverridesOf, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, runningTurnModel, turnModelOf, type ModelOverride, type ModelOverrides, type TurnModel, type WorkbenchAction } from "../logic"
+import { activeRunId, asAgenticFlow, canRun, conflictUntried, isRefinementStage, prMergeReady, pullHasConflict, repoFromPrUrl, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, inheritedRoleAgent, modelOverridesOf, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, runningTurnModel, turnModelOf, type ModelOverride, type ModelOverrides, type TurnModel, type WorkbenchAction } from "../logic"
 import {
     branchNameFor,
     buildFixPrompt,
@@ -3489,6 +3489,10 @@ async function attemptReconnect(id: string, accepts: (doc: IAgenticWorkbench) =>
     if (!accepts(doc)) return "superseded"
     assertAction(doc, "reconnect")
     const stage = asStage(doc.stage)
+    if (stage === "merging_pr" && isIsolated(doc.gitRoute)) {
+        await recoverEpicMerge(doc)
+        return "recovered"
+    }
     if (!doc.sessionId) throw new DomainError(409, "Esta mesa não tem uma sessão do OpenCode para reconectar (use Tentar novamente)", "WORKBENCH_NO_SESSION")
     if (!RUNNING_STAGES.includes(stage)) throw new DomainError(409, "A mesa não está numa etapa de execução para reconectar", "WORKBENCH_INVALID_STATE")
     await assertAgenticReady(loaded.config)
@@ -3633,6 +3637,10 @@ export async function retry(id: string): Promise<WorkbenchDto> {
     }
     assertAction(doc, "retry")
     const stage = asStage(doc.stage)
+    if (stage === "merging_pr" && isIsolated(doc.gitRoute)) {
+        await recoverEpicMerge(doc)
+        return getWorkbench(id)
+    }
     if (!RUNNING_STAGES.includes(stage) || !doc.lastPrompt) throw new DomainError(409, "Não há etapa para tentar de novo", "WORKBENCH_INVALID_STATE")
     metricEvent(doc, METRIC_EVENT.retried, { stage })
     if (stage === "implementing" && isPluginDoc(doc) && doc.plugin?.compilePending) {
@@ -3980,6 +3988,30 @@ function pullHasOpenConflict(pull: GithubPullMergeState): boolean {
     return pull.state !== "closed" && pullHasConflict(pull)
 }
 
+/** Turno legado: nunca reenviar o prompt de merge nem presumir o resultado da tentativa. */
+async function recoverEpicMerge(doc: IAgenticWorkbench, observed?: GithubPullMergeState): Promise<"merged" | "waiting" | "skipped"> {
+    const id = String(doc._id)
+    const { pr, gitRoute: route } = doc
+    if (!pr || !isIsolated(route) || doc.stage !== "merging_pr" || doc.deletionRequestedAt || doc.pendingTurn ||
+        !["failed", "interrupted"].includes(doc.runState) || isWorkbenchActive(id)) return "skipped"
+    if (repoFromPrUrl(pr.url) !== route.repo) throw new DomainError(409, "Confira o repositório do PR desta mesa.", INTEGRATION_ERROR.unavailable)
+    const pull = observed ?? await githubRequest<GithubPullMergeState>(`/repos/${route.repo}/pulls/${pr.number}`)
+    if (!pull.merged && pull.state !== "open" && pull.state !== "closed") return "waiting"
+    await prepareHub(id)
+    const resumed = await update(doc, {
+        stage: "pr_open", runState: "idle", error: null, restart: null, lastPrompt: null,
+        "pr.mergeRecheckAt": null, "pr.manualMergeRequired": true,
+    }, {}, { ...attemptClaim(doc), "pr.number": pr.number, pendingTurn: null, deletionRequestedAt: null })
+    if (!resumed) return "skipped"
+    if (pull.merged) {
+        await handlePrMerged(id, { mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha, baseRef: pull.base?.ref ?? null })
+        return "merged"
+    }
+    if (pull.state === "closed") await handlePrClosed(id)
+    else publishWorkbenchEvent(id, { type: "notice", level: "warn", message: prRouteProblem(doc, pr.url, pull) ?? manualEpicMerge(route.target) })
+    return "waiting"
+}
+
 /** Filtro da reserva do turno de merge: a mesma etapa, estado e tentativa que foram consultados (OPE-266). */
 function attemptClaim(doc: IAgenticWorkbench): Record<string, unknown> {
     return { stage: "merging_pr", runState: doc.runState, turnStartedAt: doc.turnStartedAt ?? null }
@@ -4050,6 +4082,7 @@ export async function handleMergeRecheck(id: string, pull: GithubPullMergeState)
     const loaded = await loadAll(id)
     const { doc } = loaded
     const pr = doc.pr
+    if (isIsolated(doc.gitRoute)) return recoverEpicMerge(doc, pull)
     if (doc.deletionRequestedAt || !pr?.mergeRecheckAt) return "skipped"
     if (asStage(doc.stage) !== "merging_pr" || asRunState(doc.runState) !== "failed" || isWorkbenchActive(id) || doc.pendingTurn) return "skipped"
     await prepareHub(id)
@@ -4257,17 +4290,42 @@ export async function handlePrMerged(id: string, merge: { mergedAt: Date; mergeC
  * PR aberto e pronto (etapa `merging_pr`, agente da etapa Pull Request), sem nova aprovação. Falha
  * ao iniciar mantém a mesa elegível à próxima varredura.
  */
-export async function handlePrAutoMerge(id: string, info: { baseBranch: string; unchecked?: boolean }): Promise<boolean> {
+export async function handlePrAutoMerge(id: string, info: { baseBranch: string; unchecked?: boolean; checked?: { number: number; repo: string; sha: string; baseSha: string } }): Promise<boolean> {
     const loaded = await loadAll(id)
     const { doc, config } = loaded
     const pr = doc.pr
-    if (!config.git.autoMerge || isIsolated(doc.gitRoute)) return false
+    if (!config.git.autoMerge || pr?.manualMergeRequired) return false
     // Mesa em exclusão: não mergeia nem reabre fluxo.
     if (doc.deletionRequestedAt) return false
     // Só age na mesa aberta e ociosa acompanhando o PR (nunca em cima de outra execução em andamento).
     if (asStage(doc.stage) !== "pr_open" || !pr || pr.state !== "open") return false
     if (isWorkbenchActive(id) || asRunState(doc.runState) === "running" || doc.pendingTurn) return false
     if (!doc.branch) return false
+    if (isIsolated(doc.gitRoute)) {
+        const route = doc.gitRoute
+        const checked = info.checked
+        if (!checked || !checked.sha || !checked.baseSha || checked.number !== pr.number || checked.repo !== route.repo ||
+            repoFromPrUrl(pr.url) !== route.repo || info.baseBranch !== route.target || route.target === route.finalTarget) return false
+        const claim = await claimTurn(doc, { stage: "pr_open", runState: doc.runState, "pr.number": pr.number, "pr.state": "open", "pr.manualMergeRequired": { $ne: true }, pendingTurn: null, deletionRequestedAt: null })
+        try {
+            await assertWorkbenchRoute(doc)
+            const pull = await githubRequest<GithubPullMergeState & { draft?: boolean }>(`/repos/${route.repo}/pulls/${pr.number}`)
+            if (pull.state !== "open" || pull.merged || pull.base?.ref !== route.target || pull.base.sha !== checked.baseSha ||
+                pull.head?.ref !== doc.branch || pull.head.sha !== checked.sha ||
+                !prMergeReady({ mergeable: pull.mergeable, mergeableState: pull.mergeable_state, draft: pull.draft })) return false
+            // O GitHub recebe o SHA verificado e o destino na mesma operação, sem consultar a base mutável do PR.
+            await githubRequest(`/repos/${route.repo}/merges`, {
+                method: "POST", body: { base: route.target, head: checked.sha, commit_message: `Merge pull request #${pr.number} from ${doc.branch}` },
+                label: "épicos: merge na integração",
+            })
+            centralLogger(doc.centralId, doc.taskCode).info(`PR #${pr.number}: merge enviado para ${route.target}`, { workbenchId: id })
+            return true
+        } finally {
+            await releaseTurnClaim(doc, claim)
+        }
+    }
+    // Uma observação isolada nunca deve cair no comando do agente se a mesa mudou.
+    if (info.checked) return false
     await prepareHub(id)
     try {
         const started = await launchOrQueue(

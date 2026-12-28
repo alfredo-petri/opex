@@ -398,8 +398,29 @@ export async function watchPullRequests(): Promise<string> {
                 if (checks) report.step(ci.fixCi ? checks.text : `${checks.text} · correção automática desligada na central`, checks.level)
             }
 
-            const autoMergeable = configOf.get(doc.centralId)?.autoMerge !== false && prMergeReady({ mergeable: pull.mergeable, mergeableState: pull.mergeable_state, draft: pull.draft })
-            const ciGate = autoMergeable && isIsolated(doc.gitRoute) && headSha ? await integrationChecks(id, repo, headSha, pr.uncheckedSha) : null
+            if (isIsolated(doc.gitRoute)) {
+                const target = doc.gitRoute.target
+                const manual = pr.manualMergeRequired || !configOf.get(doc.centralId)?.autoMerge
+                const message = manual ? manualEpicMerge(target) : `Destino do merge: ${target}`
+                report.step(message)
+                const ready = prMergeReady({ mergeable: pull.mergeable, mergeableState: pull.mergeable_state, draft: pull.draft })
+                if (!ready) report.step(mergeWaitReason(pull), "warn")
+                const reviewing = await gate.blocksAutoMerge(repo, pr.number, headSha)
+                if (reviewing) report.step("PR aguardando a revisão automática do commit")
+                const ciGate = headSha ? await integrationChecks(id, repo, headSha, pr.uncheckedSha) : null
+                if (ciGate === "unchecked") report.step("Nenhuma verificação (CI) neste commit.", "warn")
+                else if (ciGate !== "ready") report.step(ciGate ?? "Não foi possível identificar o commit do PR.", "warn")
+                if (manual || !ready || reviewing || !headSha || !pull.base?.sha || (ciGate !== "ready" && ciGate !== "unchecked")) {
+                    await idle(manual ? message : `Aguardando liberação do PR para ${target}`)
+                    continue
+                }
+                const sent = await handlePrAutoMerge(id, { baseBranch: target, checked: { repo, number: pr.number, sha: headSha, baseSha: pull.base.sha } })
+                if (sent) {
+                    autoMerges++
+                    await report.finish("action", `Merge enviado para ${target}. Aguardando confirmação do PR no GitHub.`)
+                } else await idle(`PR ou mesa mudou. Confira o destino ${target} na próxima verificação.`)
+                continue
+            }
             // Merge automático (OPE-50): a central pode mandar o agente mergear o próprio PR.
             // Só quando o PR está pronto (sem conflito, sem bloqueios e fora do rascunho); a mesa segue
             // elegível enquanto o GitHub não liberar as verificações/regras.
@@ -410,17 +431,10 @@ export async function watchPullRequests(): Promise<string> {
                 report.step(`Merge automático aguardando: ${mergeWaitReason(pull)}`)
             } else if (await gate.blocksAutoMerge(repo, pr.number, headSha)) {
                 report.step(`Merge automático aguardando a revisão automática${headSha ? ` do commit ${headSha.slice(0, 7)}` : ""}`)
-            } else if (ciGate && ciGate !== "ready" && ciGate !== "unchecked") {
-                report.step(ciGate)
-            } else if (isIsolated(doc.gitRoute)) {
-                const message = manualEpicMerge(doc.gitRoute.target)
-                report.step(`${ciGate === "unchecked" ? "Nenhuma verificação (CI) neste commit. " : ""}${message}`, "warn")
-                await idle(message)
-                continue
             } else {
                 report.step("PR pronto para o merge automático", "success")
                 await report.finish("action", "PR pronto → merge automático")
-                const started = await handlePrAutoMerge(id, { baseBranch: pull.base?.ref ?? "a branch de destino", unchecked: ciGate === "unchecked" })
+                const started = await handlePrAutoMerge(id, { baseBranch: pull.base?.ref ?? "a branch de destino", unchecked: false })
                 if (started) autoMerges++
                 continue
             }
@@ -441,7 +455,10 @@ export async function watchPullRequests(): Promise<string> {
  * resolução; nada aqui reenvia o merge. Devolve quantas resoluções começaram.
  */
 async function recheckRefusedMerges(): Promise<number> {
-    const docs = await AgenticWorkbench.find({ stage: "merging_pr", runState: "failed", "pr.mergeRecheckAt": { $ne: null }, pendingTurn: null }).lean()
+    const docs = await AgenticWorkbench.find({ stage: "merging_pr", pendingTurn: null, $or: [
+        { runState: "failed", "pr.mergeRecheckAt": { $ne: null } },
+        { "gitRoute.mode": "isolated", runState: { $in: ["failed", "interrupted"] } },
+    ] }).lean()
     let started = 0
     for (const doc of docs) {
         if (isIsolated(doc.gitRoute) && isolationBlocker()) continue

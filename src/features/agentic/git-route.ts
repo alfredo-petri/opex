@@ -28,11 +28,11 @@ export type GitRouteDto = Pick<GitRoute, "mode" | "base" | "target" | "finalTarg
 export const routeIdentity = (route: Omit<GitRoute, "at" | "baseSha"> | null) =>
     route ? JSON.stringify([route.epicId, route.integrationId, route.repo, route.mode, route.base, route.target, route.finalTarget]) : ""
 
-export const isIsolated = (route: GitRoute | null | undefined): route is GitRoute => route?.mode === "isolated"
+export const isIsolated = (route: GitRoute | null | undefined): route is GitRoute & { mode: "isolated" } => route?.mode === "isolated"
 
 // gh pr merge não condiciona a escrita à base que o observador acabou de ler.
 export const manualEpicMerge = (target: string) =>
-    `Merge manual necessário: confira o destino ${target} e faça o merge no GitHub. O executor automático não consegue garantir esse destino.`
+    `Merge manual necessário: confira o destino ${target} e faça o merge no GitHub após resolver os impedimentos.`
 
 /** Configuração com a base e o destino da mesa. Só em memória: a central salva não muda. */
 export function applyRoute(config: CentralConfig, route: GitRoute | null | undefined): CentralConfig {
