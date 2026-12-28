@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   client: {
-    message: { list: vi.fn(async () => ({ data: [{ type: 'user', id: 'msg_anterior', time: { created: 100 } }] })) },
     session: {
+      message: { get: vi.fn(async () => ({ type: 'user', id: 'msg_anterior', time: { created: 100 } })) },
       get: vi.fn(),
       fork: vi.fn(),
       create: vi.fn(),
@@ -292,7 +292,7 @@ describe('modelos de fallback no fork', () => {
     mocks.active.delete(id)
     doc.runOwner = { id: 'processo-antigo', preview: false }
     await markLostFork(id)
-    mocks.client.message.list.mockResolvedValueOnce({ data: [{ type: 'user', id: messageId, time: { created: 1234 } }] })
+    mocks.client.session.message.get.mockResolvedValueOnce({ type: 'user', id: messageId, time: { created: 1234 } })
     mocks.probe.mockResolvedValueOnce({ outcome: 'recovered', follow: true })
     expect(await recoverFork(id)).toBe('resumed')
     await settle(id)

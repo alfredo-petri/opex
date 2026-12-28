@@ -1607,8 +1607,9 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
   o primeiro milissegundo após o fim da resposta anterior no relógio do OpenCode. `stepStartedAt` e `turnStartedAt`
   permanecem no relógio local, inclusive para reconhecer o plano já salvo. Se as duas leituras falharem ou faltar o
   horário anterior, o envio segue com `attemptSince: null` e `attemptMessageId` gravado antes do prompt e enviado como
-  `id` ao OpenCode. A retomada confere o ID da última mensagem de usuário e usa a criação dela no relógio da sessão.
-  Sem ID ou com outra mensagem, encerra a espera e orienta Tentar novamente; indisponibilidade da leitura permite nova consulta.
+  `id` ao OpenCode. A retomada busca a mensagem pelo ID gravado na sessão e usa o horário de criação dela, mesmo
+  após orientações do chat ao vivo. Sem ID ou mensagem correspondente, encerra a espera e orienta Tentar novamente;
+  indisponibilidade da leitura permite nova consulta.
   Registros antigos sem o campo usam o marco local.
   O refinamento publica `agentic-updated` para a mesa vinculada mesmo quando o estado continua `running`. Com `turnModelChanged: true`,
   a barra refaz a leitura da mesa ou dos forks mesmo que já haja outra consulta em andamento.

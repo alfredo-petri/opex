@@ -4,7 +4,8 @@ const mocks = vi.hoisted(() => ({
   probe: vi.fn(),
   idle: 0,
   sessionRead: vi.fn(),
-  messages: vi.fn(async () => ({ data: [{ type: 'user', id: 'msg_anterior', time: { created: 100 } }] })),
+  messageGet: vi.fn(),
+  history: [] as { type: string; id: string; time: { created: number }; delivery?: string }[],
   prepareHub: vi.fn(),
   publish: vi.fn(),
   publishAgentic: vi.fn(async () => undefined),
@@ -33,8 +34,9 @@ vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({
   runOpencodeShell: mocks.shell,
   getOpencodeClient: vi.fn(async () => ({
-    message: { list: mocks.messages },
+    message: { list: async () => ({ data: mocks.history.slice(-1) }) },
     session: {
+      message: { get: mocks.messageGet },
       get: async () => {
         await mocks.sessionRead()
         return { id: 'sess-1', time: { idle: mocks.idle }, location: { directory: '/home/u/app/worktrees/ope-53' } }
@@ -144,6 +146,8 @@ const epicOf = vi.mocked(taskEpicModels)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.history.length = 0
+  mocks.messageGet.mockImplementation(async ({ messageID }: { messageID: string }) => mocks.history.find(item => item.id === messageID))
   epicOf.mockResolvedValue({})
   adversary.adversaryApplies.mockResolvedValue(false)
   adversary.adversaryAgent.mockResolvedValue(null)
@@ -374,7 +378,7 @@ describe('modelos de fallback na mesa', () => {
     }
   })
 
-  it.each(['attached', 'recovered'])('retoma pelo ID do fallback enviado sem horário (%s)', async outcome => {
+  it.each(['attached', 'recovered'])('retoma pelo ID do fallback sem horário após orientação do chat ao vivo (%s)', async outcome => {
     mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [GPT] } } } })
     const wb = await workbench()
     const doc = model.docs[0]!
@@ -388,14 +392,18 @@ describe('modelos de fallback na mesa', () => {
     expect(id).toMatch(/^msg_/)
     expect(doc).toMatchObject({ attemptMessageId: id, attemptSince: null })
     doc.runState = 'interrupted'
-    mocks.messages.mockRejectedValueOnce(new Error('histórico indisponível'))
+    mocks.history.push(
+      { type: 'user', id, time: { created: 1234 } },
+      { type: 'user', id: 'msg_orientacao', delivery: 'steer', time: { created: 5678 } },
+    )
+    mocks.messageGet.mockRejectedValueOnce(new Error('histórico indisponível'))
     await reconnect(wb._id)
     expect(doc.reconnect).toMatchObject({ outcome: 'transient' })
     expect(mocks.probe).not.toHaveBeenCalled()
-    mocks.messages.mockResolvedValueOnce({ data: [{ type: 'user', id, time: { created: 1234 } }] })
     mocks.probe.mockResolvedValueOnce({ outcome, follow: true })
     await reconnect(wb._id)
     await waitForStage('pr_open')
+    expect(mocks.messageGet).toHaveBeenCalledWith({ sessionID: doc.sessionId, messageID: id }, expect.anything())
     expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, 1234)
     expect(mocks.runTurn.mock.calls[2]![1]).toMatchObject({ attach: true, agent: GPT, startedAt: 1234 })
   })

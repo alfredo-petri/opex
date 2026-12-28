@@ -4,8 +4,8 @@ const SPEC = '## Especificação técnica\n\n- critério de aceite\n- localizaç
 
 const mocks = vi.hoisted(() => {
     const fakeClient = {
-        message: { list: vi.fn() },
         session: {
+            message: { get: vi.fn() },
             get: vi.fn(async () => null),
             create: vi.fn(async ({ location }: { location: { directory: string } }) => ({ id: 'sess-1', location: { directory: location.directory } })),
             interrupt: vi.fn(async () => ({})),
@@ -327,7 +327,7 @@ describe('turno e conclusão', () => {
         expect(mocks.doc?.attemptMessageId).toBe(id)
         mocks.isActive.mockReturnValue(false)
         mocks.doc = { ...mocks.doc, runState: 'interrupted' }
-        mocks.fakeClient.message.list.mockResolvedValueOnce({ data: [{ type: 'user', id, time: { created: 1234 } }] })
+        mocks.fakeClient.session.message.get.mockResolvedValueOnce({ type: 'user', id, time: { created: 1234 } })
         mocks.probe.mockResolvedValueOnce({ outcome: 'recovered', follow: true })
         await reconnectRefinement('t1')
         await vi.waitFor(() => expect(mocks.doc?.resolved).toBe(true))
