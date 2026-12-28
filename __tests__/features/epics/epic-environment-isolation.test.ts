@@ -127,6 +127,36 @@ describe('banco', () => {
     expect(check({ fileEnv: { ...live, PGDATABASE: 'teste' }, production: [live] }).blockers).toEqual([])
   })
 
+  it.each([
+    ['PGSERVICE com host e usuário', { PGHOST: 'postgres', PGUSER: 'app', PGSERVICE: 'principal' }],
+    ['PGSERVICE vale mais que PGDATABASE', { PGHOST: 'postgres', PGDATABASE: 'outro', PGSERVICE: 'principal' }],
+    ['PGSERVICE sozinho', { PGSERVICE: 'principal' }],
+    ['service na URL', { D: 'postgresql://app@postgres?service=principal' }],
+  ])('banco que vem do arquivo de serviços do Postgres bloqueia dos dois lados: %s', (_, env) => {
+    const own = { D: 'postgresql://app@postgres/producao' }
+    const text = 'vem do arquivo de serviços'
+    for (const fields of [
+      { fileEnv: own, production: [env] },
+      // Outro banco reconhecido na produção não esconde este, nem marcar a variável.
+      { fileEnv: own, production: [PROD, env], databaseKeys: ['PGSERVICE'] },
+      { fileEnv: own, production: [PROD], productionBuild: [env] },
+      { fileEnv: env, production: [PROD] },
+      { fileEnv: { ...own, ...env }, production: [PROD] },
+      { config: config({ build: { args: env } }), production: [PROD] },
+    ]) {
+      const { blockers } = check(fields)
+      expect(blockers).toHaveLength(1)
+      expect(blockers[0]).toContain(text)
+    }
+  })
+
+  it('nome escrito na URL vale mais que o service dela, e projeto sem banco não depende do serviço da produção', () => {
+    const live = { D: 'postgresql://app@postgres/producao?service=principal' }
+    expect(check({ fileEnv: { D: 'postgresql://app@postgres/teste?service=principal' }, production: [live] }).blockers).toEqual([])
+    expect(check({ fileEnv: { D: 'postgresql://app@postgres/producao' }, production: [live] }).blockers[0]).toContain('Banco igual')
+    expect(check({ fileEnv: {}, noDatabase: true, production: [{ PGSERVICE: 'principal' }] }).blockers).toEqual([])
+  })
+
   it('sem banco reconhecido, exige marcar a variável ou dizer que não usa', () => {
     expect(check({ fileEnv: { X: 'app' } }).blockers[0]).toContain('Nenhuma variável de banco')
     expect(check({ fileEnv: { X: 'app' }, noDatabase: true }).blockers).toEqual([])

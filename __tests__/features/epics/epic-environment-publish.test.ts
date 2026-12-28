@@ -261,6 +261,7 @@ describe('publicar', () => {
 
   it.each([
     ['nome padrão do libpq', { PGHOST: 'postgres', PGUSER: 'app' }, 'Banco igual'],
+    ['arquivo de serviços do Postgres', { PGHOST: 'postgres', PGUSER: 'outro', PGSERVICE: 'principal' }, 'PGSERVICE vem do arquivo de serviços'],
     ['conexão sem nome', { BANCO_HOST: 'postgres' }, 'em execução não foi reconhecido'],
   ])('banco reconhecido só no build da produção não libera o de execução: %s', async (_, environment, text) => {
     const respond = mocks.host.getMockImplementation()!

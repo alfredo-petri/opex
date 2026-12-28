@@ -55,6 +55,8 @@ interface Database {
     name: string
     /** O banco muda conforme o cliente que lê a URL. */
     ambiguous?: boolean
+    /** O banco vem do arquivo de serviços do libpq, que o Opex não lê. */
+    service?: boolean
 }
 
 const URI = /^(mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\//i
@@ -90,6 +92,8 @@ function redisDatabases(key: string, path: string, query: string): Database[] {
 /** No libpq, `dbname` da query vale mais que o caminho, e sem nome nenhum o banco é o do usuário. Outros clientes só leem o caminho. */
 function sqlDatabases(key: string, scheme: string, authority: string, path: string, query: string): Database[] {
     const params = new URLSearchParams(query)
+    // O serviço preenche o que a URL não traz: só o nome escrito nela vale mais que o dele.
+    if (scheme.startsWith("postgres") && params.get("service") && !path && !params.get("dbname")) return [{ key, kind: "other", name: "", service: true }]
     const user = params.get("user") ?? decode(authority.slice(0, Math.max(authority.lastIndexOf("@"), 0)).split(":")[0]!)
     const fallback = scheme.startsWith("postgres") ? user : ""
     return readings(key, "other", [path || fallback, ...params.getAll("dbname"), ...params.getAll("database")].map((name) => name.toLowerCase()))
@@ -110,9 +114,10 @@ function fromUri(key: string, value: string): Database[] | null {
     return sqlDatabases(key, scheme, slash < 0 ? location : location.slice(0, slash), path, query)
 }
 
-/** Conexão do libpq só por variáveis: sem `PGDATABASE`, o banco tem o nome do usuário. */
+/** Conexão do libpq só por variáveis: sem `PGDATABASE`, o banco tem o nome do usuário. O serviço vale mais que as duas. */
 function libpqDefault(env: Env): Database[] {
     const value = (key: string) => env[key]?.trim() ?? ""
+    if (value("PGSERVICE")) return [{ key: "PGSERVICE", kind: "other", name: "", service: true }]
     return (value("PGHOST") || value("PGHOSTADDR")) && value("PGUSER") && !value("PGDATABASE") ? [{ key: "PGUSER", kind: "other", name: value("PGUSER").toLowerCase() }] : []
 }
 
@@ -206,8 +211,12 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
     const live = production.flatMap((env) => databasesOf(env, databaseKeys))
     const known = [...live, ...productionBuild.flatMap((env) => databasesOf(env, databaseKeys))]
-    const isLive = (item: Database) => known.some((other) => sameDatabase(item, other))
+    const isLive = (item: Database) => !item.service && known.some((other) => !other.service && sameDatabase(item, other))
     const keysWhere = (test: (item: Database) => boolean) => unique([...databases.filter(test).map((item) => item.key), ...buildDatabases.filter(test).map((item) => `${item.key} (build.args do Compose)`)])
+    const service = keysWhere((item) => item.service === true)
+    if (service.length) blockers.push(`O banco em ${service.join(", ")} vem do arquivo de serviços do Postgres, que o Opex não lê: informe o nome dele na URL ou em PGDATABASE, sem PGSERVICE nem ?service=.`)
+    const liveService = unique(known.filter((item) => item.service).map((item) => item.key))
+    if (liveService.length && (databases.length || buildDatabases.length)) blockers.push(`O banco da produção em ${liveService.join(", ")} vem do arquivo de serviços do Postgres, que o Opex não lê, e não dá para garantir que o de teste é outro. Na produção, informe o nome dele na URL ou em PGDATABASE, sem PGSERVICE nem ?service=.`)
     const unclearName = keysWhere((item) => item.ambiguous === true && item.kind === "other")
     if (unclearName.length) blockers.push(`O nome do banco em ${unclearName.join(", ")} depende do cliente que lê a URL: informe-o só no caminho, como em postgresql://servidor/teste, sem ?dbname= nem ?database=.`)
     const unclear = keysWhere((item) => item.ambiguous === true && item.kind === "redis")

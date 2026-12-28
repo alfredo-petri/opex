@@ -211,7 +211,9 @@ produção (o `.env` da central e, nos Ambientes implantados do projeto, o `envi
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (no Redis, o mesmo índice, porque dois nomes de host podem ser o mesmo servidor), no `.env`,
   no `environment` ou no `build.args` dos serviços (o Dockerfile pode usar o banco já no build); Redis
   cujo índice depende do cliente que lê a URL (caminho e `?db=` diferentes, ou `?db=` sem caminho), e do mesmo jeito Postgres ou MySQL com `?dbname=`/`?database=` diferente
-  do caminho; no Postgres sem nome de banco, vale o do usuário, como no libpq (URL ou `PGHOST` e `PGUSER` sem `PGDATABASE`); banco que a
+  do caminho; no Postgres sem nome de banco, vale o do usuário, como no libpq (URL ou `PGHOST` e `PGUSER` sem `PGDATABASE`); banco do
+  Postgres que vem do arquivo de serviços (`PGSERVICE`, ou `?service=` numa URL sem nome de banco), no teste ou na produção, mesmo com
+  outro banco reconhecido, porque o Opex não lê esse arquivo; banco que a
   produção usa em execução não reconhecido, mesmo que o `build.args` dela tenha um; banco ou produção não reconhecidos,
   sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; volume com `driver`
   próprio ou com qualquer `driver_opts`, inclusive `type: tmpfs` (com `o: bind`, o Linux ignora o tipo e monta a pasta do `device`; nem a
