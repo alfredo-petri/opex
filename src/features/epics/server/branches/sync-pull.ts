@@ -1,6 +1,6 @@
 import { DomainError } from "@/lib/api/route"
 import { loggerFor } from "@/lib/logger"
-import { EpicBranchSync, type IEpicBranchSync } from "@/lib/db/models/EpicBranches"
+import { EpicBranchSync, type IEpicBranchSync, type IEpicSyncPull } from "@/lib/db/models/EpicBranches"
 import { measureSyncRequest } from "@/lib/telemetry/epic-sync"
 import { GithubError } from "@/features/github/client"
 import { toGithubDomainError } from "@/features/github/server/errors"
@@ -11,9 +11,10 @@ import { publishEpicUpdated } from "../events"
 import { assertIsolationSupported } from "../integration/compatibility"
 import { branchHead, closePull, containsCommit, createBranch, createPull, isNotFound, openPull, readBranch, readPull, removeHelperBranch, type GithubPull } from "../integration/github"
 import { loadRepo, type RepoContext } from "../integration/service"
+import { assertHeld, claimSync, isHeld, lostSync, releaseSync, SYNC_GRACE_MS } from "./claim"
 import { listConflicts } from "./conflicts"
-import { cleanMergeBranch, landOnBranch } from "./land"
-import { auditSync, completeSync, SYNC_GRACE_MS, toSyncDto, updateSync } from "./sync"
+import { dropMergeBranch, landOnBranch } from "./land"
+import { auditSync, completeSync, toSyncDto, updateSync } from "./sync"
 
 /**
  * Sincronização por PR (OPE-290), quando há conflito ou a branch do épico é protegida. O PR sai de uma branch auxiliar no
@@ -40,6 +41,7 @@ export async function openSyncPull(doc: IEpicBranchSync, actorId: string, reason
     const conflicts = await listConflicts(doc.projectId, doc.targetSha, doc.sourceSha)
     const head = helperOf(doc)
     const existing = await branchHead(doc.repo, head).catch((error: unknown) => (isNotFound(error) ? null : Promise.reject(error)))
+    await assertHeld(doc)
     if (!existing) await createBranch(doc.repo, head, doc.sourceSha)
     const pull = (await openPull(doc.repo, head, doc.branch)) ?? (await createPull(doc.repo, { title: syncPullTitle(doc.finalBranch), body: bodyOf(doc, conflicts), head, base: doc.branch }))
     const message = reason === "protected" && !conflicts?.length ? `${doc.branch} é protegida: a sincronização segue pelo PR #${pull.number}.` : `Há conflitos com ${doc.finalBranch}: resolva-os no PR #${pull.number} e conclua por aqui.`
@@ -70,11 +72,27 @@ async function settlePull(doc: IEpicBranchSync, pull: GithubPull, actorId: strin
  */
 export async function reconcileSync(doc: IEpicBranchSync, now = Date.now()): Promise<void> {
     if (doc.status === "pull_open" && doc.pull) {
-        await settlePull(doc, await readPull(doc.repo, doc.pull.number), doc.by)
+        if (isHeld(doc, now)) return
+        const pull = await readPull(doc.repo, doc.pull.number)
+        if (pull.state !== "open") await withClaim(doc, (own) => settlePull(own, pull, own.by))
         return
     }
-    if (doc.status !== "running" || now - new Date(doc.updatedAt).getTime() < SYNC_GRACE_MS) return
-    await cleanMergeBranch(doc)
+    if (doc.status === "running" && now - new Date(doc.updatedAt).getTime() >= SYNC_GRACE_MS) await withClaim(doc, resumeInterrupted)
+}
+
+/** Roda com a posse da operação e a devolve no fim. Se outro pedido estiver com ela, não faz nada e devolve `null`. */
+async function withClaim<T>(doc: IEpicBranchSync, run: (own: IEpicBranchSync) => Promise<T>): Promise<T | null> {
+    const own = await claimSync(doc)
+    if (!own) return null
+    try {
+        return await run(own)
+    } finally {
+        await releaseSync(own)
+    }
+}
+
+async function resumeInterrupted(doc: IEpicBranchSync): Promise<void> {
+    await dropMergeBranch(doc)
     if (await containsCommit(doc.repo, doc.sourceSha, doc.branch)) return completeSync(doc, doc.by)
     const head = helperOf(doc)
     const pull = await openPull(doc.repo, head, doc.branch)
@@ -93,14 +111,18 @@ export async function reconcileOpenSyncs(): Promise<number> {
     return open.length
 }
 
-async function currentPull(epicId: string, projectId: string): Promise<{ doc: IEpicBranchSync; context: RepoContext }> {
+async function currentPull(epicId: string, projectId: string): Promise<{ doc: IEpicBranchSync & { pull: IEpicSyncPull }; context: RepoContext }> {
     assertIsolationSupported()
     const context = await loadRepo(epicId, projectId)
     // Pela operação, e não pela configuração atual: trocar a branch não pode deixar um PR sem dono.
     const doc = await EpicBranchSync.findOne({ epicId, projectId, openKey: { $ne: null } }).lean()
     if (!doc) throw new DomainError(404, "Não há sincronização em andamento", BRANCHES_ERROR.notFound)
-    if (!doc.pull) throw new DomainError(409, "A sincronização ainda está em andamento. Aguarde alguns instantes.", BRANCHES_ERROR.busy)
-    return { doc, context }
+    const { pull } = doc
+    if (!pull) throw new DomainError(409, "A sincronização ainda está em andamento. Aguarde alguns instantes.", BRANCHES_ERROR.busy)
+    // Concluir e cancelar disputam a mesma posse: quem chega depois não lê nem grava nada no GitHub.
+    const own = await claimSync(doc)
+    if (!own) throw lostSync()
+    return { doc: { ...own, pull }, context }
 }
 
 const stale = (detail: string) => new DomainError(409, `${detail} Nada foi gravado: cancele esta sincronização e comece outra.`, BRANCHES_ERROR.changed)
@@ -121,7 +143,7 @@ async function finish(epicId: string, projectId: string, actorId: string): Promi
         return { outcome: "synced", message: `${doc.branch} recebeu ${doc.finalBranch}.`, sync: toSyncDto(saved) }
     }
     try {
-        const pull = await readPull(doc.repo, doc.pull!.number)
+        const pull = await readPull(doc.repo, doc.pull.number)
         if (await settlePull(doc, pull, actorId)) return await done()
         assertSameRoute(doc, context, pull)
         if (pull.mergeable === null) throw new DomainError(409, "O GitHub ainda está conferindo o PR. Tente de novo em instantes.", BRANCHES_ERROR.uncertain)
@@ -144,24 +166,40 @@ async function finish(epicId: string, projectId: string, actorId: string): Promi
     } catch (error) {
         if (error instanceof GithubError && error.code === "UNAVAILABLE") throw new DomainError(502, "O GitHub não confirmou a sincronização. Confira de novo em instantes.", BRANCHES_ERROR.uncertain)
         return toGithubDomainError(error)
+    } finally {
+        await releaseSync(doc)
     }
 }
 
 /** Reconfere o PR e leva o conteúdo dele à branch do épico com merge commit, na ponta conferida. */
 export const finishSync = (epicId: string, projectId: string, actorId: string): Promise<SyncResultDto> => measureSyncRequest(() => finish(epicId, projectId, actorId))
 
-/** Fecha o PR. A branch auxiliar só é apagada se não tiver resolução de conflito que se perderia. */
+/**
+ * Fecha o PR. A branch auxiliar só é apagada se não tiver resolução de conflito que se perderia. Uma conclusão anterior sem
+ * resposta é resolvida antes: ou ela já chegou à branch do épico, e não há o que cancelar, ou não pode mais chegar.
+ */
 export async function cancelSync(epicId: string, projectId: string, actorId: string): Promise<void> {
     const { doc } = await currentPull(epicId, projectId)
     try {
-        const pull = await readPull(doc.repo, doc.pull!.number)
-        if (await settlePull(doc, pull, actorId)) return
+        await dropMergeBranch(doc)
+        const pull = await readPull(doc.repo, doc.pull.number)
+        // O GitHub pode demorar a marcar como concluído o PR cujo conteúdo já chegou.
+        if (!(await settlePull(doc, pull, actorId)) && (await containsCommit(doc.repo, doc.sourceSha, doc.branch))) {
+            await completeSync(doc, actorId)
+            await cleanHelper(doc)
+        }
+        const { status } = await reload(doc)
+        if (status === "done") throw new DomainError(409, `${doc.branch} já recebeu ${doc.finalBranch}: a sincronização foi concluída e não pode ser cancelada.`, BRANCHES_ERROR.changed)
+        if (status !== "pull_open") return
+        await assertHeld(doc)
         await closePull(doc.repo, pull.number)
+        if (!(await updateSync(doc, { status: "cancelled", message: `PR #${pull.number} fechado sem sincronizar.` }))) throw lostSync()
+        await cleanHelper(doc)
     } catch (error) {
         toGithubDomainError(error)
+    } finally {
+        await releaseSync(doc)
     }
-    await updateSync(doc, { status: "cancelled", message: `PR #${doc.pull!.number} fechado sem sincronizar.` })
-    await cleanHelper(doc)
     await auditSync(doc, actorId, { sincronizacao: "cancelada" })
     await publishEpicUpdated(epicId, "updated")
 }

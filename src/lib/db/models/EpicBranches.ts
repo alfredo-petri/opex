@@ -38,6 +38,8 @@ export interface IEpicBranchSync {
     /** Commit da branch do épico depois da sincronização. */
     resultSha: string | null
     message: string | null
+    /** Pedido que está decidindo a operação agora; vale por `SYNC_GRACE_MS` a partir de `updatedAt`. */
+    holder: string | null
     by: string
     startedAt: Date
     updatedAt: Date
@@ -60,6 +62,7 @@ const EpicBranchSyncSchema = new Schema<IEpicBranchSync>(
         conflicts: { type: Schema.Types.Mixed, default: null },
         resultSha: { type: String, default: null },
         message: { type: String, default: null },
+        holder: { type: String, default: null },
         by: { type: String, required: true },
         startedAt: { type: Date, required: true },
         updatedAt: { type: Date, required: true },

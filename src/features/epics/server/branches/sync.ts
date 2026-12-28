@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { DomainError } from "@/lib/api/route"
 import { EpicBranchSync, EpicEnvironment, type IEpicBranchSync } from "@/lib/db/models/EpicBranches"
-import { measureSyncRequest } from "@/lib/telemetry/epic-sync"
+import { measureSyncOperation, measureSyncRequest } from "@/lib/telemetry/epic-sync"
 import { telemetry } from "@/lib/telemetry/server"
 import { GithubError } from "@/features/github/client"
 import { toGithubDomainError } from "@/features/github/server/errors"
@@ -14,6 +14,7 @@ import { publishEpicUpdated } from "../events"
 import { assertIsolationSupported, isolationBlocker } from "../integration/compatibility"
 import { branchHead, containsCommit, readBranch } from "../integration/github"
 import { measurable } from "../integration/telemetry"
+import { heldFilter, newHolder } from "./claim"
 import { loadIntegrated, readComparison, workbenchesOn, type SyncContext } from "./compare"
 import { listConflicts } from "./conflicts"
 import { landOnBranch } from "./land"
@@ -22,9 +23,6 @@ import { landOnBranch } from "./land"
  * Sincronização da branch do épico (OPE-290): só do destino final para ela, nunca o contrário. Cada operação fica em
  * `epic_branch_syncs`, com uma aberta por repositório e branch; resposta perdida é resolvida perguntando ao GitHub.
  */
-
-/** Uma operação sem notícia por mais tempo que isto perdeu o processo que a conduzia. */
-export const SYNC_GRACE_MS = 90_000
 
 export const toSyncDto = (doc: IEpicBranchSync): EpicSyncDto => ({
     id: String(doc._id),
@@ -50,19 +48,21 @@ const busy = (doc: Pick<IEpicBranchSync, "status" | "pull" | "branch">) =>
     new DomainError(409, doc.pull ? `O PR #${doc.pull.number} já está levando a sincronização para ${doc.branch}. Conclua ou cancele essa sincronização.` : `Já existe uma sincronização de ${doc.branch} em andamento.`, BRANCHES_ERROR.busy)
 
 /**
- * Grava só se a operação ainda estiver no estado esperado: dois processos não a encerram duas vezes. O resultado dela é
- * contado aqui, por quem a encerrou, seja pela tela, pela rotina ou por um PR concluído no GitHub.
+ * Grava só com a posse e no estado esperado: dois processos não a encerram duas vezes. Mudar de estado termina a posse. O
+ * resultado é contado aqui, por quem encerrou a operação, seja pela tela, pela rotina ou por um PR concluído no GitHub.
  */
-export async function updateSync(doc: Pick<IEpicBranchSync, "_id" | "status">, fields: Partial<IEpicBranchSync>, cause: unknown = { status: 409 }): Promise<boolean> {
-    const ended = fields.status && !["running", "pull_open"].includes(fields.status)
+export async function updateSync(doc: IEpicBranchSync, fields: Partial<IEpicBranchSync>, cause: unknown = { status: 409 }): Promise<boolean> {
+    const { status } = fields
+    const ended = status && status !== "running" && status !== "pull_open"
     const now = new Date()
-    const saved = await EpicBranchSync.updateOne({ _id: doc._id, status: doc.status, openKey: { $ne: null } }, { $set: { ...fields, updatedAt: now, ...(ended ? { openKey: null, endedAt: now } : {}) } })
+    const saved = await EpicBranchSync.updateOne(heldFilter(doc), { $set: { ...fields, updatedAt: now, ...(status ? { holder: null } : {}), ...(ended ? { openKey: null, endedAt: now } : {}) } })
     if (!saved.matchedCount) return false
     if (ended) {
         const result = telemetry.start("epics.sync.run")
-        if (fields.status === "done") result.ok()
-        else if (fields.status === "cancelled") result.cancel()
+        if (status === "done") result.ok()
+        else if (status === "cancelled") result.cancel()
         else result.error(cause)
+        measureSyncOperation(doc, status, now)
     }
     return true
 }
@@ -94,7 +94,7 @@ async function reserve(context: SyncContext, comparison: BranchComparisonDto, ac
     const { repo, branch, finalBranch, finalSha, branchSha } = comparison
     const now = new Date()
     try {
-        const doc = await EpicBranchSync.create({ openKey: syncKey(repo, branch), epicId: context.epic.taskId, projectId: context.projectId, integrationId: context.integration.id, repo, branch, finalBranch, sourceSha: finalSha, targetSha: branchSha, status: "running", by: actorId, startedAt: now, updatedAt: now })
+        const doc = await EpicBranchSync.create({ openKey: syncKey(repo, branch), epicId: context.epic.taskId, projectId: context.projectId, integrationId: context.integration.id, repo, branch, finalBranch, sourceSha: finalSha, targetSha: branchSha, status: "running", holder: newHolder(), by: actorId, startedAt: now, updatedAt: now })
         return doc.toObject()
     } catch (error) {
         if ((error as { code?: number }).code !== 11000) throw error

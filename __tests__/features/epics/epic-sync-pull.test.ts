@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   host: vi.fn(async (_command: string, _timeout?: number, _options?: Record<string, unknown>) => ({ exitCode: 0 as number | null, output: '' })),
 }))
 
+const paused = vi.hoisted(() => ({ run: null as ((path: string, method: string) => Promise<void>) | null }))
+
 vi.unmock('@/features/epics/server/gate')
 vi.unmock('@/features/epics/server/deliveries')
 vi.mock('@/lib/db', async () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, recordAuditStrict: vi.fn(), AcaoAuditoria: { ...(await import('../../helpers/epic-integration')).auditActions, REVELAR_SEGREDO: 'REVELAR_SEGREDO' } }))
@@ -28,7 +30,19 @@ vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: vi
 vi.mock('@/features/local-docker/server/shell', () => ({ runOnHost: mocks.host }))
 vi.mock('@/features/github/client', async () => {
   mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
-  return mocks.refs.clientMock()
+  const client = mocks.refs.clientMock()
+  // Ponto de parada dentro de um pedido, para outra ação acontecer enquanto ele está a caminho.
+  return {
+    ...client,
+    githubRequest: async (path: string, options?: { method?: string }) => {
+      await paused.run?.(path, options?.method ?? 'GET')
+      return client.githubRequest(path, options)
+    },
+    githubGraphql: async (...args: Parameters<typeof client.githubGraphql>) => {
+      if (args[0].includes('updateRefs')) await paused.run?.('updateRefs', 'POST')
+      return client.githubGraphql(...args)
+    },
+  }
 })
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
@@ -42,7 +56,9 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
 import { EpicBranchSync, EpicEnvironment } from '@/lib/db/models/EpicBranches'
-import { reviewSync, startSync, SYNC_GRACE_MS } from '@/features/epics/server/branches/sync'
+import { SYNC_GRACE_MS } from '@/features/epics/server/branches/claim'
+import { reviewSync, startSync } from '@/features/epics/server/branches/sync'
+import { syncMergeBranch } from '@/features/epics/branches/rules'
 import { cancelSync, finishSync, reconcileOpenSyncs } from '@/features/epics/server/branches/sync-pull'
 import { telemetry } from '@/lib/telemetry/server'
 import { operationsOf, sha, withBranchDefaults } from '../../helpers/epic-branches'
@@ -70,6 +86,7 @@ beforeEach(async () => {
   mocks.preview.mockReturnValue(false)
   mocks.host.mockResolvedValue({ exitCode: 0, output: 'opex-merge-tree=0' })
   mocks.pending.length = 0
+  paused.run = null
   for (const model of [...Object.values(mocks.models), ...stores]) model.docs.length = 0
   mocks.refs.reset()
   projectId = await scene.project('app', REPO)
@@ -242,6 +259,104 @@ describe('cancelar', () => {
   })
 })
 
+describe('concluir e cancelar ao mesmo tempo', () => {
+  /** Roda `action` uma vez, no meio do pedido ao GitHub que casar com `when`. */
+  const during = (when: (path: string, method: string) => boolean, action: () => Promise<unknown>) => {
+    const result: { value: unknown } = { value: undefined }
+    let fired = false
+    const run = async (path: string, method: string) => {
+      if (fired || !when(path, method)) return
+      fired = true
+      result.value = await action().then(() => 'ok', (error: { code?: string }) => error.code)
+    }
+    return { result, run }
+  }
+  const expire = () => void (syncs.docs[0]!.updatedAt = new Date(Date.now() - SYNC_GRACE_MS - 1))
+  /** Suspende a leitura do PR (é a primeira ida ao GitHub de quem já reservou a decisão) e roda `action` antes de seguir. */
+  const whileReadingPull = (action: () => Promise<unknown>) => {
+    const hook = during((path) => path.endsWith('/pulls/100'), action)
+    paused.run = hook.run
+    return hook.result
+  }
+
+  it('cancelar durante a conclusão é recusado, e a conclusão termina', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    const cancelled = whileReadingPull(() => cancelSync(epicId, projectId, 'dono'))
+    expect(await finishSync(epicId, projectId, 'dono')).toMatchObject({ outcome: 'synced' })
+    expect(cancelled.value).toBe('EPIC_BRANCHES_BUSY')
+    expect((await review()).upToDate).toBe(true)
+    expect(syncs.docs[0]).toMatchObject({ status: 'done', holder: null })
+  })
+
+  it('concluir durante o cancelamento é recusado, e nada chega à branch do épico', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    const finished = whileReadingPull(() => finishSync(epicId, projectId, 'dono'))
+    await cancelSync(epicId, projectId, 'dono')
+    expect(finished.value).toBe('EPIC_BRANCHES_BUSY')
+    expect(commitsOf(BRANCH)).toBe(X1)
+    expect(mocks.refs.pullOf(REPO, 100)!.state).toBe('closed')
+    expect(syncs.docs[0]).toMatchObject({ status: 'cancelled', holder: null })
+  })
+
+  it.each([
+    ['antes de montar o merge', '/git/refs'],
+    ['com a auxiliar do merge já criada', '/merges'],
+  ])('conclusão suspensa além do prazo, %s: o cancelamento assume e ela não grava mais', async (_when, path) => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    const hook = during((own, method) => method === 'POST' && own.endsWith(path), async () => {
+      expire()
+      await cancelSync(epicId, projectId, 'dono')
+    })
+    paused.run = hook.run
+    await expect(finishSync(epicId, projectId, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BUSY' })
+    expect(hook.result.value).toBe('ok')
+    expect(commitsOf(BRANCH)).toBe(X1)
+    expect(syncs.docs[0]).toMatchObject({ status: 'cancelled' })
+    expect(mocks.refs.has(REPO, syncMergeBranch(String(syncs.docs[0]!._id)))).toBe(false)
+  })
+
+  it('o pedido de gravação já saiu quando o cancelamento assume: o GitHub o recusa', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    const hook = during((path) => path === 'updateRefs', async () => {
+      expire()
+      await cancelSync(epicId, projectId, 'dono')
+    })
+    paused.run = hook.run
+    await expect(finishSync(epicId, projectId, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BUSY' })
+    expect(hook.result.value).toBe('ok')
+    expect(commitsOf(BRANCH)).toBe(X1)
+    expect(syncs.docs[0]).toMatchObject({ status: 'cancelled' })
+  })
+
+  it('conclusão que chegou sem resposta: cancelar reconhece o resultado em vez de registrar cancelada', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    mocks.refs.failWhen((path, method) => (path === `updateRef:${BRANCH}` ? { code: 'UNAVAILABLE', status: 502, after: true } : path.includes('/compare/') && method === 'GET' && commitsOf(BRANCH) !== X1 ? { code: 'UNAVAILABLE', status: 502 } : null))
+    await expect(finishSync(epicId, projectId, 'dono')).rejects.toMatchObject({ code: 'EPIC_SYNC_UNCERTAIN' })
+    expect(syncs.docs[0]).toMatchObject({ status: 'pull_open', holder: null })
+    mocks.refs.failWhen(null)
+    // O GitHub ainda não marcou o PR como concluído.
+    mocks.refs.pull(REPO, 100, { state: 'open', merged_at: null })
+    await expect(cancelSync(epicId, projectId, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED', message: expect.stringContaining('já recebeu') })
+    expect(syncs.docs[0]).toMatchObject({ status: 'done', openKey: null })
+  })
+
+  it('processo caiu no meio de um cancelamento: depois do prazo a rotina termina', async () => {
+    await openConflict()
+    mocks.refs.pull(REPO, 100, { state: 'closed' })
+    Object.assign(syncs.docs[0]!, { holder: 'morto', updatedAt: new Date() })
+    await reconcileOpenSyncs()
+    expect(syncs.docs[0]).toMatchObject({ status: 'pull_open' })
+    expire()
+    await reconcileOpenSyncs()
+    expect(syncs.docs[0]).toMatchObject({ status: 'cancelled', holder: null })
+  })
+})
+
 describe('telemetria', () => {
   const collected = () => operationsOf(telemetry.drain(), 'epics.sync.')
   const requests = (result: string) => Number(telemetry.render().match(new RegExp(`opex_epic_sync_requests_total\\{result="${result}"\\} (\\d+)`))?.[1] ?? 0)
@@ -273,5 +388,35 @@ describe('telemetria', () => {
     mocks.refs.pull(REPO, 101, { state: 'closed', merged_at: '2026-12-28T12:00:00Z' })
     await reconcileOpenSyncs()
     expect(collected()).toEqual({ 'run:error': 1 })
+  })
+
+  /** Soma e quantidade de um histograma, pelas labels. */
+  const seconds = (metric: string, labels: string) => ['sum', 'count'].map((part) => Number(telemetry.render().match(new RegExp(`${metric}_${part}\\{${labels}\\} ([\\d.]+)`))?.[1] ?? 0))
+  const measured = async (metric: string, labels: string, run: () => Promise<unknown>) => {
+    const before = seconds(metric, labels)
+    await run()
+    return seconds(metric, labels).map((value, index) => Math.round((value - before[index]!) * 1000) / 1000)
+  }
+
+  it('mede a operação desde o começo gravado e cada pedido separadamente', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-28T12:00:00Z') })
+    const OPERATION = 'opex_epic_sync_duration_seconds'
+    const REQUEST = 'opex_epic_sync_request_duration_seconds'
+    let helper = ''
+    // Abrir o PR leva 4 s, a pessoa resolve em 1 h e a conclusão leva 7 s.
+    paused.run = async (path) => void (path.endsWith('/pulls') && vi.advanceTimersByTime(4_000))
+    expect(await measured(REQUEST, 'result="pull_open"', async () => ({ helper } = await openConflict()))).toEqual([4, 1])
+    paused.run = null
+    resolve(helper)
+    vi.advanceTimersByTime(3_600_000)
+    paused.run = async (path) => void (path === 'updateRefs' && vi.advanceTimersByTime(7_000))
+    let request: number[] = []
+    const operation = await measured(OPERATION, 'mode="pull",result="done"', async () => {
+      request = await measured(REQUEST, 'result="synced"', () => finishSync(epicId, projectId, 'dono'))
+    })
+    expect(request).toEqual([7, 1])
+    expect(operation).toEqual([3_611, 1])
+    await reconcileOpenSyncs()
+    expect(await measured(OPERATION, 'mode="pull",result="done"', reconcileOpenSyncs)).toEqual([0, 0])
   })
 })

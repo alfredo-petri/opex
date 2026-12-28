@@ -12,7 +12,7 @@ export function withBranchDefaults(syncModel: unknown, environmentModel: unknown
   const [createSync, createEnvironment] = [syncs!.create, environments!.create]
   syncs!.create = async (doc) => {
     if (syncs!.docs.some((item) => item.openKey && item.openKey === doc.openKey)) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
-    return createSync({ pull: null, conflicts: null, resultSha: null, message: null, endedAt: null, ...doc })
+    return createSync({ pull: null, conflicts: null, resultSha: null, message: null, holder: null, endedAt: null, ...doc })
   }
   const updateEnvironment = environments!.updateOne
   environments!.updateOne = async (filter, update, options) => {
