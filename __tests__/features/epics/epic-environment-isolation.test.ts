@@ -640,13 +640,16 @@ describe('secrets e configs', () => {
       ['YAML com espaço numa chave sem aspas', 'log level: info\nurl: "postgresql://migrator@db/\\x61pp"\n'],
       ['YAML com a URL sob a chave com espaço', '"banco principal":\n  - "postgresql://migrator@db/\\x61pp"\n'],
       ['YAML só com o texto', '"postgresql://migrator@db/\\x61pp"\n'],
+      ['Nginx, com o ponto e vírgula da diretiva', 'server {\n  server_name site;\n  location / {\n    fastcgi_param MIGRATION_URL postgresql://migrator@db/app;\n  }\n}\n'],
+      ['Nginx numa linha', 'server { server_name site; fastcgi_param MIGRATION_URL postgresql://migrator@db/app; }'],
+      ['Nginx dentro de YAML', 'data:\n  nginx.conf: |\n    server_name site;\n    fastcgi_param MIGRATION_URL postgresql://migrator@db/app;\n'],
       ['YAML dentro de YAML', 'data:\n  x.yml: |\n    url: "postgresql://migrator@db/\\\n      app"\n'],
       ['YAML em linha dentro de YAML', `x: '{url: "postgresql://migrator@db/\\x61pp"}'\n`],
     ])('URL é comparada como a aplicação a recebe: %s', (_, text) => {
       const SAME = [expect.stringContaining('Banco igual ao da produção em ')]
       expect(mount(text)).toEqual(SAME)
       expect(secret({ file: FILE }, { files: { [FILE]: text } })).toEqual(SAME)
-      const other = text.replace(/app(?=["\r\n]*)|(?<=61)pp/, '$&_teste')
+      const other = text.replace(/app(?=["\r\n;]*)|(?<=61)pp/, '$&_teste')
       expect(other).not.toBe(text)
       expect(mount(other)).toEqual([])
     })

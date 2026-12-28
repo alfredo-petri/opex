@@ -496,7 +496,10 @@ function contentProblems(text: string, names: ProductionNames, page = false): Fi
 }
 
 function contentUris(text: string): string[] {
-    const values = (jsonGroups(text) ?? keyValueGroups(text))?.flatMap((group) => group.fields.map((field) => field.value)) ?? yamlTexts(text)
+    const valuesOf = (groups: readonly Group[]) => groups.flatMap((group) => group.fields.map((field) => field.value))
+    const fields = jsonGroups(text) ?? keyValueGroups(text)
+    // No proxy, o `;` que fecha a diretiva não faz parte do endereço.
+    const values = fields ? valuesOf(fields) : [...yamlTexts(text), ...valuesOf(proxyGroups(text) ?? [])]
     return [...new Set(values)].flatMap((value) => {
         const inner = value.trim()
         return [...(value.match(KNOWN_URI) ?? []), ...(inner.includes("\n") || /^[{[]/.test(inner) ? contentUris(inner) : [])]
