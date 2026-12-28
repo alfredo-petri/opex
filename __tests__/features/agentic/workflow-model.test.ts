@@ -87,7 +87,7 @@ vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
-import { getWorkbench, implement, reconnect, setWorkbenchModel, startWorkbench } from '@/features/agentic/server/workflow'
+import { getWorkbench, implement, reconnect, recoverWorkbench, setWorkbenchModel, startWorkbench } from '@/features/agentic/server/workflow'
 import { taskEpicModels } from '@/features/epics/server/model-overrides'
 import * as adversaryHook from '@/features/adversarial-agent/server/workflow-hook'
 
@@ -347,7 +347,8 @@ describe('modelos do épico (OPE-292)', () => {
 describe('modelos de fallback na mesa', () => {
   const GPT = { model: 'openai/gpt-5', variant: 'high' }
 
-  it.each([true, false])('queda antes do envio do fallback não recupera a falha do principal (marco confirmado: %s)', async (confirmed) => {
+  it.each(['marco confirmado', 'sem marco', 'MessageNotFoundError'])('queda antes do envio do fallback não recupera a falha do principal (%s)', async (scenario) => {
+    const confirmed = scenario === 'marco confirmado'
     mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [GPT] } } } })
     const wb = await workbench()
     const doc = model.docs[0]!
@@ -366,7 +367,17 @@ describe('modelos de fallback na mesa', () => {
       doc.runState = 'interrupted'
       if (confirmed) mocks.probe.mockImplementationOnce(async (_id, since) => mocks.idle >= since
         ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
-      await reconnect(wb._id)
+      if (scenario === 'MessageNotFoundError') {
+        expect(doc.attemptMessageId).toMatch(/^msg_/)
+        doc.restart = { status: 'pending', stage: doc.stage, at: new Date() }
+        mocks.messageGet.mockRejectedValueOnce(Object.assign(new Error('Mensagem ausente'), { _tag: 'MessageNotFoundError' }))
+        expect(await recoverWorkbench(wb._id)).toBe('nothing')
+        expect(mocks.messageGet).toHaveBeenCalledWith({ sessionID: doc.sessionId, messageID: doc.attemptMessageId }, expect.anything())
+        expect(doc.restart).toBeNull()
+        expect(doc.error).toContain('Tentar novamente')
+        expect(await recoverWorkbench(wb._id)).toBe('superseded')
+        expect(mocks.messageGet).toHaveBeenCalledOnce()
+      } else await reconnect(wb._id)
       if (confirmed) expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, mocks.idle + 1)
       else expect(mocks.probe).not.toHaveBeenCalled()
       expect(doc.reconnect).toMatchObject({ outcome: 'nothing' })
