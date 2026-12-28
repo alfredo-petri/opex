@@ -1,7 +1,7 @@
 import { shellQuote } from "@/features/agentic/preview-backup"
 import { envFileContent } from "@/features/environments/commands"
 import { previewMarkerEnv } from "@/lib/preview-marker"
-import type { IsolationConfig, WorktreeLinks } from "../../branches/isolation"
+import type { ENV_FILE_PROBLEM, IsolationConfig, WorktreeLinks } from "../../branches/isolation"
 
 /** Comandos (puros) do ambiente de teste do épico (OPE-290) no Servidor do Opex. */
 
@@ -69,7 +69,7 @@ export const retireWorktreeCommand = (plan: Pick<EnvironmentPlan, "directory" | 
     `( ids=$(docker ps -aq ${projectLabel(plan.composeProject)}) && { [ -z "$ids" ] || mounts=$(docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids); } && ! printf '%s' "$mounts" | grep -qF ${shellQuote(path)} && ${removeWorktree(plan.directory, path)} )`
 
 const DIR_MARK = "@@opex-dir "
-const IGNORED_MARK = "@@opex-env-ignored "
+const ENV_MARK = "@@opex-env "
 const LINK_MARK = "@@opex-link "
 const ERROR_MARK = "@@opex-compose-error"
 
@@ -79,22 +79,27 @@ const ERROR_MARK = "@@opex-compose-error"
  */
 export const linksCommand = `root=$(pwd -P) && find . -path ./.git -prune -o -type l -print0 | while IFS= read -r -d '' link; do real=$(realpath -m -- "$link") || real=/; link=\${link#./}; case "$link$real" in *[[:cntrl:]]*) link=; real=/;; esac; case "$real/" in "$root"/*) real=\${real#"$root"}; real=\${real:-/};; *) real=;; esac; printf '${LINK_MARK}%s\\t%s\\n' "$link" "$real"; done`
 
-const WRITE_ENV = `umask 077 && printf '%s' "$${ENV_SECRET}" | base64 -d > .env`
+/** Grava num arquivo novo e troca o nome: se `.env` for um link, sai o link, e o arquivo apontado fica intacto. */
+const WRITE_ENV = `{ file=$(umask 077 && mktemp .env.XXXXXX) && { { printf '%s' "$${ENV_SECRET}" | base64 -d > "$file" && mv -fT -- "$file" .env; } || { rm -f -- "$file"; false; }; }; }`
+
+/** Só grava o `.env` e lê o Compose se o commit não tiver um `.env` (`committed`) e o Git o ignorar. */
+const withEnvFile = (committed: string, plan: EnvironmentPlan) =>
+    `if ${committed}; then echo "${ENV_MARK}committed"; elif ! git check-ignore -q .env; then echo "${ENV_MARK}exposed"; else ${WRITE_ENV} && echo "${ENV_MARK}written" && ${configSteps(plan)}; fi`
 
 /** A configuração final do Compose traz os valores das variáveis: só roda pelo executor SSH, que não guarda a saída. */
 const configSteps = (plan: EnvironmentPlan) => `echo "${DIR_MARK}$(pwd)" && ${linksCommand} && errors=$(mktemp) && { ${compose(plan, "config --format json")} 2>"$errors" || { echo "${ERROR_MARK}"; tail -n 3 "$errors"; }; }; rm -f "$errors"`
 
 /** Lê a configuração do commit numa pasta temporária, sem tocar no worktree da versão no ar. */
 export const reviewConfigCommand = (plan: EnvironmentPlan, sha: string) =>
-    `( tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && git -C ${shellQuote(plan.directory)} archive ${sha} | tar -x -C "$tmp" && cd "$tmp" && git init -q . && { git check-ignore -q .env && echo "${IGNORED_MARK}yes" || echo "${IGNORED_MARK}no"; } && ${WRITE_ENV} && ${configSteps(plan)} )`
+    `( tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && git -C ${shellQuote(plan.directory)} archive ${sha} | tar -x -C "$tmp" && cd "$tmp" && git init -q . && ${withEnvFile("[ -e .env ] || [ -L .env ]", plan)} )`
 
-/** Grava o `.env` no worktree, só se o Git o ignorar, e lê a configuração que vai subir. */
+/** Grava o `.env` no worktree, onde pode haver o de uma tentativa anterior, e lê a configuração que vai subir. */
 export const worktreeConfigCommand = (plan: EnvironmentPlan) =>
-    `( cd ${shellQuote(plan.worktreePath)} && if git check-ignore -q .env; then echo "${IGNORED_MARK}yes" && ${WRITE_ENV}; else echo "${IGNORED_MARK}no"; fi && ${configSteps(plan)} )`
+    `( cd ${shellQuote(plan.worktreePath)} && ${withEnvFile('[ -n "$(git ls-files -- .env)" ]', plan)} )`
 
 export interface ConfigRead {
     dir: string
-    envIgnored: boolean
+    envFile: "written" | keyof typeof ENV_FILE_PROBLEM
     links: WorktreeLinks
     config: IsolationConfig | null
     /** Texto do Compose quando a configuração não vale. */
@@ -113,7 +118,10 @@ const parseLinks = (lines: readonly string[]): WorktreeLinks =>
 export function parseConfigOutput(output: string): ConfigRead {
     const lines = output.split(/\r?\n/)
     const after = (mark: string) => lines.find((line) => line.startsWith(mark))?.slice(mark.length).trim() ?? ""
-    const read = { dir: after(DIR_MARK), envIgnored: after(IGNORED_MARK) === "yes", links: parseLinks(lines) }
+    const state = after(ENV_MARK)
+    const envFile: ConfigRead["envFile"] = state === "written" || state === "committed" ? state : "exposed"
+    const read = { dir: after(DIR_MARK), envFile, links: parseLinks(lines) }
+    if (envFile !== "written") return { ...read, config: null, error: null }
     const failed = lines.indexOf(ERROR_MARK)
     if (failed >= 0) return { ...read, config: null, error: lines.slice(failed + 1).join(" ").trim() || "erro sem detalhes" }
     const start = lines.findIndex((line) => line.startsWith("{"))

@@ -15,7 +15,7 @@ import { runEnvHost } from "@/features/environments/server/settings"
 import { shellQuote } from "@/features/agentic/preview-backup"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import type { IEpicEnvironment } from "@/lib/db/models/EpicBranches"
-import { checkIsolation, type IsolationConfig, type IsolationReport } from "../../branches/isolation"
+import { checkIsolation, ENV_FILE_PROBLEM, type IsolationConfig, type IsolationReport } from "../../branches/isolation"
 import { BRANCHES_ERROR, environmentBranch, environmentKey } from "../../branches/rules"
 import { ENV_SECRET, ENV_SECRET_MAX, environmentSecret, fillVariables, parseConfigOutput, reviewConfigCommand, worktreeConfigCommand, type EnvironmentPlan } from "./commands"
 import { decryptVariables } from "./variables"
@@ -130,6 +130,7 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
     const result = await run(sha ? reviewConfigCommand(plan, sha) : worktreeConfigCommand(plan), READ_TIMEOUT_MS, { secretEnv: { [ENV_SECRET]: secret }, quiet: true, redactedAs: "conferir o isolamento do ambiente de teste" })
     if (result.exitCode !== 0) throw new DomainError(502, "Não foi possível ler a configuração do Compose no servidor. Tente de novo.", BRANCHES_ERROR.blocked)
     const read = parseConfigOutput(result.output)
+    if (read.envFile !== "written") return { blockers: [ENV_FILE_PROBLEM[read.envFile]], shared: [] }
     if (!read.config) return { blockers: [`O Compose recusou a configuração: ${hideValues(read.error ?? "", variables).slice(0, 300)}`], shared: [] }
     const production = await readProduction(env.projectId, context, run)
     const report = checkIsolation({
@@ -139,7 +140,6 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
         worktreePath: read.dir,
         links: read.links,
         port: plan.port,
-        envIgnored: read.envIgnored,
         production: production.envs,
         databaseKeys: env.databaseKeys,
         noDatabase: env.noDatabase,

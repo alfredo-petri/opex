@@ -210,10 +210,11 @@ produção (o `.env` da central e os Ambientes implantados do projeto):
 
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (Redis: endereço e índice); banco ou produção não reconhecidos,
   sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; volume com `driver`
-  próprio ou `driver_opts` que aponte para pasta ou servidor (só passam o local comum e o em memória; nem a pasta do ambiente serve, porque
-  ela sai ao atualizar e ao encerrar, e o volume perderia os dados); volumes de um container de fora; pasta do
+  próprio ou com qualquer `driver_opts`, inclusive `type: tmpfs` (com `o: bind`, o Linux ignora o tipo e monta a pasta do `device`; nem a
+  pasta do ambiente serve, porque ela sai ao atualizar e ao encerrar, e o volume perderia os dados; memória só pelo `tmpfs` do serviço); volumes de um container de fora; pasta do
   servidor fora do ambiente, inclusive por link simbólico do repositório, seguido até o destino final mesmo quando passa por outro link;
-  `container_name` fixo; rede do host; porta diferente da reservada; `.env` fora do `.gitignore`.
+  `container_name` fixo; rede do host; porta diferente da reservada; `.env` no commit (arquivo, pasta ou link, mesmo quebrado) ou fora do
+  `.gitignore`. Nos dois casos do `.env`, nada é gravado e o Compose nem é lido. A gravação cria um arquivo novo e troca o nome, sem seguir link.
 - **Avisa e pede aceite**: S3, SMTP, Pusher, webhooks, tokens e afins com o mesmo valor da produção, pelo nome da variável. O teste pode
   então enviar e-mail ou gravar arquivo de verdade (decisão do dono: só o banco bloqueia).
 - As migrações do projeto rodam só no banco de teste. O Opex não copia dados da produção: o banco começa vazio.

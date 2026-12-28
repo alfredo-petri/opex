@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -7,7 +7,7 @@ import { environmentBranch, failedAttempt, isOutdated, syncHelperBranch, syncPul
 import { checkIsolation } from '@/features/epics/branches/isolation'
 import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
 import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
-import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, teardownCommands, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
+import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, reviewConfigCommand, teardownCommands, worktreeConfigCommand, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
 
 /** Regras e comandos da sincronização e do ambiente de teste do épico (OPE-290). */
 
@@ -79,9 +79,10 @@ describe('comandos', () => {
   })
 
   it('lê a configuração do Compose, a recusa dele e a resposta ilegível', () => {
-    expect(parseConfigOutput('@@opex-env-ignored yes\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envIgnored: true, links: {}, config: { services: {} }, error: null })
-    expect(parseConfigOutput('@@opex-env-ignored no\n@@opex-dir /tmp/x\n@@opex-compose-error\nserviço inválido')).toMatchObject({ envIgnored: false, config: null, error: 'serviço inválido' })
-    expect(parseConfigOutput('nada').config).toBeNull()
+    expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envFile: 'written', links: {}, config: { services: {} }, error: null })
+    expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n@@opex-compose-error\nserviço inválido')).toMatchObject({ envFile: 'written', config: null, error: 'serviço inválido' })
+    // Sem a confirmação de que o .env foi gravado, nada passa.
+    expect(parseConfigOutput('nada')).toMatchObject({ envFile: 'exposed', config: null })
   })
 
   it('caminho com ~ continua sendo expandido pelo shell', () => {
@@ -169,6 +170,60 @@ describe('comandos com Git de verdade', () => {
     expect(git(next.worktreePath, 'branch', '--show-current')).toBe(next.helperBranch)
   })
 
+  describe('.env do ambiente', () => {
+    let sentinel = ''
+    let own: EnvironmentPlan
+    beforeEach(() => {
+      sentinel = join(root, 'producao.env')
+      writeFileSync(sentinel, 'SEGREDO=real\n')
+      own = plan({ directory: checkout, worktreePath: join(root, 'env') })
+      // O Compose só precisa responder: o que se confere é a gravação do arquivo.
+      mkdirSync(join(root, 'bin'))
+      writeFileSync(join(root, 'bin', 'docker'), '#!/bin/sh\necho \'{"services":{}}\'\n')
+      chmodSync(join(root, 'bin', 'docker'), 0o755)
+    })
+    const read = (command: string) => parseConfigOutput(execFileSync('bash', ['-c', command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from('A=teste\n').toString('base64') } }))
+    const both = (sha: string) => {
+      sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
+      return [read(reviewConfigCommand(own, sha)), read(worktreeConfigCommand(own))]
+    }
+    const envFile = () => join(own.worktreePath, '.env')
+
+    it.each<[string, () => void]>([
+      ['link para a produção', () => symlinkSync(sentinel, join(origin, '.env'))],
+      ['link quebrado', () => symlinkSync(join(root, 'nao-existe'), join(origin, '.env'))],
+      ['arquivo', () => writeFileSync(join(origin, '.env'), 'A=git\n')],
+      ['pasta', () => { mkdirSync(join(origin, '.env')); writeFileSync(join(origin, '.env', 'x'), 'x') }],
+    ])('recusa o commit que traz o .env como %s, sem gravar nada', (_, create) => {
+      git(origin, 'checkout', '-q', 'epic/x')
+      create()
+      git(origin, 'add', '-A')
+      const sha = commit('epic/x', '.gitignore', '.env\n')
+      for (const result of both(sha)) expect(result).toMatchObject({ envFile: 'committed', config: null })
+      expect(readFileSync(sentinel, 'utf8')).toBe('SEGREDO=real\n')
+      expect(existsSync(join(root, 'nao-existe'))).toBe(false)
+      expect(git(own.worktreePath, 'status', '--porcelain')).toBe('')
+    })
+
+    it('interrompe quando o Git não ignora o .env', () => {
+      for (const result of both(commit('epic/x', 'b.txt', '1\n'))) expect(result).toMatchObject({ envFile: 'exposed', config: null })
+      expect(existsSync(envFile())).toBe(false)
+    })
+
+    it('grava só para o dono da conta e troca um link deixado no worktree, sem segui-lo', () => {
+      const sha = commit('epic/x', '.gitignore', '.env\n')
+      for (const result of both(sha)) expect(result).toMatchObject({ envFile: 'written', config: { services: {} } })
+      expect(statSync(envFile()).mode & 0o777).toBe(0o600)
+      rmSync(envFile())
+      symlinkSync(sentinel, envFile())
+      expect(read(worktreeConfigCommand(own)).envFile).toBe('written')
+      expect(readFileSync(sentinel, 'utf8')).toBe('SEGREDO=real\n')
+      expect(lstatSync(envFile()).isSymbolicLink()).toBe(false)
+      expect(readFileSync(envFile(), 'utf8')).toBe('A=teste\n')
+      expect(git(own.worktreePath, 'status', '--porcelain')).toBe('')
+    })
+  })
+
   it('resolve os links simbólicos da pasta e acha o que sai dela por outro link', () => {
     const folder = join(root, 'links')
     mkdirSync(join(folder, 'dentro'), { recursive: true })
@@ -178,7 +233,7 @@ describe('comandos com Git de verdade', () => {
     const read = () => parseConfigOutput(execFileSync('bash', ['-c', linksCommand], { cwd: folder, encoding: 'utf8' })).links
     expect(read()).toEqual({ 'dentro/externo': null, atalho: 'dentro', raiz: '' })
     const blocked = (source: string) =>
-      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, envIgnored: true, production: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
+      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
     expect([blocked('atalho'), blocked('atalho/externo'), blocked('raiz/atalho/externo')]).toEqual([false, true, true])
     // Um nome que não cabe numa linha não pode esconder um destino de fora.
     symlinkSync(join(root, 'app'), join(folder, 'dois\nnomes'))

@@ -131,7 +131,7 @@ beforeEach(async () => {
   created = '2026-01-01T00:00:00Z'
   compose = { services: { app: { environment: {} } } }
   mocks.host.mockImplementation(async (command: string) => {
-    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env-ignored yes\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
+    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env written\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
     if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
     return { exitCode: 0, output: '' }
@@ -220,6 +220,13 @@ describe('publicar', () => {
     expect(results.map((item) => item.status).sort()).toEqual(['fulfilled', 'rejected'])
     await settle()
     expect(mocks.build).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([['committed', 'no Git'], ['exposed', '.gitignore']])('.env que não pôde ser gravado (%s) bloqueia a revisão com o motivo', async (state, text) => {
+    mocks.host.mockImplementation(async (command: string) => ({ exitCode: 0, output: command.includes('config --format json') ? `@@opex-env ${state}` : PROD_ENV }))
+    const { blockers } = (await reviewPublish(epicId, [projectId])).repos[0]!
+    expect(blockers).toHaveLength(1)
+    expect(blockers[0]).toContain(text)
   })
 
   it('isolamento que mudou entre a revisão e a subida impede o build', async () => {

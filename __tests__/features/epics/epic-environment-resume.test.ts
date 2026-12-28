@@ -123,7 +123,7 @@ beforeEach(async () => {
   created = '2026-01-01T00:00:00Z'
   compose = { services: { app: { environment: {} } } }
   mocks.host.mockImplementation(async (command: string) => {
-    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env-ignored yes\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
+    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env written\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
     if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
     return { exitCode: 0, output: '' }

@@ -28,14 +28,18 @@ export interface IsolationInput {
     worktreePath: string
     links: WorktreeLinks
     port: number
-    /** O `.env` do worktree está fora do Git. */
-    envIgnored: boolean
     /** Variáveis da produção, uma por origem; vazio = produção não encontrada. */
     production: readonly Env[]
     databaseKeys: readonly string[]
     noDatabase: boolean
     noProduction: boolean
 }
+
+/** Por que o `.env` do ambiente não pôde ser gravado: nada é escrito nem lido do Compose nesses casos. */
+export const ENV_FILE_PROBLEM = {
+    committed: "O projeto tem um .env (arquivo, pasta ou link) no Git: remova-o do repositório antes de publicar. O Opex não grava por cima dele.",
+    exposed: "O .env não está no .gitignore do projeto: adicione-o antes de publicar, para as variáveis não irem para o Git.",
+} as const
 
 export interface IsolationReport {
     blockers: string[]
@@ -133,10 +137,10 @@ function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationCon
     if (volume.external) return `O volume ${key} é externo e pode ser o da produção.`
     if (volume.name && volume.name !== `${composeProject}_${key}`) return `O volume ${key} tem nome fixo e pode ser o da produção.`
     if (volume.driver && volume.driver !== "local") return `O volume ${key} usa um driver próprio, e não dá para garantir que os dados são só do teste.`
-    const options = volume.driver_opts ?? {}
-    if (!Object.keys(options).length || options.type === "tmpfs") return null
-    // Nem a pasta do próprio ambiente serve: cada versão tem a sua, apagada ao atualizar e ao encerrar.
-    return `O volume ${key} aponta para uma pasta ou servidor (driver_opts): pode usar os dados da produção, ou perdê-los quando a pasta da versão sair. Use um volume comum do Docker.`
+    if (!Object.keys(volume.driver_opts ?? {}).length) return null
+    // O `type` não garante nada: com `o: bind`, o Linux o ignora e monta a pasta do `device`, mesmo num volume "tmpfs". Nem a
+    // pasta do próprio ambiente serve: cada versão tem a sua, apagada ao atualizar e ao encerrar.
+    return `O volume ${key} tem opções de montagem (driver_opts), que podem levar a uma pasta ou servidor: ele poderia usar os dados da produção, ou perder os do teste quando a pasta da versão sair. Use um volume comum do Docker ou, para dados em memória, o tmpfs do serviço.`
 }
 
 const unique = (items: string[]) => [...new Set(items)].sort()
@@ -146,7 +150,6 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const blockers: string[] = []
     const services = Object.entries(config.services ?? {})
     if (!services.length) blockers.push("A configuração do Compose não tem serviços para publicar.")
-    if (!input.envIgnored) blockers.push("O .env não está no .gitignore do projeto: adicione-o antes de publicar, para as variáveis não irem para o Git.")
 
     const root = posix.normalize(input.worktreePath)
 
