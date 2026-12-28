@@ -6,13 +6,19 @@ import type { MemoryModel } from './memory-model'
 /** Commit com cara de SHA: os comandos do servidor recusam outro formato. */
 export const sha = (name: string) => createHash('sha1').update(name).digest('hex')
 
-/** Padrões do schema e índice único de `openKey`, que a coleção em memória não aplica. */
+/** Padrões do schema e índices únicos (`openKey` e `port`), que a coleção em memória não aplica. */
 export function withBranchDefaults(syncModel: unknown, environmentModel: unknown): void {
   const [syncs, environments] = [syncModel, environmentModel] as MemoryModel[]
   const [createSync, createEnvironment] = [syncs!.create, environments!.create]
   syncs!.create = async (doc) => {
     if (syncs!.docs.some((item) => item.openKey && item.openKey === doc.openKey)) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
     return createSync({ pull: null, conflicts: null, resultSha: null, message: null, endedAt: null, ...doc })
+  }
+  const updateEnvironment = environments!.updateOne
+  environments!.updateOne = async (filter, update, options) => {
+    const port = (update.$set as { port?: number | null } | undefined)?.port
+    if (typeof port === 'number' && environments!.docs.some((item) => item.port === port && String(item._id) !== String(filter._id))) throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 })
+    return updateEnvironment(filter, update, options)
   }
   environments!.create = async (doc) =>
     createEnvironment({

@@ -26,6 +26,11 @@ export function fakeRefs() {
     // O histórico de um commit continua conhecido depois de a branch andar ou sumir.
     commits.forEach((sha, index) => histories.set(sha, new Set([...(histories.get(sha) ?? []), ...commits.slice(0, index + 1)])))
   }
+  /** Merge: só o commit novo conhece os dois lados; o histórico dos que já existiam não muda. */
+  const land = (repo: string, branch: string, commits: string[]) => {
+    branches.set(keyOf(repo, branch), commits)
+    histories.set(commits.at(-1)!, new Set(commits))
+  }
   const missing = () => new GithubError('Not Found', 'NOT_FOUND', 404)
 
   const refs = {
@@ -76,7 +81,7 @@ export function fakeRefs() {
       const pull = refs.pullOf(repo, number)!
       const base = branches.get(keyOf(repo, pull.base.ref))!
       const sha = `merge${number}`
-      set(repo, pull.base.ref, [...base, ...branches.get(keyOf(repo, pull.head.ref))!.filter((item) => !base.includes(item)), sha])
+      land(repo, pull.base.ref, [...base, ...branches.get(keyOf(repo, pull.head.ref))!.filter((item) => !base.includes(item)), sha])
       refs.pull(repo, number, { state: 'closed', merged_at: at, mergeSha: sha, head: pull.head })
       return sha
     },
@@ -125,7 +130,7 @@ export function fakeRefs() {
         if (target.includes(head!)) return null
         const own = [...opened.values()].map((item) => refs.pullOf(repo, Number(item.number))).find((item) => item?.state === 'open' && item.head.sha === head && item.base.ref === base)
         const sha = own ? refs.mergePull(repo, own.number) : `merge-${head}`
-        if (!own) set(repo, base!, [...target, ...[...history].filter((item) => !target.includes(item)), sha])
+        if (!own) land(repo, base!, [...target, ...[...history].filter((item) => !target.includes(item)), sha])
         if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
         return { sha }
       }

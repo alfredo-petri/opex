@@ -1,0 +1,358 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FakeRefs } from '../../helpers/fake-refs'
+import type { MemoryModel } from '../../helpers/memory-model'
+
+/** Publicação e encerramento do ambiente de teste do épico (OPE-290), com GitHub, servidor e build simulados. */
+
+const mocks = vi.hoisted(() => ({
+  refs: null as unknown as FakeRefs,
+  models: {} as Record<string, MemoryModel>,
+  pending: [] as Promise<unknown>[],
+  audit: vi.fn(),
+  publish: vi.fn(),
+  preview: vi.fn(() => false),
+  host: vi.fn(async (_command: string, _timeout?: number, _options?: Record<string, unknown>) => ({ exitCode: 0 as number | null, output: '' })),
+  build: vi.fn(),
+  release: vi.fn(async () => true),
+  jobExists: vi.fn(async () => false as boolean | null),
+  wait: vi.fn(async () => true),
+  server: vi.fn(async () => ({ available: true, reason: null as string | null })),
+  settled: vi.fn(),
+}))
+
+vi.unmock('@/features/epics/server/gate')
+vi.unmock('@/features/epics/server/deliveries')
+vi.mock('@/lib/db', async () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, recordAuditStrict: vi.fn(), AcaoAuditoria: { ...(await import('../../helpers/epic-integration')).auditActions, REVELAR_SEGREDO: 'REVELAR_SEGREDO' } }))
+vi.mock('@/lib/logger', async () => (await import('../../helpers/epic-integration')).quietLogger())
+vi.mock('@/lib/instance', async (original) => ({ ...(await original<object>()), isPreviewInstance: mocks.preview }))
+vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
+vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task().catch(() => undefined)) }))
+// Dublê direto: o do setup usa `importOriginal`, e dois `import()` simultâneos dele travam o Vitest.
+vi.mock('@/features/epics/server/execution/reconcile', () => ({ reconcileEpicExecution: vi.fn(async () => undefined), reconcileTaskEpic: vi.fn(async () => undefined), reconcileEpics: vi.fn(async () => undefined), reconcileEpicsLater: vi.fn() }))
+vi.mock('@/features/tasks/server/service', () => ({ TASK_AUDIT_ENTITY: 'Tarefa', publishTasksUpdated: vi.fn() }))
+vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: vi.fn() }))
+vi.mock('@/features/environments/server/settings', () => ({ runEnvHost: mocks.host }))
+vi.mock('@/features/environments/server/servers', () => ({ opexServerStatus: mocks.server }))
+vi.mock('@/features/environments/server/access', () => ({ envServerAccess: vi.fn(), toRunners: vi.fn() }))
+vi.mock('@/features/environments/server/service', () => ({ composePlanOf: vi.fn() }))
+vi.mock('@/features/environments/server/models', async () => ({ Environment: (await import('../../helpers/memory-model')).memoryModel() }))
+vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticPorts: async () => ({ previewPortMin: 3160, previewPortMax: 3170 }) }))
+vi.mock('@/features/agentic/server/build-queue', () => ({ runExclusiveBuild: async (run: () => Promise<unknown>) => run() }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.build, releasePreviewBuild: mocks.release, previewJobExists: mocks.jobExists }))
+vi.mock('@/features/agentic/server/github-run-follow', () => ({ createRunFollower: () => ({ output: vi.fn(), finish: vi.fn(async () => undefined), abort: vi.fn() }) }))
+vi.mock('@/features/agentic/server/build-logs', () => ({ startBuild: vi.fn(), resumeBuild: vi.fn(), beginBuildSection: vi.fn(), restartBuildSection: vi.fn(), appendBuildOutput: vi.fn(), setBuildRun: vi.fn(), settleBuild: mocks.settled }))
+vi.mock('@/features/agentic/server/ports', async (original) => {
+  const actual = await original<typeof import('@/features/agentic/server/ports')>()
+  return { ...actual, waitForPreview: mocks.wait, allocateEnvironmentPort: (id: string, host: string, range: { min: number; max: number }) => actual.allocateEnvironmentPort(id, host, range, async () => false) }
+})
+vi.mock('@/features/github/client', async () => {
+  mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
+  return mocks.refs.clientMock()
+})
+vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/lib/db/models/Github', async () => ({ GithubIssueLink: (mocks.models.link = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/lib/db/models/Agentic', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  mocks.models.central = memoryModel()
+  mocks.models.workbench = memoryModel()
+  return { AgenticCentral: mocks.models.central, AgenticWorkbench: mocks.models.workbench }
+})
+
+import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
+import { EpicBranchSync, EpicEnvironment, type IEpicEnvironment } from '@/lib/db/models/EpicBranches'
+import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
+import { publishEnvironments } from '@/features/epics/server/environment/publish'
+import { reviewPublish } from '@/features/epics/server/environment/review'
+import { activeOperations } from '@/features/epics/server/environment/state'
+import { stopEnvironment } from '@/features/epics/server/environment/teardown'
+import { revealEnvironmentVariable, saveEnvironmentVariables } from '@/features/epics/server/environment/variables'
+import { getEpicBranches } from '@/features/epics/server/environment/view'
+import { sha, withBranchDefaults } from '../../helpers/epic-branches'
+import { integrationOf, integrationScene, mergeOf } from '../../helpers/epic-integration'
+
+process.env.INTEGRATIONS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+
+const environments = EpicEnvironment as unknown as MemoryModel
+const stores = [Epic, EpicLock, TaskDelivery, TaskDependency, EpicBranchSync, EpicEnvironment] as unknown as MemoryModel[]
+const scene = integrationScene(mocks, Epic)
+withBranchDefaults(EpicBranchSync, EpicEnvironment)
+const REPO = 'o/app'
+const BRANCH = 'epic/x'
+const [M1, X1, X2] = [sha('m1'), sha('x1'), sha('x2')]
+const PROD_ENV = 'MONGODB_URI=mongodb://mongodb:27017/app\nS3_BUCKET=arquivos\n'
+const SECRET = 'mongodb://teste:senha-de-teste@mongodb:27017/app_teste'
+
+let projectId = ''
+let epicId = ''
+let created = ''
+let compose: Record<string, unknown> = {}
+
+const env = (id = projectId) => environments.docs.find((doc) => doc.projectId === id) as unknown as IEpicEnvironment
+const commands = () => mocks.host.mock.calls.map(([command]) => command)
+const settle = async () => scene.settle()
+const view = async (id = projectId) => (await getEpicBranches(epicId)).repos.find((repo) => repo.projectId === id)!
+const saveVariables = (variables: Record<string, string>, id = projectId, fields: Record<string, unknown> = {}) =>
+  saveEnvironmentVariables(epicId, id, { revision: env(id)?.variablesRevision ?? null, variables: Object.entries(variables).map(([key, value]) => ({ key, value })), databaseKeys: [], noDatabase: false, noProduction: false, ...fields }, 'dono')
+const publish = async (ids = [projectId], acceptShared = false) => {
+  const { token } = await reviewPublish(epicId, ids)
+  return publishEnvironments(epicId, { projectIds: ids, token, acceptShared }, 'dono')
+}
+
+beforeEach(async () => {
+  vi.useRealTimers()
+  vi.clearAllMocks()
+  mocks.pending.length = 0
+  activeOperations.clear()
+  mocks.preview.mockReturnValue(false)
+  mocks.build.mockImplementation(async ({ beforeStart }: { beforeStart?: () => Promise<void> }) => {
+    await beforeStart?.()
+    return { exitCode: 0, outcomeUnknown: false }
+  })
+  mocks.release.mockResolvedValue(true)
+  mocks.jobExists.mockResolvedValue(false)
+  mocks.wait.mockResolvedValue(true)
+  mocks.server.mockResolvedValue({ available: true, reason: null })
+  created = '2026-01-01T00:00:00Z'
+  compose = { services: { app: { environment: {} } } }
+  mocks.host.mockImplementation(async (command: string) => {
+    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env-ignored yes\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
+    if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
+    if (command.includes('docker inspect')) return { exitCode: 0, output: created }
+    return { exitCode: 0, output: '' }
+  })
+  for (const model of [...Object.values(mocks.models), ...stores]) model.docs.length = 0
+  mocks.refs.reset()
+  projectId = await scene.project('app', REPO)
+  Object.assign(mocks.models.central!.docs[0]!, { config: { sessionDirectory: '/srv/app', environment: { previewMethod: 'local', previewHost: '10.0.0.1', inheritPorts: true } } })
+  epicId = await scene.epic('OPE-1', projectId)
+  scene.epicDoc(epicId).integrations = [integrationOf(projectId, REPO, BRANCH)]
+  mocks.refs.set(REPO, 'main', [M1])
+  mocks.refs.set(REPO, BRANCH, [M1, X1])
+  await saveVariables({ MONGODB_URI: SECRET })
+  mocks.host.mockClear()
+  mocks.audit.mockClear()
+})
+
+describe('publicar', () => {
+  it('fixa o commit confirmado, mostra as entregas e guarda a versão no ar', async () => {
+    const included = await scene.task('OPE-2', projectId, { epicId })
+    await scene.task('OPE-3', projectId, { epicId })
+    await recordWorkbenchMerge(included, mergeOf(REPO, 7, BRANCH, X1))
+    expect(await reviewPublish(epicId, [projectId])).toMatchObject({ repos: [{ sha: X1, current: null, deliveries: [{ code: 'OPE-2' }], pending: [{ code: 'OPE-3' }], blockers: [], sharedVariables: [] }], excluded: [] })
+    await publish()
+    // A branch avança durante a publicação: vale o que foi confirmado.
+    mocks.refs.commit(REPO, BRANCH, X2)
+    await settle()
+    const { environment } = await view()
+    expect(environment).toMatchObject({ status: 'running', published: { sha: X1, deliveries: [{ code: 'OPE-2' }] }, outdated: true, latestSha: X2, url: 'http://10.0.0.1:3170', target: null })
+    expect(commands().some((command) => command.includes(X1) && command.includes('worktree add'))).toBe(true)
+    expect(commands().some((command) => command.includes(X2))).toBe(false)
+    expect(mocks.publish.mock.calls.filter(([event]) => event === 'epic-environment-updated').map(([, payload]) => payload.status)).toEqual(['queued', 'preparing', 'checking', 'building', 'building', 'starting', 'running'])
+    expect(mocks.settled).toHaveBeenCalledWith(String(env()._id), 'succeeded')
+  })
+
+  it('não abre mesa, não toca na main nem em outra mesa', async () => {
+    await mocks.models.workbench!.create({ taskCode: 'OPE-9', stage: 'preview', port: 3170 })
+    await publish()
+    await settle()
+    expect(mocks.models.workbench!.docs).toEqual([expect.objectContaining({ taskCode: 'OPE-9', stage: 'preview', port: 3170 })])
+    expect(env().port).toBe(3169)
+    expect(mocks.refs.head(REPO, 'main')).toBe(M1)
+  })
+
+  it('as variáveis só vão pela entrada padrão: nem comando, nem evento, nem auditoria', async () => {
+    await publish()
+    await settle()
+    const secret = mocks.host.mock.calls.flatMap(([, , options]) => Object.values((options?.secretEnv as Record<string, string> | undefined) ?? {}))
+    expect(Buffer.from(secret[0]!, 'base64').toString()).toContain('senha-de-teste')
+    expect(JSON.stringify([commands(), mocks.publish.mock.calls, mocks.audit.mock.calls, mocks.build.mock.calls, await view(), environments.docs])).not.toContain('senha-de-teste')
+    expect(await revealEnvironmentVariable(epicId, projectId, 'MONGODB_URI', 'dono')).toEqual({ value: SECRET })
+    expect(mocks.audit).toHaveBeenLastCalledWith(expect.objectContaining({ acao: 'REVELAR_SEGREDO', depois: { campo: 'MONGODB_URI' } }))
+  })
+
+  it('banco igual ao da produção bloqueia antes de qualquer gravação', async () => {
+    await saveVariables({ MONGODB_URI: 'mongodb://localhost:27017/app' })
+    expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers[0]).toContain('MONGODB_URI')
+    await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+    expect(env().status).toBe('idle')
+    expect(mocks.build).not.toHaveBeenCalled()
+  })
+
+  it('serviço igual ao da produção pede aceite', async () => {
+    await saveVariables({ MONGODB_URI: SECRET, S3_BUCKET: 'arquivos' })
+    expect((await reviewPublish(epicId, [projectId])).repos[0]).toMatchObject({ blockers: [], sharedVariables: ['S3_BUCKET'] })
+    await expect(publish()).rejects.toMatchObject({ code: 'EPIC_ENVIRONMENT_CONFIRM' })
+    await publish([projectId], true)
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'running', warnings: ['S3_BUCKET'] })
+  })
+
+  it('o que mudou depois da revisão recusa a publicação: commit e variáveis', async () => {
+    const { token } = await reviewPublish(epicId, [projectId])
+    const confirm = () => publishEnvironments(epicId, { projectIds: [projectId], token, acceptShared: false }, 'dono')
+    mocks.refs.commit(REPO, BRANCH, X2)
+    await expect(confirm()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED' })
+    mocks.refs.set(REPO, BRANCH, [M1, X1])
+    await saveVariables({ MONGODB_URI: `${SECRET}2` })
+    await expect(confirm()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED' })
+  })
+
+  it('clique repetido não começa outra publicação', async () => {
+    const { token } = await reviewPublish(epicId, [projectId])
+    const confirm = () => publishEnvironments(epicId, { projectIds: [projectId], token, acceptShared: false }, 'dono')
+    const results = await Promise.allSettled([confirm(), confirm()])
+    expect(results.map((item) => item.status).sort()).toEqual(['fulfilled', 'rejected'])
+    await settle()
+    expect(mocks.build).toHaveBeenCalledTimes(1)
+  })
+
+  it('isolamento que mudou entre a revisão e a subida impede o build', async () => {
+    await publish()
+    compose = { services: { app: { container_name: 'app' } } }
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('container_name') })
+    expect(mocks.build).not.toHaveBeenCalled()
+  })
+
+  it('sem o SSH do servidor ou na prévia do Opex, explica o impedimento', async () => {
+    mocks.server.mockResolvedValue({ available: false, reason: 'sem chave' })
+    expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers[0]).toContain('sem chave')
+    mocks.preview.mockReturnValue(true)
+    await expect(publish()).rejects.toMatchObject({ status: 409 })
+  })
+})
+
+describe('atualizar e falhar', () => {
+  beforeEach(async () => {
+    await publish()
+    await settle()
+    mocks.refs.commit(REPO, BRANCH, X2)
+  })
+
+  it('atualiza no mesmo endereço e deixa de estar desatualizado', async () => {
+    expect((await reviewPublish(epicId, [projectId])).repos[0]).toMatchObject({ sha: X2, current: { sha: X1 } })
+    await publish()
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'running', published: { sha: X2 }, outdated: false, port: 3170 })
+  })
+
+  it('build falhou antes da troca: a versão anterior continua no ar', async () => {
+    mocks.build.mockImplementation(async ({ beforeStart }: { beforeStart: () => Promise<void> }) => (await beforeStart(), { exitCode: 1, outcomeUnknown: false }))
+    await publish()
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'running', offline: false, published: { sha: X1 }, message: expect.stringContaining('versão anterior continua no ar') })
+    expect(mocks.settled).toHaveBeenLastCalledWith(String(env()._id), 'failed', expect.any(String))
+  })
+
+  it('a versão nova subiu e não respondeu: fora do ar, sem fingir a antiga', async () => {
+    mocks.wait.mockResolvedValue(false)
+    created = new Date(Date.now() + 60_000).toISOString()
+    await publish()
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'failed', offline: true, published: null, url: null })
+  })
+
+  it('repetir depois da falha publica de novo', async () => {
+    mocks.build.mockResolvedValueOnce({ exitCode: 1, outcomeUnknown: false })
+    await publish()
+    await settle()
+    await publish()
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'running', published: { sha: X2 }, message: null })
+  })
+})
+
+describe('vários repositórios', () => {
+  let site = ''
+  beforeEach(async () => {
+    site = await scene.project('site', 'o/site')
+    Object.assign(mocks.models.central!.docs[1]!, { config: { sessionDirectory: '/srv/site', environment: { previewMethod: 'local', previewHost: '10.0.0.1', inheritPorts: true } } })
+    await scene.task('OPE-4', site, { epicId })
+  })
+
+  it('repositório sem branch própria aparece como não incluído', async () => {
+    expect((await reviewPublish(epicId, [projectId])).excluded).toEqual([expect.objectContaining({ projectId: site, reason: expect.stringContaining('Sem branch') })])
+    expect((await view(site)).excluded).toBeTruthy()
+  })
+
+  it('a falha de um não derruba o outro, e as portas não se repetem', async () => {
+    scene.epicDoc(epicId).integrations = [integrationOf(projectId, REPO, BRANCH), integrationOf(site, 'o/site', BRANCH, { id: 'int-site' })]
+    mocks.refs.set('o/site', BRANCH, [sha('s1')])
+    await saveVariables({ MONGODB_URI: SECRET }, site)
+    mocks.build.mockImplementation(async ({ run, beforeStart }: { run: string; beforeStart: () => Promise<void> }) => (await beforeStart(), { exitCode: run.includes('/srv/site') ? 1 : 0, outcomeUnknown: false }))
+    await publish([projectId, site])
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'running' })
+    expect((await view(site)).environment).toMatchObject({ status: 'failed' })
+    expect(env().port).not.toBe(env(site).port)
+    expect(env().published!.publicationId).toBeTruthy()
+  })
+})
+
+describe('GitHub Action', () => {
+  it('reserva o script com a branch auxiliar e o commit do ambiente', async () => {
+    const central = mocks.models.central!.docs[0]!
+    Object.assign(central, { config: { sessionDirectory: '/srv/app', environment: { previewMethod: 'github', previewHost: '10.0.0.1', inheritPorts: true } } })
+    await publish()
+    await settle()
+    const [{ run }] = mocks.build.mock.calls[0] as [{ run: string }]
+    expect(run).toContain('scripts/preview-github.ts')
+    const reserved = commands().find((command) => command.includes('preview-publish.lock'))!
+    expect(reserved).toContain(env().helperBranch!)
+    expect(reserved).toContain('"dumpRequired":false')
+    expect((await view()).environment).toMatchObject({ status: 'running', method: 'github' })
+  })
+})
+
+describe('encerrar', () => {
+  it('só libera a porta depois de o servidor confirmar, e guarda as variáveis', async () => {
+    await publish()
+    await settle()
+    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    expect(env()).toMatchObject({ status: 'stopping', port: 3170 })
+    await settle()
+    expect(env()).toMatchObject({ status: 'stopped', port: null, published: null, worktreePath: null })
+    expect((await view()).variables.keys).toEqual(['MONGODB_URI'])
+    expect(commands().some((command) => command.includes('docker volume'))).toBe(false)
+    expect(mocks.refs.has(REPO, BRANCH)).toBe(true)
+  })
+
+  it('servidor sem confirmar: a porta continua reservada e dá para tentar de novo', async () => {
+    await publish()
+    await settle()
+    const normal = mocks.host.getMockImplementation()!
+    mocks.host.mockImplementation(async (command, ...rest) => (command.includes(' down ') ? { exitCode: 1, output: '' } : normal(command, ...rest)))
+    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await settle()
+    expect(env()).toMatchObject({ status: 'failed', port: 3170, message: expect.stringContaining('Encerre de novo') })
+    mocks.host.mockImplementation(normal)
+    await stopEnvironment(epicId, projectId, { removeVolumes: true }, 'dono')
+    await settle()
+    expect(env()).toMatchObject({ status: 'stopped', port: null })
+    expect(commands().some((command) => command.includes('docker volume rm'))).toBe(true)
+  })
+
+  it('durante o build: cancela o job e a publicação não volta a gravar', async () => {
+    mocks.build.mockImplementation(async ({ beforeStart, signal }: { beforeStart: () => Promise<void>; signal: AbortSignal }) => {
+      await beforeStart()
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return { exitCode: null, outcomeUnknown: false }
+    })
+    await publish()
+    await vi.waitFor(() => expect(env().buildSent).toBe(true))
+    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await settle()
+    expect(mocks.release).toHaveBeenCalledTimes(1)
+    expect(env()).toMatchObject({ status: 'stopped', port: null, published: null })
+  })
+
+  it('épico arquivado ainda permite encerrar', async () => {
+    await publish()
+    await settle()
+    scene.epicDoc(epicId).status = 'archived'
+    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await settle()
+    expect(env().status).toBe('stopped')
+  })
+})
