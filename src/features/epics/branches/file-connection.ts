@@ -335,7 +335,7 @@ function taggedGroups(document: Document.Parsed): Group[] {
 
 const YAML_KEY = /^(?:<<|[\p{L}\p{N}_.$/@*:~+-]*)$/u
 
-function yamlGroups(text: string): Group[] | null {
+function yamlGroups(text: string, anyKey = false): Group[] | null {
     try {
         // Só texto: `0123` e `1e3` são nomes, não números.
         const documents = parseAllDocuments(text, { schema: "failsafe", logLevel: "silent" })
@@ -349,11 +349,31 @@ function yamlGroups(text: string): Group[] | null {
         const values = [...literal, ...documents.map((item): unknown => item.toJS())].filter((item) => item !== "")
         if (!values.length || !values.every((item) => item !== null && typeof item === "object")) return null
         const groups = values.flatMap((item) => groupsOf(item as object, []))
-        // Chave que não parece nome é texto de outro formato que o YAML aceitou por acaso.
-        return groups.every((group) => [...group.path, ...group.fields.map((field) => field.key)].every((key) => YAML_KEY.test(key))) ? [...groups, ...tagged] : null
+        // Chave que não parece nome pode ser texto de outro formato que o YAML aceitou por acaso.
+        return anyKey || groups.every((group) => [...group.path, ...group.fields.map((field) => field.key)].every((key) => YAML_KEY.test(key))) ? [...groups, ...tagged] : null
     } catch {
         return null
     }
+}
+
+/** Todos os textos do YAML, já sem os escapes. As chaves não importam: aqui só se procuram endereços. */
+function yamlTexts(text: string): string[] {
+    const texts: string[] = []
+    try {
+        const documents = parseAllDocuments(text, { schema: "failsafe", logLevel: "silent" })
+        for (const item of Array.isArray(documents) ? documents : []) {
+            visit(item, {
+                Scalar: (_, node) => {
+                    const value = String(node.value)
+                    // Sem aspas não há escapes nem outro arquivo dentro: as quebras são só espaço, e reler custaria uma leitura por linha.
+                    texts.push(node.type === "PLAIN" ? value.replaceAll("\n", " ") : value)
+                },
+            })
+        }
+    } catch {
+        // O que não é YAML só é comparado como está no arquivo.
+    }
+    return texts
 }
 
 /** O valor pode ocupar várias linhas (`"""`), e só um leitor de TOML sabe a que campo ele pertence. */
@@ -467,19 +487,20 @@ function contentProblems(text: string, names: ProductionNames, page = false): Fi
     const content = text.replace(/^\uFEFF/, "")
     const groups = knownGroups(content)
     if (groups) return groupProblems(groups, names)
+    // `"log level": info` não parece nome, mas o documento pode ser YAML, e os outros campos dele contam.
+    const fields = groupProblems(yamlGroups(content, true) ?? [], names)
     const marked = markReferences(content)
-    if (page) return [...looseProblems(content, names), ...(addressIsOpen(marked, names) ? (["reference"] as const) : [])]
+    if (page) return [...fields, ...looseProblems(content, names), ...(addressIsOpen(marked, names) ? (["reference"] as const) : [])]
     const open = addressIsOpen(marked, names) || pairProblems({ path: [], fields: [] }, "", content, marked, names).includes("reference")
-    return [...(cites(content, names.databases) ? (["name"] as const) : []), ...(open ? (["reference"] as const) : [])]
+    return [...fields, ...(cites(content, names.databases) ? (["name"] as const) : []), ...(open ? (["reference"] as const) : [])]
 }
 
 function contentUris(text: string): string[] {
-    return (knownGroups(text) ?? []).flatMap((group) =>
-        group.fields.flatMap(({ value }) => {
-            const inner = value.trim()
-            return [...(value.match(KNOWN_URI) ?? []), ...(inner.includes("\n") || /^[{[]/.test(inner) ? contentUris(inner) : [])]
-        }),
-    )
+    const values = (jsonGroups(text) ?? keyValueGroups(text))?.flatMap((group) => group.fields.map((field) => field.value)) ?? yamlTexts(text)
+    return [...new Set(values)].flatMap((value) => {
+        const inner = value.trim()
+        return [...(value.match(KNOWN_URI) ?? []), ...(inner.includes("\n") || /^[{[]/.test(inner) ? contentUris(inner) : [])]
+    })
 }
 
 /** As URIs como a aplicação as recebe: no texto do arquivo, a linha continuada (`\`) e os escapes escondem parte delas. */

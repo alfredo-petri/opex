@@ -636,6 +636,10 @@ describe('secrets e configs', () => {
       ['TOML com o servidor em outra linha', 'url = """mongodb://\\\n  h/app"""\n'],
       ['YAML com a linha continuada', 'url: "postgresql://migrator@db/\\\n  app"\n'],
       ['YAML com escape', 'url: "postgresql://migrator@db/\\x61pp"\n'],
+      ['YAML com espaço numa chave entre aspas', '"log level": info\nurl: "postgresql://migrator@db/\\x61pp"\n'],
+      ['YAML com espaço numa chave sem aspas', 'log level: info\nurl: "postgresql://migrator@db/\\x61pp"\n'],
+      ['YAML com a URL sob a chave com espaço', '"banco principal":\n  - "postgresql://migrator@db/\\x61pp"\n'],
+      ['YAML só com o texto', '"postgresql://migrator@db/\\x61pp"\n'],
       ['YAML dentro de YAML', 'data:\n  x.yml: |\n    url: "postgresql://migrator@db/\\\n      app"\n'],
       ['YAML em linha dentro de YAML', `x: '{url: "postgresql://migrator@db/\\x61pp"}'\n`],
     ])('URL é comparada como a aplicação a recebe: %s', (_, text) => {
@@ -645,6 +649,21 @@ describe('secrets e configs', () => {
       const other = text.replace(/app(?=["\r\n]*)|(?<=61)pp/, '$&_teste')
       expect(other).not.toBe(text)
       expect(mount(other)).toEqual([])
+    })
+
+    it('texto com muitas linhas em branco não é relido uma vez por linha', () => {
+      const start = performance.now()
+      expect(mount(`Aviso${'\n'.repeat(20_000)}fim`)).toEqual([])
+      expect(performance.now() - start).toBeLessThan(3_000)
+    })
+
+    it('chave YAML com espaço não esconde os outros campos', () => {
+      const LEVEL = '"log level": info\n'
+      for (const read of [mount, page]) {
+        expect(read(`${LEVEL}database: "\\x61pp"\n`)).toEqual([expect.stringContaining(CITES)])
+        expect(read(`${LEVEL}database: "\\x61pp_teste"\n`)).toEqual([])
+        expect(read(`${LEVEL}database: !env APP_NAME\n`)).toHaveLength(1)
+      }
     })
 
     it('aspas escapadas não impedem a leitura dos campos', () => {

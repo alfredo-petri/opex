@@ -312,16 +312,19 @@ describe('publicar', () => {
       expect(mocks.build).not.toHaveBeenCalled()
     })
 
-    it('URL em TOML com o banco da produção na linha continuada bloqueia a revisão e o build', async () => {
-      const FILE = '/srv/env/migration.toml'
-      const toml = (database: string) => ({ [FILE]: `url = """postgresql://migrator@db/\\\n  ${database}"""\n` })
-      compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: FILE, target: '/etc/app/migration.toml' }] } } }
+    it.each([
+      ['TOML na linha continuada', 'toml', 'url = """postgresql://migrator@db/\\\n  app"""\n'],
+      ['YAML com escape ao lado de uma chave com espaço', 'yml', '"log level": info\nurl: "postgresql://migrator@db/\\x61pp"\n'],
+    ])('URL com o banco da produção em %s bloqueia a revisão e o build', async (_, extension, text) => {
+      const FILE = `/srv/env/migration.${extension}`
+      compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: FILE, target: `/etc/app/migration.${extension}` }] } } }
       mounts = [FILE]
-      files = toml('app_teste')
+      files = { [FILE]: text.replace('pp"', 'pp_teste"') }
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([])
       await publish()
-      files = toml('app')
+      files = { [FILE]: text }
       await settle()
-      const PROBLEM = expect.stringContaining('Banco igual ao da produção em arquivo migration.toml')
+      const PROBLEM = expect.stringContaining(`Banco igual ao da produção em arquivo migration.${extension}`)
       expect((await view()).environment).toMatchObject({ status: 'failed', message: PROBLEM })
       expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([PROBLEM])
       expect(mocks.build).not.toHaveBeenCalled()
