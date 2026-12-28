@@ -107,7 +107,7 @@ import { agenticAvailability, loadAgenticSettings } from "./settings"
 import { fallbackNotice, nextAttemptStart, runWithFallback } from "./model-fallback"
 import { attemptId, probeAttempt } from "./attempt"
 import { syncWorkbenchTimer } from "./timer-sync"
-import { needsSlotToRun, occupiedSlots, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
+import { needsSlotToRun, occupiedSlots, resumeFilter, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
 import { readBuiltVersion, type BuiltFrom } from "./preview-version"
 import { reserveRemotePreview, invalidateRemotePreview, assertRemotePreview, remotePreviewTimeoutMinutes } from "./remote-preview"
 import { currentPlanVersion, sentinelCanRetriage } from "@/features/sentinel-agent/workbench-gate"
@@ -481,7 +481,7 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
         if ((current.centralDeletionId && !await recoverReservation(current.centralId, current.centralDeletionId)) || current.deletionRequestedAt || current.pendingTurn || current.stage !== doc.stage || isWorkbenchActive(id)) {
             throw new DomainError(409, "A mesa mudou de estado; atualize antes de tentar novamente", "WORKBENCH_BUSY")
         }
-        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ centralId: doc.centralId, pendingTurn: { $ne: null }, _id: { $ne: doc._id } })])
+        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ ...resumeFilter(doc.centralId), _id: { $ne: doc._id } })])
         const available = !othersWaiting && occupied < config.maxConcurrent
         // A exceção passa pela mesma reserva durável mesmo quando já há vaga.
         if (available && !options.approvalAudit) {
@@ -907,7 +907,7 @@ async function enterBuildQueueOrWait(loaded: Loaded): Promise<boolean> {
     const id = String(doc._id)
     await assertAgenticReady(config)
     return runInCentral(doc.centralId, async () => {
-        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ centralId: doc.centralId, pendingTurn: { $ne: null }, _id: { $ne: doc._id } })])
+        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ ...resumeFilter(doc.centralId), _id: { $ne: doc._id } })])
         if (!othersWaiting && occupied < config.maxConcurrent) {
             await enterBuildQueue(loaded)
             return false
@@ -2644,7 +2644,7 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     const refinement = await (await refinementModule()).refinementSnapshot(taskId)
     if (refinement && !refinement.concluded) throw new DomainError(409, REFINEMENT_IN_PROGRESS_REASON, "REFINEMENT_IN_PROGRESS")
     await assertAvailable(centralId, null, config)
-    if (await AgenticWorkbench.exists({ centralId, pendingTurn: { $ne: null } })) {
+    if (await AgenticWorkbench.exists(resumeFilter(centralId))) {
         throw new DomainError(409, "Há mesas aguardando retomada nesta central; elas têm prioridade", "CENTRAL_BUSY")
     }
     // Colunas efetivas e fluxo padrão da central: a escolha da tarefa vence; sem ela, vale
@@ -2772,7 +2772,7 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
     const concluded = Boolean(snapshot?.concluded)
 
     if (!concluded) {
-        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(centralId), AgenticWorkbench.exists({ centralId, pendingTurn: { $ne: null } })])
+        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(centralId), AgenticWorkbench.exists(resumeFilter(centralId))])
         if (othersWaiting || occupied >= config.maxConcurrent) {
             if (origin === "queue") throw new DomainError(409, `Limite de ${config.maxConcurrent} mesa(s) ocupando vaga ao mesmo tempo nesta central`, "CENTRAL_BUSY")
             if (!columns.queue) throw new DomainError(409, `Limite de ${config.maxConcurrent} mesa(s) ocupando vaga nesta central e sem coluna de fila configurada: aguarde uma vaga`, "CENTRAL_BUSY")
@@ -2951,7 +2951,7 @@ async function resumeRefinement(id: string, action: "continue-refinement" | "res
     return runInCentral(doc.centralId, async () => {
         const current = await loadWorkbench(id)
         if (current.deletionRequestedAt || current.pendingTurn || current.stage !== "spec_ready") throw new DomainError(409, "A mesa mudou de estado; atualize antes de tentar novamente", "WORKBENCH_BUSY")
-        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ centralId: doc.centralId, pendingTurn: { $ne: null }, _id: { $ne: doc._id } })])
+        const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ ...resumeFilter(doc.centralId), _id: { $ne: doc._id } })])
         if (!othersWaiting && occupied < config.maxConcurrent) {
             await enterRefinement(current, action)
             return getWorkbench(id)

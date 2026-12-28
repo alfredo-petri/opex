@@ -156,6 +156,30 @@ beforeEach(async () => {
 })
 
 describe('abertura', () => {
+  it('a fila da prévia cria a mesa avulsa e preserva a retomada isolada do original', async () => {
+    const { pumpCentralQueue } = await vi.importActual<typeof import('@/features/agentic/server/queue')>('@/features/agentic/server/queue')
+    const centralId = 'c0000000000000000000000a'
+    const config = { ...defaultCentralConfig('/home/u/app'), maxConcurrent: 1 }
+    config.columns = { ...config.columns, inheritQueue: false, queue: 'fila' }
+    await centrals.create({ _id: centralId, projectId, config })
+    mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId }, config })
+    const pendingTurn = { action: 'implement', stage: 'implementing', fromStage: 'plan_review', text: 'Plano', queuedAt: new Date(1) }
+    await open({ centralId, stage: 'plan_review', pendingTurn, pr: null })
+    const task = { code: 'OPE-3', title: 'Avulsa', columnId: 'fila', projectId, epicId: null, taskType: 'feature' }
+    const id = String((await mocks.models.task!.create(task))._id)
+    mocks.getTask.mockResolvedValue({ ...task, id, project: { id: projectId }, agenticFlow: null, pluginTarget: null })
+    vi.stubEnv('OPEX_PREVIEW', '1')
+    try {
+      await pumpCentralQueue(centralId)
+      expect(benches.docs).toHaveLength(2)
+      expect(benches.docs[1]).toMatchObject({ centralId, taskId: id, gitRoute: null })
+      await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(1))
+      expect(bench()).toMatchObject({ stage: 'plan_review', pendingTurn, gitRoute: { mode: 'isolated', target: BRANCH } })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('prévia compartilhada não abre nem executa mesa isolada do original', async () => {
     vi.stubEnv('OPEX_PREVIEW', '1')
     try {

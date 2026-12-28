@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import { once } from 'node:events'
 import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { parse } from 'yaml'
+import { persistRouteGuard } from '../../../scripts/deploy-production'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -87,7 +88,7 @@ afterAll(async () => {
   }
 })
 
-it('rollback por tag: o comando do Compose impede a imagem antiga de chegar à aprovação', async () => {
+it('rollback por tag e reexecução com Compose antigo impedem a imagem antiga de chegar à aprovação', async () => {
   const image = await mkdtemp(join(tmpdir(), 'opex-rollback-'))
   const compose = parse(await readFile('docker-compose.deploy.yml', 'utf8'))
   const [node, ...args] = compose.services.app.command as string[]
@@ -113,8 +114,27 @@ it('rollback por tag: o comando do Compose impede a imagem antiga de chegar à a
     await expect(exec(process.execPath, args, opts)).rejects.toMatchObject({ stderr: expect.stringContaining("Cannot find module './epic-routes-v1.cjs'") })
     const row = () => other.collection('agentic_workbenches').findOne({ _id: insertedId })
     expect(await row()).toMatchObject({ stage: 'preview', pr: null })
+    // O deploy anterior repõe os YAML, mas mantém o env_file do diretório de produção.
+    const envFile = join(image, '.env')
+    const custom = 'PORT=3100\nNODE_OPTIONS=--max-old-space-size=4096\n'
+    await writeFile(envFile, custom)
+    await exec('bash', ['-c', persistRouteGuard(envFile)])
+    expect(await readFile(envFile, 'utf8')).toBe(custom)
+    await writeFile(envFile, 'PORT=3100')
+    await exec('bash', ['-c', persistRouteGuard(envFile)])
+    await exec('bash', ['-c', persistRouteGuard(envFile)])
+    await writeFile(join(image, 'docker-compose.yml'), 'services:\n  app:\n    env_file: [.env]\n')
+    await writeFile(join(image, 'docker-compose.deploy.yml'), 'services:\n  app:\n    image: opex:anterior\n    pull_policy: never\n')
+    const base = parse(await readFile(join(image, 'docker-compose.yml'), 'utf8')).services.app
+    const override = parse(await readFile(join(image, 'docker-compose.deploy.yml'), 'utf8')).services.app
+    const saved = await readFile(join(image, base.env_file[0]), 'utf8')
+    expect(saved).toBe('PORT=3100\nNODE_OPTIONS=--require=/app/epic-routes-v1.cjs\n')
+    const guarded = { ...opts, env: { ...opts.env, NODE_OPTIONS: saved.split('NODE_OPTIONS=')[1]!.trim().replace('/app/', `${image}/`) } }
+    const [, ...oldArgs] = override.command ?? ['node', 'server.js']
+    await expect(exec(process.execPath, oldArgs, guarded)).rejects.toMatchObject({ stderr: expect.stringContaining(`Cannot find module '${image}/epic-routes-v1.cjs'`) })
+    expect(await row()).toMatchObject({ stage: 'preview', pr: null })
     await copyFile('scripts/epic-routes-v1.cjs', join(image, 'epic-routes-v1.cjs'))
-    expect((await exec(process.execPath, args, opts)).stdout).toContain('compatível')
+    expect((await exec(process.execPath, args, guarded)).stdout).toContain('compatível')
     expect(await row()).toMatchObject({ pr: null })
     // Controle: sem a proteção, o mesmo servidor conseguiria alterar a mesa.
     await exec(process.execPath, ['server.js'], opts)

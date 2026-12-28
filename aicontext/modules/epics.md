@@ -63,7 +63,8 @@ bloqueada ainda pode ser refinada pela página da tarefa.
 Na prévia compartilhada (`OPEX_PREVIEW=1`) ou sem a proteção de rollback do Compose de produção
 (`deployment.md`), a simulação indica o bloqueio e desabilita a confirmação de criação ou ativação.
 A gravação e a execução de mesas isoladas são recusadas. O observador ignora essas mesas e a fila
-preserva as retomadas isoladas para o original, sem reservar vagas delas no executor incompatível.
+preserva as retomadas isoladas para o original. A seleção da fila e as conferências de prioridade
+durante a abertura, o refinamento e a retomada só consideram esperas executáveis nesta instância.
 A prévia nunca substitui a rota pela da central.
 
 Cada conferência reserva as entregas antes de ler as pontas. Uma resposta atrasada perde a reserva; duas aberturas podem

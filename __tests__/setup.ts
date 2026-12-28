@@ -3,6 +3,8 @@
 // de DB. Os testes que exercitam o banco fazem vi.mock('@/lib/db'), então nada conecta
 // de fato — este valor só destrava o carregamento do módulo. ??= respeita um valor real
 // já exportado pelo ambiente (CI/dev).
+// Simula o servidor compatível sem propagar NODE_OPTIONS a processos filhos.
+Object.assign(process, { opexEpicRoutesRuntime: 'v1' })
 process.env.MONGODB_URI ??= 'mongodb://localhost:27017/opex-test'
 
 // A configuração das integrações (`@nandobfer/integracoes`) vem do banco com fallback para o `.env`.

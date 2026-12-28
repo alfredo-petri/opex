@@ -160,6 +160,9 @@ describe('runDeploy', () => {
 
     // Só os arquivos de compose vão para o diretório de produção; nada passa por SSH/SCP.
     const copy = harness.calls.find((call) => call.file === 'cp')
+    expect(harness.calls.slice(0, harness.calls.indexOf(copy!)).some((call) =>
+      call.file === 'bash' && call.args[1]?.includes("file='/srv/opex/.env'") && call.args[1].includes('NODE_OPTIONS=--require=/app/epic-routes-v1.cjs')
+    )).toBe(true)
     expect(copy?.args).toEqual(['--', 'docker-compose.yml', 'docker-compose.deploy.yml', '/srv/opex/'])
     expect(harness.calls.every((call) => ['bash', 'cp'].includes(call.file))).toBe(true)
 

@@ -7,7 +7,7 @@ export default defineConfig({
         environment: "node",
         globals: true,
         hookTimeout: 30000,
-        setupFiles: ["scripts/epic-routes-v1.cjs", "__tests__/setup.ts"],
+        setupFiles: ["__tests__/setup.ts"],
         // Explícito de propósito: o default antigo era `numCPUs - 1`, o que vira 1 worker no runner
         // de 2 vCPU do GitHub (suíte em série). `100%` usa todos os núcleos — 2 no CI, todos na
         // máquina do dev.

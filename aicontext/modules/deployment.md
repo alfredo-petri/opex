@@ -197,9 +197,13 @@ O deploy não usa Secrets.
 
 ## Operação manual e rollback
 
-- Desde a OPE-289, mantenha o `docker-compose.deploy.yml` atualizado no rollback por tag. Seu comando
-  pré-carrega `epic-routes-v1.cjs` antes de `server.js`. Uma imagem anterior sem suporte às rotas
-  isoladas falha antes de acessar o banco. Para recuperar o serviço, escolha uma imagem compatível
+- Desde a OPE-289, além do comando do `docker-compose.deploy.yml`, o deploy acrescenta
+  `NODE_OPTIONS=--require=/app/epic-routes-v1.cjs` ao `.env` de produção se a variável não existir.
+  Se já existir, preserve as opções e acrescente esse argumento manualmente antes de recriar o serviço.
+  A ativação exige esse pré-carregamento. Mesmo ao reexecutar um deploy que substitua os dois YAML,
+  o `env_file: .env` permanece: uma imagem sem o módulo falha antes de acessar o banco.
+  Mantenha essa opção ao restaurar o `.env` e não o compartilhe com processos fora da imagem.
+  Para recuperar o serviço, escolha uma imagem compatível
   ou publique a correção sobre uma versão com esse suporte. Não restaure o Compose antigo nem
   inicie `server.js` diretamente. Encerre executores antigos, inclusive prévias antigas, antes da ativação.
 
