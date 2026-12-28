@@ -14,13 +14,15 @@ import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
 import { EPIC_ERROR } from "@/features/epics/constants"
 import { epicFlowOf } from "@/features/epics/server/execution/dispatches"
+import { taskEpicModels } from "@/features/epics/server/model-overrides"
+import { measureModelTurn } from "@/lib/telemetry/model-turns"
 import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
 import { githubRequest } from "@/features/github/client"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
 import type { TaskDetailDto } from "@/features/tasks/types"
-import { WORKBENCH_MODEL_ROLE_INFO, WORKBENCH_MODEL_ROLES, AGENTIC_AUDIT_WORKBENCH, PENDING_TURN_LABELS, RUNNING_STAGES, STAGE_ROLE, WORKBENCH_MODEL_ROLE_LABELS, WORKBENCH_STAGE_LABELS, type PendingTurnAction, type WorkbenchModelRole, type WorkbenchStage } from "../constants"
-import { activeRunId, asAgenticFlow, asModelOverride, canRun, conflictUntried, isRefinementStage, pullHasConflict, repoFromPrUrl, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, roleBaseAgent, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, type ModelOverride, type WorkbenchAction } from "../logic"
+import { WORKBENCH_MODEL_ROLE_INFO, AGENTIC_AUDIT_WORKBENCH, PENDING_TURN_LABELS, RUNNING_STAGES, STAGE_ROLE, WORKBENCH_MODEL_ROLE_LABELS, WORKBENCH_STAGE_LABELS, type PendingTurnAction, type WorkbenchModelRole, type WorkbenchStage } from "../constants"
+import { activeRunId, asAgenticFlow, canRun, conflictUntried, isRefinementStage, pullHasConflict, repoFromPrUrl, manualStageBlock, reopenTargetColumn, inheritsGlobalPorts, resolvePlanAfterRefinement, inheritedRoleAgent, modelOverridesOf, resolveCentralCi, resolveCentralColumns, resolveCentralFlow, resolveCentralPorts, type ModelOverride, type ModelOverrides, type WorkbenchAction } from "../logic"
 import {
     branchNameFor,
     buildFixPrompt,
@@ -91,6 +93,7 @@ import { runAgentTurn, type TurnResult } from "./runner"
 import { deleteWorkbenchSession, flushPendingSessionDeletions } from "./session-cleanup"
 import { applyForkNotes, withUnsyncedForkNotes } from "./fork-notes"
 import { registerDeveloperMemoryMcpAt, syncDeveloperMemories, withDeveloperMemories, type DeveloperMemoriesSync } from "./developer-memories"
+import { holdTurnAgent, releaseTurnAgent } from "./turn-agent"
 import { describeModel, refinerAgent, toModelChoice, validatedModelOverride, validatedStartOverrides, workbenchModels, workbenchOverrides, workbenchTurnAgent } from "./models"
 import { agenticAvailability, loadAgenticSettings } from "./settings"
 import { fallbackNotice, runWithFallback } from "./model-fallback"
@@ -276,6 +279,8 @@ interface Loaded {
     projectName: string
     projectId: string
     repo: { repo: string; repoUrl: string } | null
+    /** Modelos por etapa do épico da tarefa, lidos com a mesa: valem até o fim do turno (OPE-292). */
+    epicModels: ModelOverrides
 }
 
 /** Faixa efetiva de portas: só lê a configuração geral quando a central herda a faixa padrão. */
@@ -292,7 +297,7 @@ async function loadAll(id: string): Promise<Loaded> {
     const { settings } = await loadAgenticSettings()
     config.git.verification=verificationSettings(config.git,settings.verification)
     if(config.git.verification.enabled && doc.kind!=='plugin')config.git.validateCommands=''
-    return { doc, config, columns: resolveCentralColumns(settings.columns, config.columns), ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId) }
+    return { doc, config, columns: resolveCentralColumns(settings.columns, config.columns), ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId), epicModels: await taskEpicModels(doc.taskId) }
 }
 
 function contextOf({ doc, config, projectName, repo }: Loaded): WorkbenchContext {
@@ -616,7 +621,7 @@ export async function cancelWait(id: string): Promise<WorkbenchDto> {
 
 /**
  * Troca o modelo (e a variante) de um papel da conversa principal desta mesa; `model: null` volta ao
- * modelo do papel. Vale a partir do próximo turno desse papel (o turno em andamento não muda).
+ * modelo herdado (épico, central ou padrão). Vale a partir do próximo turno desse papel (o turno em andamento não muda).
  */
 export async function setWorkbenchModel(id: string, input: WorkbenchModelInput): Promise<WorkbenchDto> {
     const doc = await loadWorkbench(id)
@@ -624,13 +629,14 @@ export async function setWorkbenchModel(id: string, input: WorkbenchModelInput):
     const roleLabel = WORKBENCH_MODEL_ROLE_INFO[input.role].label
     const override = await validatedModelOverride(input, title)
     // A troca do Agente Adversário é gravada mesmo quando ele não se aplica à mesa (decisão do dono, OPE-187).
-    const [{ settings }, { config }, refiner, adversary] = await Promise.all([
+    const [{ settings }, { config }, epic, refiner, adversary] = await Promise.all([
         loadAgenticSettings(),
         loadCentral(doc.centralId),
+        taskEpicModels(doc.taskId),
         input.role === "refinement" ? refinerAgent() : Promise.resolve(null),
         input.role === "adversarial" ? adversaryModule().then((module) => module.adversaryAgent()) : Promise.resolve(null),
     ])
-    const base = roleBaseAgent(settings, config, input.role, refiner, adversary)
+    const { agent: base, source } = inheritedRoleAgent(settings, config, input.role, epic, refiner, adversary)
     const current = workbenchOverrides(doc)
     const before = toModelChoice(base, current[input.role] ?? null)
     const after = toModelChoice(base, override)
@@ -651,9 +657,9 @@ export async function setWorkbenchModel(id: string, input: WorkbenchModelInput):
     publishWorkbenchEvent(id, {
         type: "notice",
         level: "info",
-        message: `${override ? `${title} trocado para ${describeModel(after)}` : `${title} voltou ao padrão (${describeModel(after)})`}: ${input.role === "fork" ? "vale a partir da próxima mensagem dos forks desta mesa (exceto os que têm modelo próprio)" : "vale a partir do próximo turno"}.`,
+        message: `${override ? `${title} trocado para ${describeModel(after)}` : `${title} voltou ao ${source === "epic" ? "modelo do épico" : "padrão"} (${describeModel(after)})`}: ${input.role === "fork" ? "vale a partir da próxima mensagem dos forks desta mesa (exceto os que têm modelo próprio)" : "vale a partir do próximo turno"}.`,
     })
-    centralLogger(doc.centralId, doc.taskCode).info(`${title}: ${describeModel(after)}${override ? " (trocado na mesa)" : " (padrão)"}`, { workbenchId: id })
+    centralLogger(doc.centralId, doc.taskCode).info(`${title}: ${describeModel(after)}${override ? " (trocado na mesa)" : source === "epic" ? " (do épico)" : " (padrão)"}`, { workbenchId: id })
     return getWorkbench(id)
 }
 
@@ -1202,6 +1208,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         onError: (error) => log.error("Falha inesperada na mesa", error),
         onEnd: () => {
             clearWorkbenchActive(id, controller)
+            releaseTurnAgent(id)
             // Terminou um build (liberou a vaga) ou uma implementação/revisão adversária (entrou na fila): avalia a fila do build.
             if (turn.stage === "building" || turn.stage === "implementing" || turn.stage === "adversarial_review" || turn.stage === "sentinel_review") pumpBuildQueue()
         },
@@ -1217,7 +1224,16 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
     /** Tentativa remota desta rodada de build (a falha dela não invalida uma reserva mais nova). */
     const failedAttempt: { attempt: string | null } = { attempt: null }
     while (turn) {
-        const loaded = await loadAll(id)
+        let loaded: Loaded
+        try {
+            loaded = await loadAll(id)
+            await holdStageAgent(loaded, turn.stage)
+        } catch (error) {
+            // Reconexão: quem chamou devolve a mesa ao estado anterior e tenta de novo.
+            if (turn.attach) throw error
+            await failTurnStart(id, turn, error)
+            return
+        }
         const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
         if (turn !== first) await update(loaded.doc, { stage: turn.stage, runState: "running", error: null, lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, heartbeatAt: new Date(), stepStartedAt: new Date() })
         let next: TurnPlan | null = null
@@ -1321,6 +1337,22 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
     }
 }
 
+/** Fixa o agente e o modelo da etapa que começa (apontamento de horas): trocas no meio dela só valem no próximo turno. */
+async function holdStageAgent({ doc, config, epicModels }: Loaded, stage: WorkbenchStage): Promise<void> {
+    holdTurnAgent(String(doc._id), stage, workbenchTurnAgent((await loadAgenticSettings()).settings, config, doc, STAGE_ROLE[stage] ?? "planning", epicModels))
+}
+
+/** A etapa não pôde ler a mesa ou as configurações (inclusive as do épico): ela falha com o motivo, pronta para Tentar novamente. */
+async function failTurnStart(id: string, turn: TurnPlan, error: unknown): Promise<void> {
+    logger.error({ err: error, workbenchId: id }, `${WORKBENCH_STAGE_LABELS[turn.stage]}: não foi possível começar`)
+    const doc = await AgenticWorkbench.findById(id).lean()
+    if (!doc) return
+    await prepareHub(id)
+    publishWorkbenchEvent(id, { type: "notice", level: "error", message: errorText(error) })
+    await flushWorkbenchEvents(id)
+    await update(doc, { stage: turn.stage, runState: "failed", error: errorText(error), lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text, ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}) } })
+}
+
 /** Turno do agente na sessão da mesa (com os modelos de fallback do papel da etapa). */
 async function runStageAgent(
     client: OpencodeClient,
@@ -1333,43 +1365,50 @@ async function runStageAgent(
     const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
     const { settings } = await loadAgenticSettings()
     const role = STAGE_ROLE[step.stage] ?? "planning"
-    // Modelo trocado na mesa para o papel da etapa, relido a cada turno (o agente continua o configurado).
-    const agent = workbenchTurnAgent(settings, loaded.config, loaded.doc, role)
+    // Modelo da mesa ou do épico para o papel da etapa, lido no início do turno (o agente continua o configurado).
+    const agent = workbenchTurnAgent(settings, loaded.config, loaded.doc, role, loaded.epicModels)
+    const origin = workbenchOverrides(loaded.doc)[role] ? "workbench" : inheritedRoleAgent(settings, loaded.config, role, loaded.epicModels).source
+    holdTurnAgent(id, step.stage, agent)
     const restricted=!isPluginDoc(loaded.doc)&&verificationSettings(loaded.config.git,settings.verification).enabled
     if(!step.attach && !isPluginDoc(loaded.doc) && client.session?.update)await client.session.update({sessionID:sessionId,permissions:restricted?validationPermissions():[]})
     log.step(`${WORKBENCH_STAGE_LABELS[step.stage]}: turno iniciado`, { workbenchId: id, agent: agent.agent, model: agent.model })
     // Modelo/provedor falhou: segue com os modelos de fallback do papel (só neste turno).
-    const result = await runWithFallback(
-        agent,
-        restricted && !step.attach?validationPrompt(step.text,step.stage):step.text,
-        (attempt, prompt) =>
-            runAgentTurn(
-                client,
+    const result = await measureModelTurn(
+        { role, origin },
+        () =>
+            runWithFallback(
+                agent,
+                restricted && !step.attach?validationPrompt(step.text,step.stage):step.text,
+                (attempt, prompt) =>
+                    runAgentTurn(
+                        client,
+                        {
+                            workbenchId: id,
+                            sessionId,
+                            stage: step.stage,
+                            title: WORKBENCH_STAGE_LABELS[step.stage],
+                            agent: attempt,
+                            text: prompt,
+                            timeoutMs: TURN_TIMEOUT_MS,
+                            signal: controller.signal,
+                            attach: step.attach,
+                            // Reconexão: só a execução desta etapa conta, não a da anterior do mesmo turno (OPE-281).
+                            startedAt: step.attach ? stepStart(loaded.doc) : new Date(loaded.doc.turnStartedAt ?? 0).getTime(),
+                            files: step.files,
+                        },
+                        { ...turnHooks(loaded.doc), onAttached: step.onAttached },
+                    ),
                 {
-                    workbenchId: id,
-                    sessionId,
-                    stage: step.stage,
-                    title: WORKBENCH_STAGE_LABELS[step.stage],
-                    agent: attempt,
-                    text: prompt,
-                    timeoutMs: TURN_TIMEOUT_MS,
                     signal: controller.signal,
                     attach: step.attach,
-                    // Reconexão: só a execução desta etapa conta, não a da anterior do mesmo turno (OPE-281).
-                    startedAt: step.attach ? stepStart(loaded.doc) : new Date(loaded.doc.turnStartedAt ?? 0).getTime(),
-                    files: step.files,
+                    onSwitch: async (change) => {
+                        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: fallbackNotice(change) })
+                        log.warn(`${WORKBENCH_STAGE_LABELS[step.stage]}: modelo de fallback`, { workbenchId: id, from: change.from.model, to: change.to.model, reason: change.reason })
+                        await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pendingPermissions: [], pendingForms: [], heartbeatAt: new Date() } })
+                    },
                 },
-                { ...turnHooks(loaded.doc), onAttached: step.onAttached },
             ),
-        {
-            signal: controller.signal,
-            attach: step.attach,
-            onSwitch: async (change) => {
-                publishWorkbenchEvent(id, { type: "notice", level: "warn", message: fallbackNotice(change) })
-                log.warn(`${WORKBENCH_STAGE_LABELS[step.stage]}: modelo de fallback`, { workbenchId: id, from: change.from.model, to: change.to.model, reason: change.reason })
-                await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pendingPermissions: [], pendingForms: [], heartbeatAt: new Date() } })
-            },
-        },
+        (turn) => turn,
     )
     await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pendingPermissions: [], pendingForms: [] } })
     await flushWorkbenchEvents(id)
@@ -1801,6 +1840,7 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
     const hooks = turnHooks(doc)
     const { runAdversaryRound } = await adversaryModule()
     log.step(`${WORKBENCH_STAGE_LABELS.adversarial_review}: turno iniciado`, { workbenchId: id })
+    const overrides = workbenchOverrides(doc)
     const outcome = await runAdversaryRound({
         workbenchId: id,
         centralId: doc.centralId,
@@ -1818,7 +1858,9 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
         onStep: hooks.onStep,
         heartbeat: hooks.heartbeat,
         // Troca do popover "Modelos por etapa" (OPE-187): `doc` é relido a cada turno, então vale a partir da próxima rodada.
-        modelOverride: workbenchOverrides(doc).adversarial ?? null,
+        // Sem troca na mesa, vale o do épico (OPE-292).
+        modelOverride: overrides.adversarial ?? loaded.epicModels.adversarial ?? null,
+        modelOrigin: overrides.adversarial ? "workbench" : loaded.epicModels.adversarial ? "epic" : "adversary",
         resumeSince: turn.resumeSince ?? null,
     })
     await flushWorkbenchEvents(id)
@@ -2457,6 +2499,8 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     // Trocas de modelo escolhidas na etapa inicial (OPE-134): conferidas no OpenCode ANTES de criar a
     // mesa; um modelo/variante inválido devolve 400 sem deixar mesa aberta.
     const overrides = await validatedStartOverrides(modelOverrides)
+    // Também antes de criar: se o épico não puder ser lido, nenhuma mesa fica aberta sem turno.
+    const epicModels = await taskEpicModels(taskId)
     const chosenModels = Object.fromEntries((Object.entries(overrides) as [WorkbenchModelRole, ModelOverride][]).map(([role, value]) => [WORKBENCH_MODEL_ROLE_INFO[role].label, describeModel(value)]))
     const hasModels = Object.keys(chosenModels).length > 0
 
@@ -2498,7 +2542,7 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Modelos escolhidos na abertura: ${list}.` })
     }
     await applyStartEffects(id, task, columns)
-    const loaded: Loaded = { doc, config, columns, ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId) }
+    const loaded: Loaded = { doc, config, columns, ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId), epicModels }
     // Informações adicionais digitadas na abertura vão no primeiro prompt (junto da tarefa).
     const additionalInfo = text?.trim() || null
     await launchTurn(
@@ -2648,13 +2692,8 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
 }
 
 /** Trocas de modelo guardadas com o pedido sem vaga (já conferidas no OpenCode quando foram escolhidas). */
-function queuedOverrides(raw: Record<string, unknown> | null): Partial<Record<WorkbenchModelRole, ModelOverride>> {
-    const result: Partial<Record<WorkbenchModelRole, ModelOverride>> = {}
-    for (const role of WORKBENCH_MODEL_ROLES) {
-        const override = asModelOverride(raw?.[role])
-        if (override) result[role] = override
-    }
-    return result
+function queuedOverrides(raw: Record<string, unknown> | null): ModelOverrides {
+    return modelOverridesOf(raw)
 }
 
 /**

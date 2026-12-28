@@ -77,6 +77,7 @@ vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 import { getWorkbench, implement, setWorkbenchModel, startWorkbench } from '@/features/agentic/server/workflow'
+import { taskEpicModels } from '@/features/epics/server/model-overrides'
 import * as adversaryHook from '@/features/adversarial-agent/server/workflow-hook'
 
 /** Mock global do Agente Adversário (`__tests__/setup.ts`): inativo por padrão. */
@@ -129,8 +130,12 @@ const settings = {
   },
 }
 
+/** Modelos por etapa do épico da tarefa (mock global em `__tests__/setup.ts`: nenhum por padrão). */
+const epicOf = vi.mocked(taskEpicModels)
+
 beforeEach(() => {
   vi.clearAllMocks()
+  epicOf.mockResolvedValue({})
   adversary.adversaryApplies.mockResolvedValue(false)
   adversary.adversaryAgent.mockResolvedValue(null)
   model.docs.length = 0
@@ -246,6 +251,63 @@ describe('trocar o modelo na mesa', () => {
     const wb = await workbench()
     mocks.loadCentral.mockRejectedValueOnce(new Error('central excluída'))
     expect((await getWorkbench(wb._id)).models).toBeNull()
+  })
+})
+
+describe('modelos do épico (OPE-292)', () => {
+  const EPIC = { model: 'openai/gpt-5', variant: 'high' }
+
+  it('o turno usa o modelo do épico; a troca da mesa vence e voltar ao padrão volta ao épico', async () => {
+    epicOf.mockResolvedValue({ implementation: EPIC, pr: EPIC })
+    const wb = await workbench({ modelOverrides: { pr: { model: 'openai/o3', variant: null } } })
+    expect((await getWorkbench(wb._id)).models).toMatchObject({ implementation: { ...EPIC, overridden: false, source: 'epic' }, pr: { model: 'openai/o3', source: 'workbench', inherited: EPIC, inheritedSource: 'epic' } })
+    await implement(wb._id)
+    await waitForStage('pr_open')
+    expect(agentOf('implementing')).toEqual({ agent: 'build', ...EPIC })
+    expect(agentOf('opening_pr')).toEqual({ agent: 'build', model: 'openai/o3', variant: null })
+
+    const back = await setWorkbenchModel(wb._id, { role: 'pr', model: null, variant: null })
+    expect(back.models?.pr).toMatchObject({ ...EPIC, overridden: false, source: 'epic' })
+    expect(mocks.publish).toHaveBeenCalledWith(wb._id, expect.objectContaining({ message: 'Modelo do Pull Request voltou ao modelo do épico (openai/gpt-5 (high)): vale a partir do próximo turno.' }))
+  })
+
+  it('trocar no épico com o agente respondendo não muda o turno atual: vale a partir do próximo', async () => {
+    const wb = await workbench()
+    mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string }) => {
+      if (request.stage !== 'implementing') return succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```')
+      epicOf.mockResolvedValue({ implementation: EPIC, pr: EPIC })
+      return succeeded('ok')
+    })
+    await implement(wb._id)
+    await waitForStage('pr_open')
+    expect(agentOf('implementing')).toEqual({ agent: 'build', model: 'anthropic/sonnet', variant: null })
+    expect(agentOf('opening_pr')).toEqual({ agent: 'build', ...EPIC })
+  })
+
+  it('o fallback do papel continua atrás do modelo do épico', async () => {
+    epicOf.mockResolvedValue({ implementation: EPIC })
+    mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [{ model: 'google/gemini', variant: null }] } } } })
+    mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string; agent: { model: string } }) => {
+      if (request.agent.model === EPIC.model) return { outcome: 'failed', text: '', message: 'limite de uso', costUsd: 0, durationMs: 1, failure: 'model' }
+      return request.stage === 'opening_pr' ? succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```') : succeeded('ok')
+    })
+    const wb = await workbench()
+    await implement(wb._id)
+    await waitForStage('pr_open')
+    expect(mocks.runTurn.mock.calls.filter(([, request]) => request.stage === 'implementing').map(([, request]) => request.agent.model)).toEqual(['openai/gpt-5', 'google/gemini'])
+  })
+
+  it('sem conseguir ler o épico, a etapa falha com o motivo em vez de rodar com o modelo da central', async () => {
+    const wb = await workbench()
+    let reads = 0
+    // A primeira leitura é a da ação; a do início do turno é a que falha.
+    epicOf.mockImplementation(async () => {
+      if (++reads > 1) throw new Error('banco fora do ar')
+      return {}
+    })
+    await implement(wb._id)
+    await vi.waitFor(() => expect(model.docs[0]).toMatchObject({ stage: 'implementing', runState: 'failed', error: 'banco fora do ar' }))
+    expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 })
 

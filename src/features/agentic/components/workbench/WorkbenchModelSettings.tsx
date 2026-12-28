@@ -14,8 +14,8 @@ const HIDDEN_STAGES: readonly WorkbenchDto["stage"][] = ["finishing", "done"]
 /**
  * Modelo da mesa na barra inferior: o texto do modelo e da variante em uso na etapa atual (na
  * revisão adversária, o do Agente Adversário, com a troca desta mesa — OPE-187) e um botão de
- * configuração que abre o popover com o modelo de cada etapa (mesa > central > padrão global; no
- * Refinamento e no Agente Adversário, mesa > aba do agente). Oculto em Concluindo e Concluída e quando a
+ * configuração que abre o popover com o modelo de cada etapa (mesa > épico > central > padrão global; no
+ * Refinamento e no Agente Adversário, mesa > épico > aba do agente). Oculto em Concluindo e Concluída e quando a
  * central não pôde ser lida.
  */
 export function WorkbenchModelSettings({ workbench, buttonClassName }: { workbench: WorkbenchDto; buttonClassName?: string }) {

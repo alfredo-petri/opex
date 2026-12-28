@@ -9,6 +9,8 @@ import { centralLogger } from "./log"
 import { activeRunId } from "../logic"
 import { refinementTurnAgent, workbenchTurnAgent } from "./models"
 import { loadAgenticSettings } from "./settings"
+import { heldTurnAgent } from "./turn-agent"
+import { taskEpicModels } from "@/features/epics/server/model-overrides"
 
 /**
  * Controle de horas agêntico: mantém o apontamento (período de trabalho) de uma mesa em sincronia
@@ -45,7 +47,12 @@ export async function syncWorkbenchTimer(workbenchId: string): Promise<void> {
             return
         }
         const role = STAGE_ROLE[doc.stage as WorkbenchStage] ?? "planning"
-        const agent = refining ? await refinementTurnAgent(doc) : workbenchTurnAgent((await loadAgenticSettings()).settings, (await loadCentral(doc.centralId)).config, doc, role)
+        const configuredAgent = async () => {
+            const epic = await taskEpicModels(doc.taskId)
+            return refining ? refinementTurnAgent(doc, epic) : workbenchTurnAgent((await loadAgenticSettings()).settings, (await loadCentral(doc.centralId)).config, doc, role, epic)
+        }
+        // Vale o modelo com que a etapa começou: uma troca durante o turno só entra no próximo.
+        const agent = heldTurnAgent(activeRunId(doc), doc.stage) ?? (await configuredAgent())
         await beginWorkPeriod({ taskId: doc.taskId, workbenchId, stage: doc.stage, agent: agent.agent, model: agent.model, description: descriptionFor(doc.stage) }, actorId())
         await touchWorkPeriod(workbenchId, { stage: doc.stage, agent: agent.agent, model: agent.model, description: descriptionFor(doc.stage) })
     } catch (error) {

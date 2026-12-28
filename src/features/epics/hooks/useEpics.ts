@@ -21,6 +21,7 @@ import type { EpicDetailDto, EpicListDto, EpicSummaryDto, EpicUpdatedEvent, Task
 export { EPICS_QUERY_KEY }
 export const epicListKey = [EPICS_QUERY_KEY, "list"] as const
 export const epicDetailKey = (id: string) => [EPICS_QUERY_KEY, "detail", id] as const
+export const epicModelsKey = (id: string) => [EPICS_QUERY_KEY, "models", id] as const
 export const epicOperationKey = (key: string) => [EPICS_QUERY_KEY, "operation", key] as const
 export const taskDependenciesKey = (taskId: string) => [EPICS_QUERY_KEY, "dependencies", taskId] as const
 
@@ -61,7 +62,9 @@ export function useEpicsRealtime(): void {
         const onEpic = (event: EpicUpdatedEvent) => {
             void queryClient.invalidateQueries({ queryKey: epicListKey })
             void queryClient.invalidateQueries({ queryKey: [EPICS_QUERY_KEY, "operation"] })
-            if (event?.epicId) void queryClient.invalidateQueries({ queryKey: epicDetailKey(event.epicId) })
+            if (!event?.epicId) return
+            void queryClient.invalidateQueries({ queryKey: epicDetailKey(event.epicId) })
+            void queryClient.invalidateQueries({ queryKey: epicModelsKey(event.epicId) })
         }
         const onDependencies = (event: TaskDependenciesUpdatedEvent) => {
             void queryClient.invalidateQueries({ queryKey: epicListKey })

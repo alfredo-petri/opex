@@ -67,6 +67,20 @@ export function asModelOverride(value: unknown): ModelOverride | null {
     return { model, variant: typeof variant === "string" && variant ? variant : null }
 }
 
+/** Modelos por papel definidos num nível (mesa ou épico); papel ausente = herda do nível acima. */
+export type ModelOverrides = Partial<Record<WorkbenchModelRole, ModelOverride>>
+
+/** Mapa salvo (mesa ou épico) → só os papéis conhecidos com modelo válido. */
+export function modelOverridesOf(raw: unknown): ModelOverrides {
+    const saved = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+    const result: ModelOverrides = {}
+    for (const role of WORKBENCH_MODEL_ROLES) {
+        const override = asModelOverride(saved[role])
+        if (override) result[role] = override
+    }
+    return result
+}
+
 /**
  * Origem do modelo de um papel sem troca na mesa: `central` quando a central personaliza o modelo
  * do papel (mesma regra de `resolveAgent`: só o modelo próprio da central substitui o padrão) e
@@ -97,7 +111,7 @@ const choiceOf = (agent: AgentConfig) => ({ model: agent.model, variant: agent.m
 
 /**
  * Modelo efetivo de um papel para a tela: o do papel ou o trocado, com o valor herdado (sem a troca)
- * e a origem. `source`/`overrideSource` seguem a precedência fork > mesa > central > global.
+ * e a origem. `source`/`overrideSource` seguem a precedência fork > mesa > épico > central > global.
  */
 export function toModelChoice(base: AgentConfig, override: ModelOverride | null, baseSource?: ModelSourceDto, overrideSource: ModelSourceDto = "workbench"): ModelChoiceDto {
     const effective = applyModelOverride(base, override)
@@ -110,20 +124,26 @@ export function toModelChoice(base: AgentConfig, override: ModelOverride | null,
 }
 
 /**
- * Modelos da etapa inicial da mesa (antes de ela existir): central/global com as trocas escolhidas
+ * Modelos da etapa inicial da mesa (antes de ela existir): épico/central/global com as trocas escolhidas
  * na tela. Usa a mesma regra do servidor (`toModelChoice`) para o texto e o popover; `overrides` é o
  * rascunho local, que só é gravado quando a mesa abre (OPE-134).
  */
 export function draftWorkbenchModels(
     settings: AgenticSettings,
     config: Pick<CentralConfig, "agents">,
-    overrides: Partial<Record<WorkbenchModelRole, ModelOverride>>,
+    overrides: ModelOverrides,
+    epic: ModelOverrides,
     refiner: RefinerAgent | null = null,
     adversary: AdversaryAgent | null = null,
 ): WorkbenchModelsDto {
     // O "Agente Adversário" só entra quando a revisão adversária se aplica à mesa (OPE-187).
     const roles = WORKBENCH_MODEL_ROLES.filter((role) => role !== "adversarial" || adversary)
-    return Object.fromEntries(roles.map((role) => [role, toModelChoice(roleBaseAgent(settings, config, role, refiner, adversary), overrides[role] ?? null, roleModelSource(config, role))])) as WorkbenchModelsDto
+    return Object.fromEntries(
+        roles.map((role) => {
+            const inherited = inheritedRoleAgent(settings, config, role, epic, refiner, adversary)
+            return [role, toModelChoice(inherited.agent, overrides[role] ?? null, inherited.source)]
+        }),
+    ) as WorkbenchModelsDto
 }
 
 /** Modelo do Agente Refinador (aba própria em Integrações › IA): base do papel "Refinamento" da mesa. */
@@ -156,6 +176,23 @@ export function roleModelSource(config: Pick<CentralConfig, "agents">, role: Wor
     if (role === "refinement") return "refiner"
     if (role === "adversarial") return "adversary"
     return modelSource(config, role)
+}
+
+/**
+ * Agente que a mesa herda num papel, com a origem (OPE-292): o modelo do épico vence o da central, o global e a
+ * aba do agente; o agente e os fallbacks continuam os da base. É a única regra da camada do épico: turno, tela,
+ * fork, refinamento e adversário passam por aqui (`epic` vazio = tarefa sem épico ou épico que só herda).
+ */
+export function inheritedRoleAgent(
+    settings: AgenticSettings,
+    config: Pick<CentralConfig, "agents">,
+    role: WorkbenchModelRole,
+    epic: ModelOverrides,
+    refiner: RefinerAgent | null = null,
+    adversary: AdversaryAgent | null = null,
+): { agent: AgentConfig; source: ModelSourceDto } {
+    const override = epic[role] ?? null
+    return { agent: applyModelOverride(roleBaseAgent(settings, config, role, refiner, adversary), override), source: override ? "epic" : roleModelSource(config, role) }
 }
 
 /**

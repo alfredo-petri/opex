@@ -292,7 +292,7 @@ sem pedido explícito.
   em `private-app` a cada gravação persistida; a aba do mural entrega os dados novos ao iframe sem recarregá-lo e
   recarrega no layout novo. OPE-256: `routine-mural-deleted` (`{ id }`, a aba some de todos os agentes) e
   `routine-murals-reordered` (`{ agentId }`, ordem das abas de um agente) em `private-app` (ver `aicontext/modules/murals.md`).
-- Épicos e dependências (OPE-272): `epic-updated` (`{ epicId, change }`) em `private-app` ao criar, editar, vincular, concluir,
+- Épicos e dependências (OPE-272): `epic-updated` (`{ epicId, change }`) em `private-app` ao criar, editar, trocar os modelos (`change: "models"`), vincular, concluir,
   reabrir, arquivar ou sincronizar um épico, e `task-dependencies-updated` (`{ taskIds }`) quando dependências, exceções ou
   provas de entrega mudam (ver `aicontext/modules/epics.md`).
 - Execução de épicos (OPE-274): `epic-execution-updated` (`{ epicId, kind, key? }`) em `private-app` a cada decisão da execução

@@ -14,7 +14,7 @@ const FORK_HIDDEN_ROLES = ["adversarial"] as const
 /**
  * Modelo do fork na barra do fork: texto do modelo/variante em uso e o botão de configuração com o
  * mesmo popover da mesa, começando por "Este fork" (troca só deste fork) e seguido das etapas da
- * mesa (inclusive o Fork da mesa, base de todos os forks dela; sem o Agente Adversário). Precedência: fork > mesa > central > global.
+ * mesa (inclusive o Fork da mesa, base de todos os forks dela; sem o Agente Adversário). Precedência: fork > mesa > épico > central > global.
  */
 export function ForkModelSettings({ workbench, fork, buttonClassName }: { workbench: WorkbenchDto; fork: ForkDto; buttonClassName?: string }) {
     const models = useAiModels("opencode")

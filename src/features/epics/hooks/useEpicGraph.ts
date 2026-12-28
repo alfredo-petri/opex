@@ -8,12 +8,13 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import { appChannel } from "@/lib/pusher/channel-names"
 import { AGENTIC_UPDATED_EVENT } from "@/features/agentic/constants"
 import { agenticKey } from "@/features/agentic/hooks/useAgentic"
-import { workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
+import { changesEpicModels, workbenchEventTarget } from "@/features/agentic/realtime-invalidation"
 import { TASK_COLUMNS_UPDATED_EVENT, TASKS_UPDATED_EVENT } from "@/features/tasks/constants"
 import { EPIC_UPDATED_EVENT, EPICS_QUERY_KEY, TASK_DEPENDENCIES_UPDATED_EVENT } from "../constants"
 import { EPIC_EXECUTION_UPDATED_EVENT } from "../execution/constants"
 import { PROGNOSTIC_MONITOR_EVENT } from "@/features/prognostic-agent/monitor/constants"
 import { isActiveStatus, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_RUN_EVENT } from "@/features/prognostic-agent/constants"
+import type { EpicUpdatedEvent } from "../types"
 import type { EpicGalleryDto, EpicGraphDto } from "../graph/types"
 
 /** Galeria e grafo de épicos: consultas e tempo real. */
@@ -73,7 +74,11 @@ export function useEpicGraphRealtime(enabled = true): void {
             workbenches.set(taskId ?? "", taskId ? agenticKey("workbench", taskId) : agenticKey("workbench"))
             refresh()
         }
-        const handlers = EVENTS.map((event) => [event, event === AGENTIC_UPDATED_EVENT ? refreshWorkbench : refresh] as const)
+        const refreshEpic = (event: EpicUpdatedEvent) => {
+            if (changesEpicModels(event)) workbenches.set("", agenticKey("workbench"))
+            refresh()
+        }
+        const handlers = EVENTS.map((event) => [event, event === AGENTIC_UPDATED_EVENT ? refreshWorkbench : event === EPIC_UPDATED_EVENT ? refreshEpic : refresh] as const)
         for (const [event, handler] of handlers) channel.bind(event, handler)
         return () => {
             if (timer) clearTimeout(timer)

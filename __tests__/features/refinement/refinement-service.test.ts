@@ -115,6 +115,7 @@ vi.mock('@/features/refinement/server/workbench-link', () => ({
     delegateToWorkbench: mocks.delegate,
 }))
 
+import { taskEpicModels } from '@/features/epics/server/model-overrides'
 import { closeRefinement, continueRefinement, exhaustRefinementRestart, getRefinementState, interruptRefinement, markLostRefinement, queueRefinementStart, reconnectRefinement, recoverRefinement, releaseRefinementSession, replyRefinementForm, sendRefinementMessage, startRefinement } from '@/features/refinement/server/service'
 
 beforeEach(() => {
@@ -687,6 +688,23 @@ describe('refinamento na mesa de trabalho (OPE-137)', () => {
         await startRefinement('t1', { fromWorkbench: true })
         await vi.waitFor(() => expect(mocks.run).toHaveBeenCalled())
         expect((mocks.run.mock.calls[0]![1] as { agent: unknown }).agent).toEqual({ agent: null, model: 'openai/gpt-5', variant: 'high' })
+    })
+
+    it.each([
+        ['sem mesa: o do épico', null, 'epic/refiner'],
+        ['mesa sem troca: o do épico', { id: 'w1', centralId: 'a'.repeat(24), stage: 'refining', refinementModel: null }, 'epic/refiner'],
+        ['mesa com troca: o da mesa', { id: 'w1', centralId: 'a'.repeat(24), stage: 'refining', refinementModel: { model: 'openai/gpt-5', variant: null } }, 'openai/gpt-5'],
+    ])('OPE-292: modelo do refinamento de tarefa em épico — %s', async (_name, link, expected) => {
+        vi.mocked(taskEpicModels).mockResolvedValue({ refinement: { model: 'epic/refiner', variant: null } })
+        try {
+            mocks.link = link
+            mocks.run.mockReturnValue(new Promise(() => undefined))
+            await startRefinement('t1', { fromWorkbench: true })
+            await vi.waitFor(() => expect(mocks.run).toHaveBeenCalled())
+            expect((mocks.run.mock.calls[0]![1] as { agent: { model: string } }).agent.model).toBe(expected)
+        } finally {
+            vi.mocked(taskEpicModels).mockResolvedValue({})
+        }
     })
 
     it('concluído com a mesa em Refinando: a sessão fica para o Continuar refinamento', async () => {

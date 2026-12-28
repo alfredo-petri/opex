@@ -5,6 +5,7 @@ import type { ModelSourceDto } from "../../types"
 export const MODEL_SOURCE_LABELS: Record<ModelSourceDto, string> = {
     fork: "trocado neste fork",
     workbench: "definido nesta mesa",
+    epic: "do épico",
     central: "da central",
     global: "do padrão global",
     refiner: "do Agente Refinador",

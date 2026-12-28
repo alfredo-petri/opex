@@ -1,4 +1,4 @@
-import { AlertTriangle, Archive, ArrowRightLeft, CheckCircle2, CircleDot, ClipboardCheck, FilePlus2, Flag, GitBranch, GitPullRequest, History, Link2, ListOrdered, Lock, MessageCircleQuestion, MonitorPlay, Palette, PanelsTopLeft, Play, Plus, RefreshCw, RotateCcw, SlidersHorizontal, SquareArrowOutUpRight, Unlink, Wand2, Workflow, type LucideIcon } from "lucide-react"
+import { AlertTriangle, Archive, ArrowRightLeft, CheckCircle2, CircleDot, ClipboardCheck, FilePlus2, Flag, GitBranch, GitPullRequest, History, Link2, ListOrdered, Lock, MessageCircleQuestion, MonitorPlay, Palette, PanelsTopLeft, Play, Plus, RefreshCw, RotateCcw, Settings2, SlidersHorizontal, SquareArrowOutUpRight, Unlink, Wand2, Workflow, type LucideIcon } from "lucide-react"
 import type { GraphActionId } from "../../graph/actions"
 
 export const GRAPH_ACTION_ICONS: Record<GraphActionId, LucideIcon> = {
@@ -27,6 +27,7 @@ export const GRAPH_ACTION_ICONS: Record<GraphActionId, LucideIcon> = {
     unlink: Unlink,
     archive: Archive,
     "edit-epic": Palette,
+    "epic-models": Settings2,
     "sync-epic": RefreshCw,
     "conclude-epic": CheckCircle2,
     "reopen-epic": RotateCcw,

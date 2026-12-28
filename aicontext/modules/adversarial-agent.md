@@ -79,7 +79,8 @@ desvios e o desvio pendente para em `sentinel_blocked` antes do Adversário (`mo
 - Agente, modelo, variante e **modelos de fallback** da configuração (`runWithFallback` da mesa);
   tempo máximo configurável. O modelo da aba é o **padrão**: cada mesa pode trocá-lo (modelo e variante) na
   seção **Agente Adversário** do popover "Modelos por etapa" (OPE-187, `modelOverrides.adversarial`,
-  `AdversaryRoundInput.modelOverride`), a partir da próxima rodada; agente e fallbacks continuam os da aba (ver
+  `AdversaryRoundInput.modelOverride`), a partir da próxima rodada; sem troca na mesa, vale o do épico da
+  tarefa (OPE-292); agente e fallbacks continuam os da aba (ver
   `modules/agentic-dev.md`, "Trocar o modelo na mesa e no fork"). **Cota/limite do provedor (OPE-181)**: o turno leva
   `providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY`; com 429/cota e o `retry-after` acima de 60 s (ou na 3ª
   tentativa), desiste em segundos e o próximo modelo assume na mesma sessão, com o aviso na saída

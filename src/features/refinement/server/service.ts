@@ -10,6 +10,7 @@ import { listOpencodeSkillsAt, type SkillListAt } from "@nandobfer/integracoes/m
 import type { TaskRefinementSettings } from "@/features/ai/schemas"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { loggerFor } from "@/lib/logger"
+import { measureModelTurn } from "@/lib/telemetry/model-turns"
 import { getLocalUser } from "@/lib/local-user"
 import { parseCentralConfig } from "@/features/agentic/logic"
 import { asReconnectOutcome, type ReconnectOutcome } from "@/features/agentic/reconnect"
@@ -20,6 +21,7 @@ import { requestRestartRecovery, restartRecoveryEnabled, runObserver, shareRecon
 import { currentRunOwner } from "@/lib/process-id"
 import { deliverLiveMessage, liveChatEnabled } from "@/features/agentic/server/live-chat"
 import { fallbackNotice, runWithFallback } from "@/features/agentic/server/model-fallback"
+import { holdTurnAgent, releaseTurnAgent } from "@/features/agentic/server/turn-agent"
 import type { FormReplyInput, PermissionReplyInput } from "@/features/agentic/schemas"
 import type { WorkbenchEventPayload } from "@/features/agentic/types"
 import {
@@ -33,6 +35,7 @@ import {
     tryMarkWorkbenchActive,
 } from "@/features/agentic/server/hub"
 import { EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "@/features/epics/constants"
+import { taskEpicModels } from "@/features/epics/server/model-overrides"
 import { getTask } from "@/features/tasks/server/service"
 import { updateTask } from "@/features/tasks/server/service"
 import { availabilityOfTaskRefinement, loadTaskRefinementSettings } from "@/features/ai/server/settings"
@@ -437,11 +440,16 @@ async function executeTurn(id: string, text: string, controller: AbortController
     const central = await resolveCentral(task)
     const client = await getOpencodeClient()
     const attach = options.attach === true
-    // "Modelo do Refinamento" trocado na mesa (OPE-137): vale para os turnos enquanto a mesa refina.
-    const link = await linkedWorkbench(doc.taskId)
-    const override = inRefinementStage(link) ? link.refinementModel : null
-    // Fallbacks do Agente Refinador (OPE-181): com a troca da mesa, o modelo trocado vira o principal e a lista continua atrás dele.
+    // "Modelo do Refinamento" trocado na mesa (OPE-137): vale para os turnos enquanto a mesa refina. Sem ele, vale o do
+    // épico da tarefa, com ou sem mesa (OPE-292).
+    const [link, epic] = await Promise.all([linkedWorkbench(doc.taskId), taskEpicModels(doc.taskId)])
+    const chosen = inRefinementStage(link) ? link.refinementModel : null
+    const override = chosen ?? epic.refinement ?? null
+    const origin = chosen ? "workbench" : override ? "epic" : "refiner"
+    // Fallbacks do Agente Refinador (OPE-181): com a troca da mesa ou do épico, o modelo trocado vira o principal e a lista continua atrás dele.
     const agent = { agent: settings.agent, model: override?.model ?? settings.model, variant: override ? override.variant : settings.variant, fallbacks: settings.fallbacks ?? [] }
+    // O apontamento de horas da mesa em "Refinando" segue o modelo deste turno até o fim.
+    holdTurnAgent(id, "refining", agent)
     // Reconectar acompanha a sessão existente; um turno normal (re)usa a gravada ou cria uma nova.
     const directory = doc.sessionDirectory ?? central.directory
     const sessionId = attach ? (doc.sessionId as string) : await ensureSession(client, doc, directory)
@@ -470,42 +478,47 @@ async function executeTurn(id: string, text: string, controller: AbortController
         const attachThisTurn = attach && attempt === 0
         log.info({ refinementId: id, agent: agent.agent, model: agent.model, attempt, attach: attachThisTurn }, `${REFINEMENT_STAGE_LABEL} ${doc.taskCode}: turno iniciado`)
         let tries = 0
-        result = await runWithFallback(
-            agent,
-            attachThisTurn ? "" : prompt,
-            (turnAgent, body) =>
-                runAgentTurn(
-                    client,
+        result = await measureModelTurn(
+            { role: "refinement", origin },
+            () =>
+                runWithFallback(
+                    agent,
+                    attachThisTurn ? "" : prompt,
+                    (turnAgent, body) =>
+                        runAgentTurn(
+                            client,
+                            {
+                                id,
+                                sessionId,
+                                stage: REFINEMENT_STAGE_LABEL,
+                                title: REFINEMENT_STAGE_LABEL,
+                                agent: turnAgent,
+                                text: body,
+                                // Os anexos vão só na primeira mensagem (a retomada com o fallback já os tem na sessão).
+                                ...(attempt === 0 && tries++ === 0 && attachments.files.length ? { files: attachments.files } : {}),
+                                timeoutMs: TURN_TIMEOUT_MS,
+                                signal: controller.signal,
+                                attach: attachThisTurn,
+                                ...(attachThisTurn ? { startedAt } : {}),
+                                consumption: { origin: REFINEMENT_CONSUMPTION_ORIGIN, subject: doc.taskId },
+                                providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY,
+                            },
+                            { ...hooks, publish, onAttached: options.onAttached },
+                        ),
                     {
-                        id,
-                        sessionId,
-                        stage: REFINEMENT_STAGE_LABEL,
-                        title: REFINEMENT_STAGE_LABEL,
-                        agent: turnAgent,
-                        text: body,
-                        // Os anexos vão só na primeira mensagem (a retomada com o fallback já os tem na sessão).
-                        ...(attempt === 0 && tries++ === 0 && attachments.files.length ? { files: attachments.files } : {}),
-                        timeoutMs: TURN_TIMEOUT_MS,
                         signal: controller.signal,
+                        // Reconectar acompanha a execução existente: nunca troca de modelo.
                         attach: attachThisTurn,
-                        ...(attachThisTurn ? { startedAt } : {}),
-                        consumption: { origin: REFINEMENT_CONSUMPTION_ORIGIN, subject: doc.taskId },
-                        providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY,
+                        onSwitch: (change) => {
+                            // A especificação sai só do texto da tentativa que concluir.
+                            accumulated.text = ""
+                            const notice = fallbackNotice(change)
+                            log.warn({ refinementId: id, from: change.from.model, to: change.to.model, index: change.index, total: change.total, reason: change.reason }, `[refinement] ${notice}`)
+                            publish({ type: "notice", level: "warn", message: `Agente Refinador: ${notice}` })
+                        },
                     },
-                    { ...hooks, publish, onAttached: options.onAttached },
                 ),
-            {
-                signal: controller.signal,
-                // Reconectar acompanha a execução existente: nunca troca de modelo.
-                attach: attachThisTurn,
-                onSwitch: (change) => {
-                    // A especificação sai só do texto da tentativa que concluir.
-                    accumulated.text = ""
-                    const notice = fallbackNotice(change)
-                    log.warn({ refinementId: id, from: change.from.model, to: change.to.model, index: change.index, total: change.total, reason: change.reason }, `[refinement] ${notice}`)
-                    publish({ type: "notice", level: "warn", message: `Agente Refinador: ${notice}` })
-                },
-            },
+            (turn) => turn,
         )
         textOut = result.text || accumulated.text
         await flushWorkbenchEvents(id)
@@ -589,6 +602,7 @@ async function launchTurn(id: string, text: string, options: LaunchOptions = {})
         })
         .finally(() => {
             clearWorkbenchActive(id, controller)
+            releaseTurnAgent(id)
             void publishRefinement(doc.taskId)
         })
 }
@@ -945,6 +959,7 @@ async function launchAttachTurn(id: string, doc: ITaskRefinement): Promise<void>
         },
         onEnd: () => {
             clearWorkbenchActive(id, controller)
+            releaseTurnAgent(id)
             void publishRefinement(doc.taskId)
         },
     })

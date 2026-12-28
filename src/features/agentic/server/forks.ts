@@ -10,6 +10,8 @@ import {validationPermissions,validationPrompt} from '../validation-policy'
 import {verificationSettings} from '../verification'
 import { getLocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
+import { measureModelTurn } from "@/lib/telemetry/model-turns"
+import { taskEpicModels } from "@/features/epics/server/model-overrides"
 import {
     AGENTIC_AUDIT_FORK,
     AGENTIC_CONSUMPTION_ORIGIN,
@@ -70,7 +72,7 @@ import { claimAgenticFiles, deleteForkFiles, fileDtosFor, fileIdsOf, liveAttachm
 import { agenticDownloadDir, withAttachmentsSection } from "../files"
 import { governingPlan, withWorkbenchContext } from "../workbench-context"
 import { syncWorkbenchContext } from "./workbench-context"
-import { describeModel, forkBaseAgent, forkModel, toModelChoice, validatedModelOverride } from "./models"
+import { describeModel, forkBaseAgent, forkModel, forkModelChoice, toModelChoice, validatedModelOverride } from "./models"
 import { fallbackNotice, runWithFallback } from "./model-fallback"
 import { deleteWorkbenchSession } from "./session-cleanup"
 import { agenticAvailability, loadAgenticSettings } from "./settings"
@@ -423,9 +425,10 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
     if (!fork.sessionId) throw new Error("O fork não tem uma sessão do OpenCode")
     const { config } = await loadCentral(fork.centralId)
     const { settings } = await loadAgenticSettings()
+    const [workbench, epic] = await Promise.all([workbenchModelOverrides(fork.workbenchId), taskEpicModels(fork.taskId)])
     // Agente do turno pelo modo atual (Plan = `plan`); modelo e variante: troca deste fork > Fork da mesa >
-    // central > global (relidos a cada mensagem, inclusive na consolidação do resumo).
-    const configured = applyModelOverride(forkBaseAgent(settings, config, await workbenchModelOverrides(fork.workbenchId)), asModelOverride(fork.modelOverride))
+    // épico > central > global (relidos a cada mensagem, inclusive na consolidação do resumo).
+    const configured = applyModelOverride(forkBaseAgent(settings, config, workbench, epic), asModelOverride(fork.modelOverride))
     const agent = { ...configured, agent: forkTurnAgent(effectiveForkMode(fork.mode, fork.readOnly), configured.agent) }
     const client = await getOpencodeClient()
     const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(id, event)
@@ -436,25 +439,30 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
     if(editable && client.session?.update)await client.session.update({sessionID:sessionId,permissions:restricted?validationPermissions():[]})
     log.info({ forkId: id, workbenchId: fork.workbenchId, agent: agent.agent, model: agent.model, attach }, `Fork ${fork.number} ${fork.taskCode}: turno iniciado`)
     // Modelo/provedor falhou: segue com os modelos de fallback do papel Fork da conversa (só nesta mensagem).
-    const result = await runWithFallback(
-        agent,
-        restricted?validationPrompt(text,'fork'):text,
-        (attempt, prompt) =>
-            runAgentTurn(
-                client,
-                { id, sessionId, stage: "fork", title: `Fork ${fork.number}`, agent: attempt, text: prompt, timeoutMs: TURN_TIMEOUT_MS, signal: controller.signal, consumption: { origin: AGENTIC_CONSUMPTION_ORIGIN, subject: fork.workbenchId }, files, providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY, ...(attach ? { attach, startedAt: new Date(fork.turnStartedAt ?? 0).getTime() } : {}) },
-                { ...turnHooks(fork), publish, onAttached: options.onAttached },
+    const result = await measureModelTurn(
+        { role: "fork", origin: forkModelChoice(settings, config, workbench, fork, epic).source },
+        () =>
+            runWithFallback(
+                agent,
+                restricted?validationPrompt(text,'fork'):text,
+                (attempt, prompt) =>
+                    runAgentTurn(
+                        client,
+                        { id, sessionId, stage: "fork", title: `Fork ${fork.number}`, agent: attempt, text: prompt, timeoutMs: TURN_TIMEOUT_MS, signal: controller.signal, consumption: { origin: AGENTIC_CONSUMPTION_ORIGIN, subject: fork.workbenchId }, files, providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY, ...(attach ? { attach, startedAt: new Date(fork.turnStartedAt ?? 0).getTime() } : {}) },
+                        { ...turnHooks(fork), publish, onAttached: options.onAttached },
+                    ),
+                {
+                    signal: controller.signal,
+                    // Reconectar acompanha a execução existente: nunca troca de modelo.
+                    attach,
+                    resumeText: (reason, original) => `A resposta anterior não terminou (${reason}). Retome de onde parou e responda à mensagem abaixo.\n\n${original}`,
+                    onSwitch: (change) => {
+                        publish({ type: "notice", level: "warn", message: fallbackNotice(change) })
+                        log.warn({ forkId: id, from: change.from.model, to: change.to.model, reason: change.reason }, `Fork ${fork.number} ${fork.taskCode}: modelo de fallback`)
+                    },
+                },
             ),
-        {
-            signal: controller.signal,
-            // Reconectar acompanha a execução existente: nunca troca de modelo.
-            attach,
-            resumeText: (reason, original) => `A resposta anterior não terminou (${reason}). Retome de onde parou e responda à mensagem abaixo.\n\n${original}`,
-            onSwitch: (change) => {
-                publish({ type: "notice", level: "warn", message: fallbackNotice(change) })
-                log.warn({ forkId: id, from: change.from.model, to: change.to.model, reason: change.reason }, `Fork ${fork.number} ${fork.taskCode}: modelo de fallback`)
-            },
-        },
+        (turn) => turn,
     )
     await flushWorkbenchEvents(id)
     if (result.unattached) throw new AttachUnavailableError(result.message ?? undefined)
@@ -747,7 +755,7 @@ export async function lockFork(workbenchId: string, forkId: string): Promise<For
 }
 
 /**
- * Troca o modelo (e a variante) deste fork; `model: null` volta ao Fork da mesa (ou ao papel Fork da central/global).
+ * Troca o modelo (e a variante) deste fork; `model: null` volta ao Fork da mesa (ou ao papel Fork do épico/central/global).
  * Vale a partir da próxima mensagem (inclusive a consolidação do resumo); o modo não muda.
  */
 export async function setForkModel(workbenchId: string, forkId: string, input: ModelOverrideInput): Promise<ForkDto> {
@@ -755,7 +763,7 @@ export async function setForkModel(workbenchId: string, forkId: string, input: M
     if (!OPEN_FORK_STATUSES.includes(asForkStatus(fork.status))) throw new DomainError(409, "O fork não está mais em aberto: não é possível trocar o modelo", "FORK_INVALID_STATE")
     const override = await validatedModelOverride(input, "Modelo do fork")
     const { settings } = await loadAgenticSettings()
-    const base = forkBaseAgent(settings, (await loadCentral(fork.centralId)).config, await workbenchModelOverrides(workbenchId))
+    const base = forkBaseAgent(settings, (await loadCentral(fork.centralId)).config, await workbenchModelOverrides(workbenchId), await taskEpicModels(fork.taskId))
     const before = toModelChoice(base, asModelOverride(fork.modelOverride))
     const after = toModelChoice(base, override)
     const id = String(fork._id)

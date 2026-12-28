@@ -88,10 +88,10 @@ export interface SlotQueueDto {
 }
 
 /**
- * De onde vem o modelo efetivo: troca do fork, troca da mesa, central, Configurações Padrão (global),
+ * De onde vem o modelo efetivo: troca do fork, troca da mesa, épico da tarefa (OPE-292), central, Configurações Padrão (global),
  * Agente Refinador (papel Refinamento) ou Agente Adversário (papel de mesmo nome — OPE-187).
  */
-export type ModelSourceDto = "fork" | "workbench" | "central" | "global" | "refiner" | "adversary"
+export type ModelSourceDto = "fork" | "workbench" | "epic" | "central" | "global" | "refiner" | "adversary"
 
 /** Modelo efetivo de um papel na mesa ou no fork: o do papel (`overridden: false`) ou o trocado. */
 export interface ModelChoiceDto {
@@ -99,9 +99,9 @@ export interface ModelChoiceDto {
     model: string | null
     variant: string | null
     overridden: boolean
-    /** Valor sem a troca deste nível (na mesa: central/global; no fork: o Fork da mesa). */
+    /** Valor sem a troca deste nível (na mesa: épico/central/global; no fork: o Fork da mesa). */
     inherited?: { model: string | null; variant: string | null }
-    /** Origem do valor efetivo (precedência fork > mesa > central > global). */
+    /** Origem do valor efetivo (precedência fork > mesa > épico > central > global). */
     source?: ModelSourceDto
     /** Origem do valor herdado (o que vale ao voltar ao padrão). */
     inheritedSource?: ModelSourceDto

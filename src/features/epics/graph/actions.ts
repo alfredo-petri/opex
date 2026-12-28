@@ -19,6 +19,7 @@ export type GraphActionId =
     | "unlink"
     | "archive"
     | "edit-epic"
+    | "epic-models"
     | "sync-epic"
     | "conclude-epic"
     | "reopen-epic"
@@ -49,6 +50,7 @@ export const GRAPH_ACTION_LABELS: Record<GraphActionId, string> = {
     unlink: "Desvincular do épico",
     archive: "Arquivar tarefa",
     "edit-epic": "Editar o épico",
+    "epic-models": "Modelos por etapa",
     "sync-epic": "Sincronizar com o GitHub",
     "conclude-epic": "Concluir épico",
     "reopen-epic": "Retomar desenvolvimento",
@@ -117,6 +119,7 @@ export function nodeActions(node: GraphNodeDto, { epicActive, epicComplete = fal
             add("link-existing", "structure")
         }
         add("edit-epic", "epic")
+        add("epic-models", "epic")
         add("sync-epic", "epic")
         if (!epicActive) add("reopen-epic", "epic")
         else if (epicComplete) add("conclude-epic", "epic")

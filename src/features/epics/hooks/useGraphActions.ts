@@ -19,7 +19,7 @@ export type GraphDialog =
     | { type: "start" | "transfer" | "unlink" | "archive"; node: TaskNode }
     | { type: "create"; after: GraphNodeDto | null }
     | { type: "prerequisite"; node: GraphNodeDto }
-    | { type: "link" | "edit-epic" | "conclude-epic" | "reopen-epic" }
+    | { type: "link" | "edit-epic" | "epic-models" | "conclude-epic" | "reopen-epic" }
     | ExecutionDialog
     | { type: "connect"; source: GraphNodeDto; target: GraphNodeDto }
     | { type: "review" }
@@ -85,6 +85,7 @@ export function useGraphActions(input: GraphActionsInput): (key: string, action:
             case "link-existing":
                 return input.openDialog({ type: "link" })
             case "edit-epic":
+            case "epic-models":
             case "conclude-epic":
             case "reopen-epic":
                 return input.openDialog({ type: action })
