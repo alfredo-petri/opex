@@ -9,7 +9,7 @@ import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/p
 import type { ApiResponse } from "@/lib/types/api"
 import { buildsKey } from "@/features/agentic/hooks/useBuilds"
 import { EPIC_ENVIRONMENT_UPDATED_EVENT, isEnvironmentBusy } from "../branches/rules"
-import type { EnvironmentVariablesInput } from "../branches/schemas"
+import type { EnvironmentVariablesInput, StopEnvironmentInput } from "../branches/schemas"
 import type { BranchComparisonDto, EnvironmentVariablesDto, EpicBranchesDto, EpicBranchRepoDto, PublishReviewDto, SyncResultDto, SyncReviewDto } from "../branches/types"
 import { EPICS_QUERY_KEY } from "../constants"
 import { epicDetailKey, refreshEpics } from "./useEpics"
@@ -103,7 +103,7 @@ export function usePublishMutations(epicId: string) {
 
 export function useStopEnvironment(epicId: string, projectId: string) {
     const queryClient = useQueryClient()
-    return useMutation<EpicBranchesDto, unknown, { removeVolumes: boolean }>({
+    return useMutation<EpicBranchesDto, unknown, StopEnvironmentInput>({
         mutationFn: async (data) => unwrapApi((await api.delete<ApiResponse<EpicBranchesDto>>(`${repoPath(epicId, projectId)}/environment`, { data })).data),
         onSuccess: (data) => {
             queryClient.setQueryData(epicBranchesKey(epicId), data)

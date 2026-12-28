@@ -1,6 +1,7 @@
 import { z } from "zod"
-import { ENVIRONMENT_STATUS_LABELS, SYNC_STATUS_LABELS } from "@/features/epics/branches/rules"
+import { ENVIRONMENT_STATUS_LABELS, stopTargets, SYNC_STATUS_LABELS } from "@/features/epics/branches/rules"
 import type { EnvironmentVersionDto, EpicBranchesDto, PublishReviewDto, SyncReviewDto } from "@/features/epics/branches/types"
+import { formatDateTime } from "@/features/tasks/format"
 import { defineTool, OpexToolError } from "./define"
 import { resolveTask, taskRefSchema } from "./helpers"
 
@@ -14,7 +15,7 @@ const projectRef = z.string().describe("Projeto do repositório (projectId em ge
 const projectRefs = z.array(projectRef).min(1).max(20)
 const reviewToken = z.string().min(1).max(64)
 const epicIdOf = async (ref: string) => (await resolveTask(ref)).id
-const short = (sha: string) => sha.slice(0, 7)
+const short = (sha: string | null) => sha?.slice(0, 7) ?? null
 const codes = (items: readonly { code: string }[]) => items.map((item) => item.code)
 
 const slimVersion = (version: EnvironmentVersionDto) => ({ commit: short(version.sha), publishedAt: version.at, included: codes(version.deliveries), notIncluded: codes(version.pending) })
@@ -34,6 +35,7 @@ const slimStatus = ({ blocked, repos }: EpicBranchesDto) => ({
                   status: ENVIRONMENT_STATUS_LABELS[environment.status],
                   ...(environment.url ? { url: environment.url } : {}),
                   ...(environment.published ? { running: slimVersion(environment.published) } : {}),
+                  revision: environment.revision,
                   outdated: environment.outdated,
                   offline: environment.offline,
                   ...(environment.warnings.length ? { sharedWithProduction: environment.warnings } : {}),
@@ -67,6 +69,17 @@ async function reviewedPublish({ epic, projectIds, preview }: { epic: string; pr
     if (blocked.length) throw new OpexToolError(blocked.map((repo) => `${repo.projectName}: ${repo.blockers.join(" ")}`).join(" "))
     return { epicId, review }
 }
+
+async function seenEnvironment({ epic, projectId, revision }: { epic: string; projectId: string; revision: string }) {
+    const { getEpicBranches } = await import("@/features/epics/server/environment/view")
+    const repo = (await getEpicBranches(await epicIdOf(epic))).repos.find((item) => item.projectId === projectId)
+    if (!repo?.environment) throw new OpexToolError("Não há ambiente de teste para encerrar neste repositório.")
+    if (repo.environment.revision !== revision) throw new OpexToolError("O ambiente mudou depois da consulta. Rode get_epic_test_status de novo.")
+    return { projectName: repo.projectName, environment: repo.environment }
+}
+
+const stopSummary = ({ epic, removeVolumes }: { epic: string; removeVolumes?: boolean }, { projectName, environment }: Awaited<ReturnType<typeof seenEnvironment>>) =>
+    `Encerrar o ambiente de teste do épico ${epic} em ${projectName}${removeVolumes ? " e apagar os volumes de teste dele" : ""}. ${stopTargets(environment, formatDateTime).join(". ")}.`
 
 const sharedOf = (review: PublishReviewDto) => [...new Set(review.repos.flatMap((repo) => repo.sharedVariables))]
 
@@ -168,13 +181,13 @@ export const epicBranchConfirmedTools = [
         group: "epics",
         label: "Encerrar ambiente de teste do épico",
         risk: "destructive",
-        description: "Derruba o ambiente de teste do épico num repositório e libera a porta. A branch do épico, as variáveis e o banco de teste externo ficam. removeVolumes apaga também os volumes criados por ele.",
-        input: z.object({ epic: epicRef, projectId: projectRef, removeVolumes: z.boolean().optional().describe("Padrão: false") }),
-        summarize: (input) => `Encerrar o ambiente de teste do épico ${input.epic}${input.removeVolumes ? " e apagar os volumes de teste dele" : ""}`,
-        execute: async ({ epic, projectId, removeVolumes = false }, context) => {
+        description: "Derruba o ambiente de teste do épico num repositório e libera a porta. A branch do épico, as variáveis e o banco de teste externo ficam. removeVolumes apaga também os volumes criados por ele. Rode antes get_epic_test_status e mande a revision do ambiente: se outra publicação entrar no meio, nada é encerrado.",
+        input: z.object({ epic: epicRef, projectId: projectRef, revision: z.string().min(1).max(200).describe("environment.revision em get_epic_test_status"), removeVolumes: z.boolean().optional().describe("Padrão: false") }),
+        describeConfirmation: async (input) => stopSummary(input, await seenEnvironment(input)),
+        execute: async ({ epic, projectId, revision, removeVolumes = false }, context) => {
             const { stopEnvironment } = await import("@/features/epics/server/environment/teardown")
             const epicId = await epicIdOf(epic)
-            await stopEnvironment(epicId, projectId, { removeVolumes }, context.actorId)
+            await stopEnvironment(epicId, projectId, { removeVolumes, revision }, context.actorId)
             return statusOf(epicId)
         },
     }),

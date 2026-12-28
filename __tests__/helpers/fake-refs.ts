@@ -53,6 +53,8 @@ export function fakeRefs() {
       failure = null
     },
     set,
+    /** Merge feito fora da API: a branch passa a ter estes commits, e só o último é novo. */
+    land,
     commit: (repo: string, branch: string, ...shas: string[]) => set(repo, branch, [...branches.get(keyOf(repo, branch))!, ...shas]),
     remove: (repo: string, branch: string) => void branches.delete(keyOf(repo, branch)),
     has: (repo: string, branch: string) => branches.has(keyOf(repo, branch)),
@@ -204,14 +206,25 @@ export function fakeRefs() {
       if (!/latestOpinionatedReviews|updateRefs|\{ id \} \}/.test(query)) return github.graphql(query, variables)
       const repo = `${variables.owner}/${variables.name}`
       if (query.includes('updateRefs')) {
-        const [update] = variables.updates as { name: string; beforeOid: string }[]
+        const updates = (variables.updates as { name: string; beforeOid: string; afterOid: string }[]).map((item) => ({ ...item, branch: item.name.replace('refs/heads/', ''), gone: /^0+$/.test(item.afterOid) }))
         const target = String(variables.repository)
-        const branch = update!.name.replace('refs/heads/', '')
-        calls.push({ path: `deleteRef:${target}:${branch}`, method: 'DELETE' })
-        const problem = failure?.(`deleteRef:${branch}`, 'DELETE')
+        const paths = updates.map(({ branch, gone }) => `${gone ? 'deleteRef' : 'updateRef'}:${target}:${branch}`)
+        for (const [index, path] of paths.entries()) calls.push({ path, method: updates[index]!.gone ? 'DELETE' : 'PATCH' })
+        const problem = updates.map(({ branch, gone }) => failure?.(`${gone ? 'deleteRef' : 'updateRef'}:${branch}`, gone ? 'DELETE' : 'PATCH')).find(Boolean)
         if (problem && !problem.after) throw new GithubError(problem.message ?? 'GitHub indisponível', problem.code, problem.status)
-        if (refs.head(target, branch) !== update!.beforeOid) options.onErrors?.([{ message: 'beforeOid não confere' }])
-        else refs.remove(target, branch)
+        // Todas ou nenhuma, como no GitHub.
+        if (updates.some((item) => refs.head(target, item.branch) !== item.beforeOid)) options.onErrors?.([{ message: 'beforeOid não confere' }])
+        else {
+          for (const { branch, afterOid, gone } of updates) {
+            if (gone) refs.remove(target, branch)
+            else branches.set(keyOf(target, branch), [...histories.get(afterOid)!].filter((item) => item !== afterOid).concat(afterOid))
+          }
+          // Um PR aberto cuja ponta chegou à base aparece como mergeado.
+          for (const [key, item] of opened) {
+            const pull = key.startsWith(`${target}#`) && item.head ? refs.pullOf(target, Number(item.number)) : null
+            if (pull?.state === 'open' && updates.some((update) => update.branch === pull.base.ref && histories.get(update.afterOid)?.has(pull.head.sha))) refs.pull(target, pull.number, { state: 'closed', merged_at: '2026-12-28T12:00:00Z', head: pull.head })
+          }
+        }
         if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
         return { updateRefs: null }
       }

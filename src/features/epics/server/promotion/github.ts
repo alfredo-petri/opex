@@ -146,7 +146,7 @@ export const getPull = (repo: string, number: number) => githubRequest<ListedPul
  */
 export const mergeInto = (repo: string, target: string, headSha: string, message: string) => githubRequest<{ sha: string } | null>(`/repos/${repo}/merges`, { method: "POST", body: { base: target, head: headSha, commit_message: message }, label: "épicos: merge final" })
 
-const ZERO_SHA = "0".repeat(40)
+export const ZERO_SHA = "0".repeat(40)
 
 /** Id do repositório no GraphQL, exigido por `deleteBranchAt`. */
 export async function repositoryNodeId(repo: string): Promise<string> {
@@ -156,14 +156,17 @@ export async function repositoryNodeId(repo: string): Promise<string> {
     return data.repository.id
 }
 
-/** Apaga a branch só se a ponta ainda for `sha`: um commit que chegou no último instante não se perde. */
-export async function deleteBranchAt(repositoryId: string, branch: string, sha: string): Promise<void> {
+/** Move ou apaga referências, todas ou nenhuma, só se cada uma ainda estiver em `beforeOid`. Nunca força. */
+export async function updateRefs(repositoryId: string, updates: readonly { name: string; beforeOid: string; afterOid: string }[], label: string): Promise<void> {
     let refusal: string | null = null
     // A mutação recusada pode vir com `data: { updateRefs: null }`, que o cliente trata como resposta parcial.
     await githubGraphql(
         "mutation($repository: ID!, $updates: [RefUpdate!]!) { updateRefs(input: { repositoryId: $repository, refUpdates: $updates }) { clientMutationId } }",
-        { repository: repositoryId, updates: [{ name: `refs/heads/${branch}`, beforeOid: sha, afterOid: ZERO_SHA }] },
-        { label: "épicos: apagar branch", onErrors: (errors) => void (refusal = errors[0]?.message ?? "recusado") },
+        { repository: repositoryId, updates },
+        { label, onErrors: (errors) => void (refusal = errors[0]?.message ?? "recusado") },
     )
     if (refusal) throw new GithubError(`O GitHub recusou: ${refusal}`, "REJECTED", 422)
 }
+
+/** Apaga a branch só se a ponta ainda for `sha`: um commit que chegou no último instante não se perde. */
+export const deleteBranchAt = (repositoryId: string, branch: string, sha: string): Promise<void> => updateRefs(repositoryId, [{ name: `refs/heads/${branch}`, beforeOid: sha, afterOid: ZERO_SHA }], "épicos: apagar branch")

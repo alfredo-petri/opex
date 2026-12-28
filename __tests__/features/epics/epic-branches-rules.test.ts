@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { environmentBranch, failedAttempt, isOutdated, syncHelperBranch, syncPullTitle } from '@/features/epics/branches/rules'
 import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
 import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
-import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, teardownCommands, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
+import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, localBuildCommand, outsideLinksCommand, parseConfigOutput, prepareWorktreeCommand, teardownCommands, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
 
 /** Regras e comandos da sincronização e do ambiente de teste do épico (OPE-290). */
 
@@ -63,7 +63,7 @@ describe('comandos', () => {
   })
 
   it('encerrar só alcança o projeto do ambiente, e os volumes só saem quando pedido', () => {
-    const input = { composeProject: 'app-x', directory: '/srv/app', worktreePath: '/srv/app/worktrees/x', helperBranch: 'epic-env/x' }
+    const input = { composeProject: 'app-x', directory: '/srv/app', worktreePaths: ['/srv/app/worktrees/x'], helperBranch: 'epic-env/x' }
     const kept = teardownCommands({ ...input, removeVolumes: false })
     expect(kept.join('\n')).not.toContain('volume')
     expect(kept.filter((command) => command.includes('docker')).every((command) => command.includes('app-x'))).toBe(true)
@@ -78,7 +78,7 @@ describe('comandos', () => {
   })
 
   it('lê a configuração do Compose, a recusa dele e a resposta ilegível', () => {
-    expect(parseConfigOutput('@@opex-env-ignored yes\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envIgnored: true, config: { services: {} }, error: null })
+    expect(parseConfigOutput('@@opex-env-ignored yes\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envIgnored: true, outsideLinks: [], config: { services: {} }, error: null })
     expect(parseConfigOutput('@@opex-env-ignored no\n@@opex-dir /tmp/x\n@@opex-compose-error\nserviço inválido')).toMatchObject({ envIgnored: false, config: null, error: 'serviço inválido' })
     expect(parseConfigOutput('nada').config).toBeNull()
   })
@@ -147,8 +147,33 @@ describe('comandos com Git de verdade', () => {
     prepare(second)
     expect(readFileSync(join(own.worktreePath, 'b.txt'), 'utf8')).toBe('2\n')
     expect(git(checkout, 'branch', '--show-current')).toBe('main')
-    for (const command of teardownCommands({ ...own, removeVolumes: false }).filter((item) => !item.includes('docker'))) sh(command)
+    for (const command of teardownCommands({ ...own, worktreePaths: [own.worktreePath], removeVolumes: false }).filter((item) => !item.includes('docker'))) for (let time = 0; time < 2; time++) sh(command)
     expect(existsSync(own.worktreePath)).toBe(false)
     expect(git(checkout, 'branch', '--list', own.helperBranch)).toBe('')
+  })
+
+  it('preparar a versão nova não muda nenhum arquivo da que está no ar', () => {
+    const first = commit('epic/x', 'b.txt', '1\n')
+    const [live, next] = [plan({ directory: checkout, worktreePath: join(root, 'v1') }), plan({ directory: checkout, worktreePath: join(root, 'v2') })]
+    sh(`${fetchBranchCommand(checkout, 'epic/x', first)} && ${prepareWorktreeCommand(live, first)}`)
+    writeFileSync(join(live.worktreePath, '.env'), 'A=1\n')
+    const before = statSync(join(live.worktreePath, 'b.txt')).mtimeMs
+    const second = commit('epic/x', 'b.txt', '2\n')
+    sh(`${fetchBranchCommand(checkout, 'epic/x', second)} && ${prepareWorktreeCommand(next, second, [live.worktreePath])}`)
+    expect(readFileSync(join(live.worktreePath, 'b.txt'), 'utf8')).toBe('1\n')
+    expect(readFileSync(join(live.worktreePath, '.env'), 'utf8')).toBe('A=1\n')
+    expect(statSync(join(live.worktreePath, 'b.txt')).mtimeMs).toBe(before)
+    expect(readFileSync(join(next.worktreePath, 'b.txt'), 'utf8')).toBe('2\n')
+    // A branch auxiliar acompanha a versão nova: é ela que o script publica.
+    expect(git(next.worktreePath, 'branch', '--show-current')).toBe(next.helperBranch)
+  })
+
+  it('aponta os links simbólicos que saem da pasta', () => {
+    const folder = join(root, 'links')
+    mkdirSync(join(folder, 'dentro'), { recursive: true })
+    symlinkSync(join(root, 'app'), join(folder, 'dados'))
+    symlinkSync('dentro', join(folder, 'atalho'))
+    const output = execFileSync('bash', ['-c', outsideLinksCommand], { cwd: folder, encoding: 'utf8' })
+    expect(parseConfigOutput(output).outsideLinks).toEqual(['dados'])
   })
 })

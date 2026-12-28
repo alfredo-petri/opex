@@ -85,6 +85,8 @@ export interface GithubPull {
     /** `null` = o GitHub ainda está calculando. */
     mergeable: boolean | null
     head: { sha: string; ref: string }
+    /** Quem edita o PR pode trocar a base a qualquer momento. */
+    base: { ref: string }
 }
 
 export const createPull = (repo: string, input: { title: string; body: string; head: string; base: string }) => githubRequest<GithubPull>(`/repos/${repo}/pulls`, { method: "POST", body: input, label: "épicos: abrir PR da sincronização" })
@@ -96,9 +98,6 @@ export async function openPull(repo: string, head: string, base: string): Promis
     const query = new URLSearchParams({ state: "open", head: `${repo.split("/")[0]}:${head}`, base })
     return (await githubRequest<GithubPull[]>(`/repos/${repo}/pulls?${query}`, { label: "épicos: PR da sincronização" }))[0] ?? null
 }
-
-/** Sempre com merge commit e só se a ponta do PR ainda for a conferida. */
-export const mergePull = (repo: string, number: number, sha: string) => githubRequest<{ sha: string }>(`/repos/${repo}/pulls/${number}/merge`, { method: "PUT", body: { sha, merge_method: "merge" }, label: "épicos: concluir sincronização" })
 
 export const closePull = (repo: string, number: number) => githubRequest(`/repos/${repo}/pulls/${number}`, { method: "PATCH", body: { state: "closed" }, label: "épicos: fechar PR da sincronização" })
 

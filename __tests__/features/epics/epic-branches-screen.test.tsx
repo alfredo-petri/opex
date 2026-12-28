@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import type { ReactElement } from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -21,7 +21,7 @@ const [OLD, NEW] = ['a'.repeat(40), 'b'.repeat(40)]
 const delivery = (code: string) => ({ taskId: code, code, title: `Tarefa ${code}` })
 const version = (sha: string): EnvironmentVersionDto => ({ publicationId: 'pub', sha, branch: 'epic/x', deliveries: [delivery('OPE-2')], pending: [delivery('OPE-3')], at: AT })
 const environment = (fields: Partial<EpicEnvironmentDto> = {}): EpicEnvironmentDto => ({
-  id: 'env1', status: 'running', step: null, published: version(OLD), target: null, offline: false, outdated: false, latestSha: OLD, url: 'http://10.0.0.1:3170', port: 3170, method: 'local', warnings: [], message: null, updatedAt: AT, ...fields,
+  id: 'env1', revision: 'pub::t1', status: 'running', step: null, published: version(OLD), target: null, offline: false, outdated: false, latestSha: OLD, url: 'http://10.0.0.1:3170', port: 3170, method: 'local', warnings: [], message: null, updatedAt: AT, ...fields,
 })
 const sync = (fields: Partial<EpicSyncDto> = {}): EpicSyncDto => ({ id: 's1', status: 'done', branch: 'epic/x', finalBranch: 'main', sourceSha: NEW, targetSha: OLD, pull: null, conflicts: null, resultSha: NEW, message: null, startedAt: AT, endedAt: AT, ...fields })
 const repo = (fields: Partial<EpicBranchRepoDto> = {}): EpicBranchRepoDto => ({
@@ -196,7 +196,32 @@ describe('ambiente de teste', () => {
     fireEvent.click(button('Encerrar'))
     expect(mocks.remove).not.toHaveBeenCalled()
     fireEvent.click(alert().getByRole('button', { name: 'Encerrar ambiente' }))
-    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith('/epics/e1/branches/p1/environment', { data: { removeVolumes: false } }))
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith('/epics/e1/branches/p1/environment', { data: { removeVolumes: false, revision: 'pub::t1' } }))
+  })
+
+  it('encerrar mostra a versão que será derrubada; outra publicação no meio pede nova conferência', async () => {
+    await show([repo({ environment: environment() })])
+    fireEvent.click(button('Encerrar'))
+    expect(alert().getByText(/No ar: aaaaaaa/)).toBeTruthy()
+    fireEvent.click(alert().getByRole('checkbox'))
+    mocks.get.mockResolvedValue(reply(dto([repo({ environment: environment({ revision: 'pub2::t2', published: version(NEW) }) })])))
+    await act(async () => void (await client.invalidateQueries()))
+    const confirm = () => alert().getByRole('button', { name: 'Encerrar ambiente' })
+    await waitFor(() => expect(confirm().hasAttribute('disabled')).toBe(true))
+    expect(alert().getByText(/No ar: aaaaaaa/)).toBeTruthy()
+    fireEvent.click(alert().getByRole('button', { name: 'Ver a versão atual' }))
+    expect(alert().getByText(/No ar: bbbbbbb/)).toBeTruthy()
+    // O aceite de apagar volumes era da versão anterior.
+    fireEvent.click(confirm())
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith('/epics/e1/branches/p1/environment', { data: { removeVolumes: false, revision: 'pub2::t2' } }))
+  })
+
+  it('branch que não pôde ser lida aparece com o motivo, sem commit', async () => {
+    answers.publishReview = publishReview({ sha: null, deliveries: [], blockers: ['Não foi possível ler a branch epic/x no GitHub.'] })
+    await show([repo()])
+    fireEvent.click(button('Publicar'))
+    expect(await dialog().findByText(/Não foi possível ler a branch/)).toBeTruthy()
+    expect(dialog().getByRole('button', { name: 'Publicar' }).hasAttribute('disabled')).toBe(true)
   })
 
   it('variáveis: mostra só o nome, e o valor vem na hora ao visualizar', async () => {

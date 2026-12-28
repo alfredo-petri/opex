@@ -22,12 +22,12 @@ function RepoReview({ repo }: { repo: PublishReviewRepoDto }) {
     return (
         <li aria-label={projectName} className="space-y-1">
             <p className="text-sm">
-                <span className="font-medium">{projectName}</span> <span className="font-mono text-xs">{current ? `${current.sha.slice(0, 7)} → ${sha.slice(0, 7)}` : sha.slice(0, 7)}</span>
+                <span className="font-medium">{projectName}</span> <span className="font-mono text-xs">{[current?.sha, sha].flatMap((item) => (item ? [item.slice(0, 7)] : [])).join(" → ")}</span>
             </p>
-            {current && <p className="text-xs text-warning">Substitui a versão no ar.</p>}
+            {current && sha && <p className="text-xs text-warning">Substitui a versão no ar.</p>}
             <DeliveryCodes label="Entregas incluídas" items={deliveries} />
             <DeliveryCodes label="Ainda fora" items={pending} />
-            {!deliveries.length && <p className="text-xs text-muted-foreground">Nenhuma entrega comprovada neste commit.</p>}
+            {sha && !deliveries.length && !blockers.length && <p className="text-xs text-muted-foreground">Nenhuma entrega comprovada neste commit.</p>}
             {blockers.length > 0 && (
                 <ul aria-label={`Impedimentos de ${projectName}`} className="space-y-1 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs">
                     {blockers.map((blocker) => (

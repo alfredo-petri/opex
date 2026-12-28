@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ release: vi.fn<(jobId: string) => Promise<boolean>>(async () => true) }))
+const mocks = vi.hoisted(() => ({ release: vi.fn<(jobId: string, run?: unknown) => Promise<boolean>>(async () => true), run: vi.fn(), destination: { current: 'servidor-a' } }))
 
 vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/features/agentic/server/preview-build', () => ({ releasePreviewBuild: mocks.release }))
+vi.mock('@/features/environments/server/servers', () => ({ pinnedOpexRunner: async () => ({ run: mocks.run, destination: mocks.destination.current }) }))
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
   return { AgenticWorkbench: memoryModel(), AgenticBuildJob: memoryModel() }
@@ -53,6 +54,18 @@ describe('limpeza pendente dos jobs de build', () => {
     pass(BUILD_JOB_RETRY_MS)
     expect(await processPendingBuildJobs()).toBe(2)
     expect(pending()).toEqual([])
+  })
+
+  it('job de um ambiente de teste sai do servidor em que rodou, e noutro servidor a pendência fica', async () => {
+    await holdBuildJob('env-1', 'build-1', 'servidor-a')
+    mocks.destination.current = 'servidor-b'
+    pass(BUILD_JOB_GRACE_MS)
+    expect(await processPendingBuildJobs()).toBe(0)
+    expect(mocks.release).not.toHaveBeenCalled()
+    mocks.destination.current = 'servidor-a'
+    pass(BUILD_JOB_RETRY_MS)
+    expect(await processPendingBuildJobs()).toBe(1)
+    expect(mocks.release).toHaveBeenCalledWith('build-1', mocks.run)
   })
 
   it('cinco jobs que sempre falham não seguram o sexto', async () => {

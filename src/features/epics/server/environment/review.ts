@@ -2,9 +2,11 @@ import { createHash } from "node:crypto"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentDelivery } from "@/lib/db/models/EpicBranches"
 import { TaskDelivery } from "@/lib/db/models/Epic"
-import { runEnvHost } from "@/features/environments/server/settings"
+import { DomainError } from "@/lib/api/route"
+import { loggerFor } from "@/lib/logger"
 import { toGithubDomainError } from "@/features/github/server/errors"
 import { isEnvironmentBusy } from "../../branches/rules"
+import type { IsolationReport } from "../../branches/isolation"
 import type { PublishReviewDto, PublishReviewRepoDto } from "../../branches/types"
 import { activeIntegration } from "../../integration/rules"
 import { taskKey } from "../../keys"
@@ -13,11 +15,24 @@ import { isolationBlocker } from "../integration/compatibility"
 import { branchHead, containsCommit } from "../integration/github"
 import { getEpicIntegrations, loadRepo } from "../integration/service"
 import { fetchBranchCommand } from "./commands"
-import { hostBlocker, hostContext, inspectIsolation, planOf } from "./host"
+import { hostBlocker, hostContext, inspectIsolation, openHost, planOf } from "./host"
 
 /** Revisão da publicação do ambiente de teste (OPE-290): fixa os commits e confere o isolamento, sem gravar nada. */
 
 const NO_VARIABLES = { variables: [], databaseKeys: [], noDatabase: false, noProduction: false } as const
+
+const log = loggerFor("epics-branches")
+
+/** Lê uma parte da revisão. Uma falha vira impedimento só deste repositório: os outros continuam na revisão. */
+async function readPart<T>(blockers: string[], failure: string, read: () => Promise<T>): Promise<T | null> {
+    try {
+        return await read()
+    } catch (error) {
+        log.warn({ reason: error instanceof Error ? error.name : "unknown" }, "[epics] Parte da revisão do ambiente de teste indisponível")
+        blockers.push(error instanceof DomainError ? `${failure} ${error.message}` : failure)
+        return null
+    }
+}
 
 /** Entregas comprovadas no commit e as que ainda faltam. */
 export async function deliveriesAt(epicId: string, projectId: string, repo: string, sha: string): Promise<{ deliveries: IEpicEnvironmentDelivery[]; pending: IEpicEnvironmentDelivery[] }> {
@@ -39,26 +54,30 @@ export interface ReviewedRepo extends PublishReviewRepoDto {
     env: IEpicEnvironment | null
 }
 
+async function reviewIsolation(env: IEpicEnvironment | null, epicCode: string, projectId: string, branch: string, sha: string): Promise<IsolationReport> {
+    const { run } = await openHost(env?.destination ?? null)
+    const context = await hostContext(projectId, run)
+    if (!context.config.environment.previewHost) return { blockers: ["A central não tem o endereço da prévia configurado."], shared: [] }
+    const plan = planOf(context, epicCode, projectId, env?.port ?? context.ports.max, sha, env)
+    const fetched = await run(fetchBranchCommand(plan.directory, branch, sha), 120_000)
+    if (fetched.exitCode !== 0) return { blockers: ["O servidor não conseguiu buscar a branch do épico no GitHub."], shared: [] }
+    return inspectIsolation({ ...NO_VARIABLES, variables: [], databaseKeys: [], ...(env ?? {}), projectId }, plan, context, sha, run)
+}
+
 async function reviewRepo(epicId: string, epicCode: string, projectId: string): Promise<ReviewedRepo | { projectId: string; projectName: string; reason: string }> {
     const { epic, projectName, repo } = await loadRepo(epicId, projectId)
     const integration = activeIntegration(epic.integrations, projectId)
     if (!integration) return { projectId, projectName, reason: "Sem branch do épico neste repositório" }
-    const [sha, env, context, hostReason] = await Promise.all([branchHead(repo, integration.branch).catch(toGithubDomainError), EpicEnvironment.findOne({ epicId, projectId }).lean(), hostContext(projectId), hostBlocker()])
-    const blockers = [hostReason, context.config.environment.previewHost ? null : "A central não tem o endereço da prévia configurado.", env && isEnvironmentBusy(env.status) ? "Há uma operação em andamento neste ambiente." : null].filter((item): item is string => Boolean(item))
-    let sharedVariables: string[] = []
-    if (!blockers.length) {
-        const plan = planOf(context, epicCode, projectId, env?.port ?? context.ports.max, env)
-        const fetched = await runEnvHost(fetchBranchCommand(plan.directory, integration.branch, sha), 120_000)
-        if (fetched.exitCode !== 0) blockers.push("O servidor não conseguiu buscar a branch do épico no GitHub.")
-        else {
-            const report = await inspectIsolation({ ...NO_VARIABLES, variables: [], databaseKeys: [], ...(env ?? {}), projectId }, plan, context, sha)
-            blockers.push(...report.blockers)
-            sharedVariables = report.shared
-        }
-    }
-    const { deliveries, pending } = await deliveriesAt(epicId, projectId, repo, sha).catch(toGithubDomainError)
+    const { branch } = integration
+    const env = await EpicEnvironment.findOne({ epicId, projectId }).lean()
+    const blockers: string[] = env && isEnvironmentBusy(env.status) ? ["Há uma operação em andamento neste ambiente."] : []
+    const [sha, hostReason] = await Promise.all([readPart(blockers, `Não foi possível ler a branch ${branch} no GitHub.`, () => branchHead(repo, branch).catch(toGithubDomainError)), hostBlocker().catch(() => "Não foi possível conferir o Servidor do Opex.")])
+    if (hostReason) blockers.push(hostReason)
+    const isolation = sha && !blockers.length ? await readPart(blockers, "Não foi possível conferir o isolamento no servidor.", () => reviewIsolation(env, epicCode, projectId, branch, sha)) : null
+    blockers.push(...(isolation?.blockers ?? []))
+    const { deliveries, pending } = (sha ? await readPart(blockers, "Não foi possível conferir as entregas no GitHub.", () => deliveriesAt(epicId, projectId, repo, sha).catch(toGithubDomainError)) : null) ?? { deliveries: [], pending: [] }
     const current = env?.published && !env.offline ? { sha: env.published.sha, at: new Date(env.published.at).toISOString() } : null
-    return { projectId, projectName, repo, branch: integration.branch, sha, current, deliveries, pending, blockers, sharedVariables, env }
+    return { projectId, projectName, repo, branch, sha, current, deliveries, pending, blockers, sharedVariables: isolation?.shared ?? [], env }
 }
 
 /** Muda com qualquer coisa que a pessoa viu na revisão: commits, versão no ar, variáveis, impedimentos e avisos. */

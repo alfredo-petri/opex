@@ -2,7 +2,7 @@ import { DomainError } from "@/lib/api/route"
 import { dbConnect } from "@/lib/db"
 import { EpicBranchSync, EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from "@/lib/db/models/EpicBranches"
 import { Project } from "@/lib/db/models/Project"
-import { BRANCHES_ERROR, ENVIRONMENT_STATUS_LABELS, environmentUrl, isEnvironmentBusy, isOutdated } from "../../branches/rules"
+import { BRANCHES_ERROR, ENVIRONMENT_STATUS_LABELS, environmentRevision, environmentUrl, isEnvironmentBusy, isOutdated } from "../../branches/rules"
 import type { EnvironmentVersionDto, EpicBranchesDto, EpicEnvironmentDto } from "../../branches/types"
 import { toSyncDto } from "../branches/sync"
 import { isolationBlocker } from "../integration/compatibility"
@@ -15,6 +15,7 @@ const toVersion = ({ publicationId, sha, branch, deliveries, pending, at }: IEpi
 
 export const toEnvironmentDto = (env: IEpicEnvironment): EpicEnvironmentDto => ({
     id: String(env._id),
+    revision: environmentRevision(env),
     status: env.status,
     step: isEnvironmentBusy(env.status) ? ENVIRONMENT_STATUS_LABELS[env.status] : null,
     published: env.published && !env.offline ? toVersion(env.published) : null,

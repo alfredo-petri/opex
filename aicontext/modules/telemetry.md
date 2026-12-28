@@ -33,7 +33,7 @@ fala com o Prometheus.
 | `epics.integration.confirm` | Servidor | Conferência do commit de uma entrega na branch do épico ou no destino final, uma por consulta: `ok` = está lá, `cancelled` = ainda não, `error` = branch ausente ou GitHub sem resposta | — |
 | `epics.integration.first_merge` | Servidor | Primeira entrega em cada branch configurada, contada uma vez; o tempo não se aplica | — |
 | `epics.branches.compare` | Servidor | Comparação da branch do épico com o destino final, nos dois sentidos | — |
-| `epics.sync.run` | Servidor | Cada tentativa de sincronizar a branch do épico, direta ou ao concluir o PR; a espera pela pessoa no PR fica fora | — |
+| `epics.sync.run` | Servidor | Resultado de cada sincronização da branch do épico, contado uma vez, quando ela termina (também pela rotina): `ok` = o destino final chegou, `cancelled` = PR fechado sem merge, `error` = falhou. PR aberto não conta; o tempo não se aplica | — |
 | `epics.environment.publish` | Servidor | Cada tentativa de publicar o ambiente de teste, por repositório, da preparação à resposta da versão nova; `cancelled` = interrompida | — |
 | `epics.environment.stop` | Servidor | Encerramento do ambiente de teste de um épico | — |
 | `epics.promotion.compare` | Servidor | Comparação da branch do épico com o destino final | — |
@@ -56,6 +56,8 @@ fala com o Prometheus.
   duração por `role`, `origin` (tela/agente), `action` (save/remove) e `result` (ok/error). A contagem e a duração usam
   a mesma decisão de amostragem, tanto na gravação como nos turnos. Reconexões usam a origem do envio e só contam se
   acompanharem o turno e a origem for conhecida.
+- **Pedidos de sincronização dos épicos** (OPE-290, `src/lib/telemetry/epic-sync.ts`): `opex_epic_sync_requests_total` (`result`: `synced`,
+  `pull_open`, `up_to_date`, `error`) conta a resposta de cada Sincronizar ou Concluir. O desfecho é o `epics.sync.run`.
 - **Entrega final dos épicos** (OPE-291, `src/lib/telemetry/epic-promotion.ts`): `opex_epic_promotion_steps_total` (`step`:
   `developed`, `opened`, `reused`, `approved`, `merged`, `delivered`, `cleaned`; cada um uma vez por entrega, com marca gravada no banco),
   `opex_epic_promotion_duration_ms_total` (`phase`: `owner` = espera do dono, `technical` = o resto, `total`) e

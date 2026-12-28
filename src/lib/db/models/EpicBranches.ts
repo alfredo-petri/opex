@@ -116,7 +116,14 @@ export interface IEpicEnvironment {
     previewHost: string | null
     composeProject: string | null
     composeFile: string
+    /** Pasta da versão no ar: nenhuma publicação altera os arquivos dela. */
     worktreePath: string | null
+    /** Pasta da versão em publicação; vira a `worktreePath` quando os containers trocam. */
+    candidatePath: string | null
+    /** Pastas que saíram de uso e ainda não foram apagadas do servidor. */
+    retiredPaths: string[]
+    /** Servidor (conta, endereço e chave) em que o ambiente está: todos os comandos dele vão para lá. */
+    destination: string | null
     /** Checkout principal da central no servidor. */
     directory: string | null
     helperBranch: string | null
@@ -133,7 +140,10 @@ export interface IEpicEnvironment {
     /** Nomes de variáveis iguais às da produção, avisados na última conferência. */
     warnings: string[]
     message: string | null
-    /** Processo que conduz a tentativa e até quando; vencido, outro processo retoma. */
+    /**
+     * Posse da operação e até quando ela vale; vencida, outro processo retoma. É outra a cada publicação, retomada e
+     * encerramento, e toda gravação a exige: quem a perdeu não grava nem manda comandos, mesmo com a mesma tentativa.
+     */
     holder: string | null
     leaseUntil: Date | null
     /** O comando do build já foi enviado ao host nesta tentativa. */
@@ -160,6 +170,9 @@ const EpicEnvironmentSchema = new Schema<IEpicEnvironment>(
         composeProject: { type: String, default: null },
         composeFile: { type: String, default: "" },
         worktreePath: { type: String, default: null },
+        candidatePath: { type: String, default: null },
+        retiredPaths: { type: [String], default: [] },
+        destination: { type: String, default: null },
         directory: { type: String, default: null },
         helperBranch: { type: String, default: null },
         variables: { type: [Schema.Types.Mixed] as unknown as IEpicEnvironmentVariable[], default: [] },

@@ -1,0 +1,78 @@
+import { DomainError } from "@/lib/api/route"
+import { loggerFor } from "@/lib/logger"
+import type { IEpicBranchSync } from "@/lib/db/models/EpicBranches"
+import { GithubError } from "@/features/github/client"
+import { BRANCHES_ERROR, syncMergeBranch } from "../../branches/rules"
+import { branchHead, containsCommit, createBranch, deleteBranch, isNotFound, mergeCommit } from "../integration/github"
+import { repositoryNodeId, updateRefs, ZERO_SHA } from "../promotion/github"
+
+/**
+ * Leva um commit à branch do épico (OPE-290) só se a ponta dela ainda for a conferida. A API de merge do GitHub não aceita
+ * a ponta esperada, e a do PR usa a base que ele tiver na hora: o merge é montado numa branch auxiliar, e a do épico, que
+ * vai pelo nome no pedido, avança por uma troca condicionada.
+ */
+
+const log = loggerFor("epics-branches")
+
+/** `conflict` = o merge não é automático; `refused` = a ponta é a mesma, mas o GitHub não deixa gravar direto na branch. */
+export type Landing = { sha: string } | "conflict" | "refused"
+
+const headOf = (repo: string, branch: string) => branchHead(repo, branch).catch((error: unknown) => (isNotFound(error) ? null : Promise.reject(error)))
+const isUnavailable = (error: unknown) => error instanceof GithubError && error.code === "UNAVAILABLE"
+const isRejected = (error: unknown): error is GithubError => error instanceof GithubError && (error.status === 409 || error.status === 422 || error.status === 403)
+
+/** A auxiliar do merge só tem o que o GitHub montou sozinho: apagá-la nunca perde trabalho. */
+export async function cleanMergeBranch(doc: Pick<IEpicBranchSync, "_id" | "repo" | "epicId">): Promise<void> {
+    const helper = syncMergeBranch(String(doc._id))
+    try {
+        if (await headOf(doc.repo, helper)) await deleteBranch(doc.repo, helper)
+    } catch (error) {
+        log.warn({ reason: error instanceof Error ? error.name : "unknown", epicId: doc.epicId }, "[epics] Branch auxiliar do merge não removida")
+    }
+}
+
+async function mergeOnHelper(repo: string, helper: string, expected: string, sha: string, message: string): Promise<string | "conflict"> {
+    // Sobra de uma tentativa interrompida desta mesma operação.
+    const left = await headOf(repo, helper)
+    if (left && left !== expected) await deleteBranch(repo, helper)
+    if (left !== expected) await createBranch(repo, helper, expected)
+    try {
+        return (await mergeCommit(repo, helper, sha, message)) ?? expected
+    } catch (error) {
+        if (error instanceof GithubError && error.status === 409) return "conflict"
+        // Resposta perdida: a ponta da auxiliar diz se o merge foi feito.
+        const head = isUnavailable(error) ? await headOf(repo, helper).catch(() => null) : null
+        if (head && head !== expected) return head
+        throw error
+    }
+}
+
+export async function landOnBranch(doc: Pick<IEpicBranchSync, "_id" | "repo" | "branch" | "epicId">, { expected, sha, message }: { expected: string; sha: string; message: string }): Promise<Landing> {
+    const { repo, branch } = doc
+    const helper = syncMergeBranch(String(doc._id))
+    let moved = false
+    try {
+        const merged = await mergeOnHelper(repo, helper, expected, sha, message)
+        if (merged === "conflict") return "conflict"
+        try {
+            await updateRefs(
+                await repositoryNodeId(repo),
+                [
+                    { name: `refs/heads/${branch}`, beforeOid: expected, afterOid: merged },
+                    { name: `refs/heads/${helper}`, beforeOid: merged, afterOid: ZERO_SHA },
+                ],
+                "épicos: avançar branch do épico",
+            )
+        } catch (error) {
+            if (isUnavailable(error)) {
+                if (!(await containsCommit(repo, merged, branch).catch(() => false))) throw error
+            } else if (!isRejected(error)) throw error
+            else if ((await branchHead(repo, branch)) !== expected) throw new DomainError(409, `${branch} recebeu commits depois da conferência. Nada foi gravado: confira de novo.`, BRANCHES_ERROR.changed)
+            else return "refused"
+        }
+        moved = true
+        return { sha: merged }
+    } finally {
+        if (!moved) await cleanMergeBranch(doc)
+    }
+}

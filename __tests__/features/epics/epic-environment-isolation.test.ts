@@ -7,7 +7,7 @@ const PROD = { MONGODB_URI: 'mongodb://u:segredo@mongodb:27017/app?authSource=ad
 const config = (service: NonNullable<IsolationConfig['services']>[string] = {}, volumes?: IsolationConfig['volumes']): IsolationConfig => ({ services: { app: { ports: [{ published: '3170' }], ...service } }, volumes })
 const check = (fields: Partial<IsolationInput> = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', port: 3170, envIgnored: true, production: [PROD],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', outsideLinks: [], port: 3170, envIgnored: true, production: [PROD],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -70,6 +70,11 @@ describe('Compose', () => {
     ['pasta com o mesmo prefixo', config({ volumes: [{ type: 'bind', source: '/srv/env-producao' }] }), 'fora do ambiente'],
     ['volume externo', config({}, { dados: { external: true } }), 'externo'],
     ['volume de nome fixo', config({}, { dados: { name: 'app_dados' } }), 'nome fixo'],
+    ['volume local apoiado em pasta da produção', config({}, { dados: { name: 'app-env_dados', driver: 'local', driver_opts: { type: 'none', o: 'bind', device: '/srv/app/dados' } } }), 'fora do ambiente'],
+    ['volume em servidor de arquivos', config({}, { dados: { name: 'app-env_dados', driver_opts: { type: 'nfs', o: 'addr=10.0.0.9,rw', device: ':/dados' } } }), 'fora do ambiente'],
+    ['volume com driver próprio', config({}, { dados: { name: 'app-env_dados', driver: 'rclone' } }), 'driver próprio'],
+    ['volume com opção desconhecida', config({}, { dados: { name: 'app-env_dados', driver_opts: { device: '/srv/env/dados' } } }), 'fora do ambiente'],
+    ['volumes de outro container', config({ volumes_from: ['container:app'] }), 'container de fora'],
     ['sem serviços', {}, 'não tem serviços'],
   ])('bloqueia %s', (_, value, text) => {
     expect(check({ config: value }).blockers.join(' ')).toContain(text)
@@ -77,6 +82,18 @@ describe('Compose', () => {
 
   it('aceita volume do próprio projeto e pasta de dentro do ambiente', () => {
     expect(check({ config: config({ volumes: [{ type: 'bind', source: '/srv/env/dados' }] }, { dados: { name: 'app-env_dados' } }) }).blockers).toEqual([])
+  })
+
+  it('volume apoiado em pasta do próprio ambiente ou em memória passa', () => {
+    const volumes = { dados: { name: 'app-env_dados', driver: 'local', driver_opts: { type: 'none', o: 'bind', device: '/srv/env/dados' } }, cache: { name: 'app-env_cache', driver_opts: { type: 'tmpfs', device: 'tmpfs' } } }
+    expect(check({ config: config({}, volumes) }).blockers).toEqual([])
+  })
+
+  it('link simbólico que sai do ambiente não conta como pasta de dentro', () => {
+    const bind = config({ volumes: [{ type: 'bind', source: '/srv/env/dados/banco' }] })
+    const volume = config({}, { dados: { name: 'app-env_dados', driver_opts: { type: 'none', o: 'bind', device: '/srv/env/dados' } } })
+    for (const value of [bind, volume]) expect(check({ config: value, outsideLinks: ['dados'] }).blockers.join()).toContain('fora do ambiente')
+    expect(check({ config: bind, outsideLinks: ['outros'] }).blockers).toEqual([])
   })
 
   it('.env fora do .gitignore bloqueia', () => {

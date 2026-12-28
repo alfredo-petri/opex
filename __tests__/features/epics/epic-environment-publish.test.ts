@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   wait: vi.fn(async () => true),
   server: vi.fn(async () => ({ available: true, reason: null as string | null })),
   settled: vi.fn(),
+  hold: vi.fn(async () => undefined),
+  releaseJob: vi.fn(async () => true),
+  destination: { current: 'opex@servidor (senha)' },
 }))
 
 vi.unmock('@/features/epics/server/gate')
@@ -32,7 +35,8 @@ vi.mock('@/features/epics/server/execution/reconcile', () => ({ reconcileEpicExe
 vi.mock('@/features/tasks/server/service', () => ({ TASK_AUDIT_ENTITY: 'Tarefa', publishTasksUpdated: vi.fn() }))
 vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: vi.fn() }))
 vi.mock('@/features/environments/server/settings', () => ({ runEnvHost: mocks.host }))
-vi.mock('@/features/environments/server/servers', () => ({ opexServerStatus: mocks.server }))
+vi.mock('@/features/environments/server/servers', () => ({ opexServerStatus: mocks.server, pinnedOpexRunner: async () => ({ run: mocks.host, destination: mocks.destination.current }) }))
+vi.mock('@/features/agentic/server/build-job-cleanup', () => ({ holdBuildJob: mocks.hold, releaseBuildJob: mocks.releaseJob }))
 vi.mock('@/features/environments/server/access', () => ({ envServerAccess: vi.fn(), toRunners: vi.fn() }))
 vi.mock('@/features/environments/server/service', () => ({ composePlanOf: vi.fn() }))
 vi.mock('@/features/environments/server/models', async () => ({ Environment: (await import('../../helpers/memory-model')).memoryModel() }))
@@ -63,6 +67,7 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
 import { EpicBranchSync, EpicEnvironment, type IEpicEnvironment } from '@/lib/db/models/EpicBranches'
+import { environmentRevision } from '@/features/epics/branches/rules'
 import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
 import { publishEnvironments } from '@/features/epics/server/environment/publish'
 import { reviewPublish } from '@/features/epics/server/environment/review'
@@ -103,6 +108,9 @@ const publish = async (ids = [projectId], acceptShared = false) => {
   return publishEnvironments(epicId, { projectIds: ids, token, acceptShared }, 'dono')
 }
 
+/** Encerra o que está registrado agora, como quem acabou de abrir o diálogo. */
+const stop = (removeVolumes = false, revision = environmentRevision(env())) => stopEnvironment(epicId, projectId, { removeVolumes, revision }, 'dono')
+
 beforeEach(async () => {
   vi.useRealTimers()
   vi.clearAllMocks()
@@ -117,6 +125,7 @@ beforeEach(async () => {
   mocks.jobExists.mockResolvedValue(false)
   mocks.wait.mockResolvedValue(true)
   mocks.server.mockResolvedValue({ available: true, reason: null })
+  mocks.destination.current = 'opex@servidor (senha)'
   created = '2026-01-01T00:00:00Z'
   compose = { services: { app: { environment: {} } } }
   mocks.host.mockImplementation(async (command: string) => {
@@ -241,6 +250,39 @@ describe('atualizar e falhar', () => {
     expect((await view()).environment).toMatchObject({ status: 'running', published: { sha: X2 }, outdated: false, port: 3170 })
   })
 
+  it('a versão nova é preparada em outra pasta, e a antiga só sai depois da troca', async () => {
+    const old = env().worktreePath!
+    mocks.host.mockClear()
+    let during: string[] = []
+    mocks.build.mockImplementation(async ({ beforeStart }: { beforeStart: () => Promise<void> }) => {
+      await beforeStart()
+      during = commands()
+      expect(env()).toMatchObject({ worktreePath: old, candidatePath: expect.not.stringMatching(new RegExp(`^${old}$`)) })
+      return { exitCode: 0, outcomeUnknown: false }
+    })
+    await publish()
+    await settle()
+    // Na pasta da versão no ar, só a branch auxiliar é solta: nenhum arquivo muda.
+    const touching = during.flatMap((command) => command.split(' && ')).filter((part) => part.includes(old))
+    expect(touching).toEqual([expect.stringMatching(/checkout --quiet --detach; fi$/)])
+    expect(env().worktreePath).not.toBe(old)
+    expect(env()).toMatchObject({ candidatePath: null, retiredPaths: [] })
+    expect(commands().some((command) => command.includes(old) && command.includes('worktree remove'))).toBe(true)
+  })
+
+  it('isolamento reprovado na atualização: a pasta da versão no ar fica, e sai só a da tentativa', async () => {
+    const old = env().worktreePath!
+    await publish()
+    compose = { services: { app: { container_name: 'app' } } }
+    mocks.host.mockClear()
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'running', published: { sha: X1 }, message: expect.stringContaining('container_name') })
+    expect(env()).toMatchObject({ worktreePath: old, candidatePath: null, retiredPaths: [] })
+    const removed = commands().filter((command) => command.includes('worktree remove'))
+    expect(removed).toHaveLength(1)
+    expect(removed[0]).not.toContain(old)
+  })
+
   it('build falhou antes da troca: a versão anterior continua no ar', async () => {
     mocks.build.mockImplementation(async ({ beforeStart }: { beforeStart: () => Promise<void> }) => (await beforeStart(), { exitCode: 1, outcomeUnknown: false }))
     await publish()
@@ -267,6 +309,33 @@ describe('atualizar e falhar', () => {
   })
 })
 
+describe('servidor do ambiente', () => {
+  it('build, conferência e limpeza do job usam o mesmo servidor da preparação', async () => {
+    await publish()
+    await settle()
+    const { attempt, destination, _id } = env()
+    expect(destination).toBe('opex@servidor (senha)')
+    // O executor do build é o do Servidor do Opex, e não o host do OpenCode (sem segundo argumento).
+    const run = mocks.build.mock.calls[0]![1] as (command: string) => Promise<unknown>
+    mocks.host.mockClear()
+    expect(run).toBeTypeOf('function')
+    expect(mocks.hold).toHaveBeenCalledWith(String(_id), `epic-env-${attempt}`, destination)
+    expect(mocks.releaseJob).toHaveBeenCalledWith(String(_id), `epic-env-${attempt}`, destination)
+  })
+
+  it('o servidor mudou depois da publicação: não publica nem encerra no lugar errado', async () => {
+    await publish()
+    await settle()
+    mocks.destination.current = 'opex@outro (senha)'
+    expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain('opex@servidor')
+    mocks.host.mockClear()
+    await stop()
+    await settle()
+    expect(commands()).toEqual([])
+    expect(env()).toMatchObject({ status: 'failed', port: 3170, message: expect.stringContaining('Servidor do Opex agora é outro') })
+  })
+})
+
 describe('vários repositórios', () => {
   let site = ''
   beforeEach(async () => {
@@ -278,6 +347,26 @@ describe('vários repositórios', () => {
   it('repositório sem branch própria aparece como não incluído', async () => {
     expect((await reviewPublish(epicId, [projectId])).excluded).toEqual([expect.objectContaining({ projectId: site, reason: expect.stringContaining('Sem branch') })])
     expect((await view(site)).excluded).toBeTruthy()
+  })
+
+  it('uma branch apagada no GitHub vira impedimento dela, e a revisão da outra continua', async () => {
+    scene.epicDoc(epicId).integrations = [integrationOf(projectId, REPO, BRANCH), integrationOf(site, 'o/site', BRANCH, { id: 'int-site' })]
+    const { repos, token } = await reviewPublish(epicId, [projectId, site])
+    expect(repos).toMatchObject([
+      { projectId, sha: X1, blockers: [] },
+      { projectId: site, sha: null, deliveries: [], blockers: [expect.stringContaining('Não foi possível ler a branch epic/x')] },
+    ])
+    await expect(publishEnvironments(epicId, { projectIds: [projectId, site], token, acceptShared: false }, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+    expect(env().status).toBe('idle')
+  })
+
+  it('servidor sem resposta na conferência de um repositório não derruba a revisão', async () => {
+    const normal = mocks.host.getMockImplementation()!
+    mocks.host.mockImplementation(async (command, ...rest) => {
+      if (command.includes('config --format json')) throw new Error('conexão perdida')
+      return normal(command, ...rest)
+    })
+    expect((await reviewPublish(epicId, [projectId])).repos[0]).toMatchObject({ sha: X1, blockers: ['Não foi possível conferir o isolamento no servidor.'] })
   })
 
   it('a falha de um não derruba o outro, e as portas não se repetem', async () => {
@@ -302,6 +391,8 @@ describe('GitHub Action', () => {
     await settle()
     const [{ run }] = mocks.build.mock.calls[0] as [{ run: string }]
     expect(run).toContain('scripts/preview-github.ts')
+    // O script guarda o estado na mesma pasta em todas as versões do ambiente.
+    expect(run).toContain(env().composeProject!)
     const reserved = commands().find((command) => command.includes('preview-publish.lock'))!
     expect(reserved).toContain(env().helperBranch!)
     expect(reserved).toContain('"dumpRequired":false')
@@ -313,7 +404,7 @@ describe('encerrar', () => {
   it('só libera a porta depois de o servidor confirmar, e guarda as variáveis', async () => {
     await publish()
     await settle()
-    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await stop(false)
     expect(env()).toMatchObject({ status: 'stopping', port: 3170 })
     await settle()
     expect(env()).toMatchObject({ status: 'stopped', port: null, published: null, worktreePath: null })
@@ -326,15 +417,44 @@ describe('encerrar', () => {
     await publish()
     await settle()
     const normal = mocks.host.getMockImplementation()!
-    mocks.host.mockImplementation(async (command, ...rest) => (command.includes(' down ') ? { exitCode: 1, output: '' } : normal(command, ...rest)))
-    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    mocks.host.mockImplementation(async (command, ...rest) => (command.includes('docker stop') ? { exitCode: 1, output: '' } : normal(command, ...rest)))
+    await stop(false)
     await settle()
     expect(env()).toMatchObject({ status: 'failed', port: 3170, message: expect.stringContaining('Encerre de novo') })
     mocks.host.mockImplementation(normal)
-    await stopEnvironment(epicId, projectId, { removeVolumes: true }, 'dono')
+    await stop(true)
     await settle()
     expect(env()).toMatchObject({ status: 'stopped', port: null })
     expect(commands().some((command) => command.includes('docker volume rm'))).toBe(true)
+  })
+
+  it('repetir depois de uma limpeza parcial não depende do que já saiu', async () => {
+    await publish()
+    await settle()
+    const path = env().worktreePath!
+    const normal = mocks.host.getMockImplementation()!
+    mocks.host.mockImplementation(async (command, ...rest) => (command.includes('show-ref') ? { exitCode: 1, output: '' } : normal(command, ...rest)))
+    await stop()
+    await settle()
+    expect(env()).toMatchObject({ status: 'failed', offline: true, port: 3170, worktreePath: path, message: expect.stringContaining('a limpeza no servidor não terminou') })
+    mocks.host.mockImplementation(normal)
+    await stop()
+    await settle()
+    expect(env()).toMatchObject({ status: 'stopped', port: null })
+    // Sem o `docker compose`, nada depende da pasta em que o SSH abre nem do arquivo que já saiu.
+    expect(commands().some((command) => /docker compose .*down/.test(command))).toBe(false)
+  })
+
+  it('outra publicação entrou depois de o diálogo abrir: recusa, e a versão nova fica no ar', async () => {
+    await publish()
+    await settle()
+    const seen = environmentRevision(env())
+    mocks.refs.commit(REPO, BRANCH, X2)
+    await publish()
+    await expect(stop(true, seen)).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED', status: 409 })
+    await settle()
+    await expect(stop(true, seen)).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED' })
+    expect(env()).toMatchObject({ status: 'running', published: { sha: X2 }, removeVolumes: false })
   })
 
   it('durante o build: cancela o job e a publicação não volta a gravar', async () => {
@@ -345,7 +465,7 @@ describe('encerrar', () => {
     })
     await publish()
     await vi.waitFor(() => expect(env().buildSent).toBe(true))
-    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await stop(false)
     await settle()
     expect(mocks.release).toHaveBeenCalledTimes(1)
     expect(env()).toMatchObject({ status: 'stopped', port: null, published: null })
@@ -355,7 +475,7 @@ describe('encerrar', () => {
     await publish()
     await settle()
     scene.epicDoc(epicId).status = 'archived'
-    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await stop(false)
     await settle()
     expect(env().status).toBe('stopped')
   })
@@ -387,6 +507,22 @@ describe('ferramentas do agente', () => {
     expect(env().status).toBe('running')
   })
 
+  it('encerrar vale para a versão consultada, e a confirmação diz qual é', async () => {
+    await publish()
+    await settle()
+    const revision = ((await run('get_epic_test_status', {})).repos as { environment: { revision: string } }[])[0]!.environment.revision
+    const input = { epic: epicId, projectId, revision, removeVolumes: true }
+    const summary = await tool('stop_epic_environment').describeConfirmation!(input as never, {} as never)
+    expect(summary).toContain(X1.slice(0, 7))
+    expect(summary).toContain('apagar os volumes')
+    mocks.refs.commit(REPO, BRANCH, X2)
+    await publish()
+    await settle()
+    await expect(tool('stop_epic_environment').describeConfirmation!(input as never, {} as never)).rejects.toThrow('get_epic_test_status')
+    await expect(run('stop_epic_environment', { projectId, revision }, true)).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED' })
+    expect(env().status).toBe('running')
+  })
+
   it('token velho pede outra prévia', async () => {
     const { token } = await run('preview_epic_environment', { projectIds: [projectId] })
     mocks.refs.commit(REPO, BRANCH, X2)
@@ -407,7 +543,7 @@ describe('telemetria', () => {
     expect(operationsOf(telemetry.drain(), 'epics.environment.')).toEqual({ 'publish:error': 1 })
     await publish()
     await settle()
-    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await stop(false)
     await settle()
     expect(operationsOf(telemetry.drain(), 'epics.environment.')).toEqual({ 'publish:ok': 1, 'stop:ok': 1 })
   })
@@ -416,7 +552,7 @@ describe('telemetria', () => {
     mocks.build.mockImplementation(({ signal, beforeStart }: { signal: AbortSignal; beforeStart?: () => Promise<void> }) =>
       (async () => {
         await beforeStart?.()
-        void stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+        void stop(false)
         await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
         return { exitCode: null, outcomeUnknown: false }
       })())

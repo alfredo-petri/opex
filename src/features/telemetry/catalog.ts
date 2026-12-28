@@ -26,7 +26,7 @@ export const TELEMETRY_CATALOG = defineTelemetryCatalog([
     { name: "epics.integration.confirm", feature: "epics", side: "server", label: "Conferir as entregas integradas", description: "Commits das entregas na branch do épico e no destino final" },
     { name: "epics.integration.first_merge", feature: "epics", side: "server", label: "Primeira entrega na branch do épico", description: "Contada uma vez por branch configurada; o tempo não se aplica" },
     { name: "epics.branches.compare", feature: "epics", side: "server", label: "Comparar as branches de um épico", description: "Diferenças entre a branch do épico e o destino final, nos dois sentidos" },
-    { name: "epics.sync.run", feature: "epics", side: "server", label: "Sincronizar a branch de um épico", description: "Cada tentativa de trazer o destino final; a espera pela pessoa num PR não entra no tempo" },
+    { name: "epics.sync.run", feature: "epics", side: "server", label: "Sincronizar a branch de um épico", description: "Resultado de cada sincronização, contado uma vez quando ela termina (também pela rotina); PR aberto ainda não conta, e o tempo não se aplica" },
     { name: "epics.environment.publish", feature: "epics", side: "server", label: "Publicar o ambiente de teste de um épico", description: "Cada tentativa por repositório, do início da preparação até a resposta da versão nova" },
     { name: "epics.environment.stop", feature: "epics", side: "server", label: "Encerrar o ambiente de teste de um épico", description: "Containers, pasta, branch auxiliar e porta" },
     { name: "epics.promotion.compare", feature: "epics", side: "server", label: "Comparar a branch do épico com o destino", description: "Commits da branch do épico que o destino final ainda não tem" },

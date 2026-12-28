@@ -44,25 +44,42 @@ const servicesArg = (plan: EnvironmentPlan) => plan.services.map((service) => ` 
 export const fetchBranchCommand = (directory: string, branch: string, sha: string) =>
     `git -C ${shellQuote(directory)} fetch --quiet --no-tags origin ${shellQuote(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)} && git -C ${shellQuote(directory)} cat-file -e ${sha}^{commit}`
 
-/** Cria o worktree próprio do ambiente ou o leva ao commit fixado. A pasta é só do Opex: nada nela é trabalho de alguém. */
-export function prepareWorktreeCommand(plan: EnvironmentPlan, sha: string): string {
+/**
+ * Cria a pasta desta versão no commit fixado. A da versão no ar (`others`) só solta a branch auxiliar, sem ter nenhum
+ * arquivo tocado: os containers dela podem servi-los direto do disco.
+ */
+export function prepareWorktreeCommand(plan: EnvironmentPlan, sha: string, others: readonly string[] = []): string {
     const git = `git -C ${shellQuote(plan.directory)}`
     const worktree = shellQuote(plan.worktreePath)
     return [
         `${git} worktree prune`,
+        ...others.filter((path) => path !== plan.worktreePath).map((path) => `if [ -e ${shellQuote(path)}/.git ]; then git -C ${shellQuote(path)} checkout --quiet --detach; fi`),
         `if [ -e ${worktree}/.git ]; then git -C ${worktree} checkout --quiet --force -B ${shellQuote(plan.helperBranch)} ${sha} && git -C ${worktree} clean -fdq; else ${git} worktree add --quiet --force -B ${shellQuote(plan.helperBranch)} ${worktree} ${sha}; fi`,
         `[ "$(git -C ${worktree} rev-parse HEAD)" = ${sha} ]`,
     ].join(" && ")
 }
 
+const removeWorktree = (directory: string, path: string) => {
+    const [git, worktree] = [`git -C ${shellQuote(directory)}`, shellQuote(path)]
+    return `if [ -e ${worktree} ]; then ${git} worktree remove --force ${worktree} 2>/dev/null || rm -rf ${worktree}; fi && ${git} worktree prune && [ ! -e ${worktree} ]`
+}
+
+/** Apaga a pasta de uma versão que saiu, só se nenhum container do ambiente ainda a monta. */
+export const retireWorktreeCommand = (plan: Pick<EnvironmentPlan, "directory" | "composeProject">, path: string) =>
+    `( ids=$(docker ps -aq ${projectLabel(plan.composeProject)}) && { [ -z "$ids" ] || mounts=$(docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids); } && ! printf '%s' "$mounts" | grep -qF ${shellQuote(path)} && ${removeWorktree(plan.directory, path)} )`
+
 const DIR_MARK = "@@opex-dir "
 const IGNORED_MARK = "@@opex-env-ignored "
+const LINK_MARK = "@@opex-link "
 const ERROR_MARK = "@@opex-compose-error"
+
+/** Links simbólicos que saem da pasta atual: um bind neles alcançaria dados de fora com um caminho que parece de dentro. */
+export const outsideLinksCommand = `root=$(pwd -P) && find . -path ./.git -prune -o -type l -print0 | while IFS= read -r -d '' link; do case "$(realpath -m "$link")/" in "$root"/*) ;; *) echo "${LINK_MARK}\${link#./}";; esac; done`
 
 const WRITE_ENV = `umask 077 && printf '%s' "$${ENV_SECRET}" | base64 -d > .env`
 
 /** A configuração final do Compose traz os valores das variáveis: só roda pelo executor SSH, que não guarda a saída. */
-const configSteps = (plan: EnvironmentPlan) => `echo "${DIR_MARK}$(pwd)" && errors=$(mktemp) && { ${compose(plan, "config --format json")} 2>"$errors" || { echo "${ERROR_MARK}"; tail -n 3 "$errors"; }; }; rm -f "$errors"`
+const configSteps = (plan: EnvironmentPlan) => `echo "${DIR_MARK}$(pwd)" && ${outsideLinksCommand} && errors=$(mktemp) && { ${compose(plan, "config --format json")} 2>"$errors" || { echo "${ERROR_MARK}"; tail -n 3 "$errors"; }; }; rm -f "$errors"`
 
 /** Lê a configuração do commit numa pasta temporária, sem tocar no worktree da versão no ar. */
 export const reviewConfigCommand = (plan: EnvironmentPlan, sha: string) =>
@@ -75,6 +92,7 @@ export const worktreeConfigCommand = (plan: EnvironmentPlan) =>
 export interface ConfigRead {
     dir: string
     envIgnored: boolean
+    outsideLinks: string[]
     config: IsolationConfig | null
     /** Texto do Compose quando a configuração não vale. */
     error: string | null
@@ -83,7 +101,7 @@ export interface ConfigRead {
 export function parseConfigOutput(output: string): ConfigRead {
     const lines = output.split(/\r?\n/)
     const after = (mark: string) => lines.find((line) => line.startsWith(mark))?.slice(mark.length).trim() ?? ""
-    const read = { dir: after(DIR_MARK), envIgnored: after(IGNORED_MARK) === "yes" }
+    const read = { dir: after(DIR_MARK), envIgnored: after(IGNORED_MARK) === "yes", outsideLinks: lines.filter((line) => line.startsWith(LINK_MARK)).map((line) => line.slice(LINK_MARK.length)) }
     const failed = lines.indexOf(ERROR_MARK)
     if (failed >= 0) return { ...read, config: null, error: lines.slice(failed + 1).join(" ").trim() || "erro sem detalhes" }
     const start = lines.findIndex((line) => line.startsWith("{"))
@@ -102,9 +120,12 @@ export function localBuildCommand(plan: EnvironmentPlan): { command: string; run
     return { command: `${build} && ${up}`, run: `cd ${shellQuote(plan.worktreePath)} && BUILDKIT_PROGRESS=plain ${build} && ${up}` }
 }
 
+/** O job destacado do SSH não passa pelo perfil da conta, onde o Node costuma entrar no PATH (nvm). */
+const LOGIN_PATH = `{ command -v npx > /dev/null || PATH="$PATH:$("\${SHELL:-/bin/bash}" -lic 'printf "\\n@@path %s\\n" "$PATH"' 2> /dev/null < /dev/null | sed -n 's/^@@path //p' | tail -n 1)"; export PATH; }`
+
 export function remoteBuildCommand(plan: Pick<EnvironmentPlan, "worktreePath">, statePath: string, attempt: string): { command: string; run: string } {
     const command = `npx --yes tsx scripts/preview-github.ts ${shellQuote(statePath)} ${shellQuote(attempt)}`
-    return { command, run: `cd ${shellQuote(plan.worktreePath)} && ${command}` }
+    return { command, run: `cd ${shellQuote(plan.worktreePath)} && ${LOGIN_PATH} && ${command}` }
 }
 
 const projectLabel = (project: string) => `--filter ${shellQuote(`label=com.docker.compose.project=${project}`)}`
@@ -117,17 +138,21 @@ export function containersSwapped(output: string, startedAt: Date): boolean {
     return !created.length || created.some((at) => at >= startedAt.getTime())
 }
 
-/** Só alcança o que tem o nome de projeto deste ambiente: containers, redes e, se pedido, volumes. */
-export function teardownCommands(input: { composeProject: string; directory: string; worktreePath: string; helperBranch: string; removeVolumes: boolean }): string[] {
+/**
+ * Só alcança o que tem o nome de projeto deste ambiente: containers, redes e, se pedido, volumes. Tudo pela etiqueta do
+ * projeto, sem o `docker compose`: ele leria o arquivo e as variáveis da pasta em que o SSH abre, e a do ambiente pode já
+ * ter saído numa tentativa anterior. Cada passo pode ser repetido.
+ */
+export function teardownCommands(input: { composeProject: string; directory: string; worktreePaths: readonly string[]; helperBranch: string; removeVolumes: boolean }): string[] {
     const label = projectLabel(input.composeProject)
     const git = `git -C ${shellQuote(input.directory)}`
-    const worktree = shellQuote(input.worktreePath)
     return [
-        `docker compose -p ${input.composeProject} down --remove-orphans`,
-        `[ -z "$(docker ps -aq ${label})" ]`,
+        `ids=$(docker ps -aq ${label}) && { [ -z "$ids" ] || { docker stop $ids > /dev/null && docker rm -f $ids > /dev/null; }; }`,
+        `ids=$(docker ps -aq ${label}) && [ -z "$ids" ]`,
+        `networks=$(docker network ls -q ${label}) && { [ -z "$networks" ] || docker network rm $networks > /dev/null; }`,
         ...(input.removeVolumes ? [`volumes=$(docker volume ls -q ${label}) && { [ -z "$volumes" ] || docker volume rm $volumes; }`] : []),
         `images=$(docker image ls -q ${label} | sort -u); [ -z "$images" ] || docker image rm $images >/dev/null 2>&1 || true`,
-        `if [ -e ${worktree} ]; then ${git} worktree remove --force ${worktree}; fi && ${git} worktree prune && [ ! -e ${worktree} ]`,
+        ...input.worktreePaths.map((path) => removeWorktree(input.directory, path)),
         `if ${git} show-ref --verify --quiet ${shellQuote(`refs/heads/${input.helperBranch}`)}; then ${git} branch -D ${shellQuote(input.helperBranch)}; fi`,
     ]
 }

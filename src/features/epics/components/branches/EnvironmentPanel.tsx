@@ -131,7 +131,7 @@ export function EnvironmentPanel({ epicId, repo, locked, stopLocked, onPublish }
             </div>
             {dialog === "variables" && <VariablesDialog epicId={epicId} repo={repo} locked={locked ?? (busy ? "Há uma operação em andamento." : null)} onClose={close} />}
             {dialog === "log" && environment && <EnvironmentLogDialog epicId={epicId} projectId={repo.projectId} projectName={projectName} environmentId={environment.id} onClose={close} />}
-            {dialog === "stop" && <StopEnvironmentDialog epicId={epicId} projectId={repo.projectId} projectName={projectName} onClose={close} />}
+            {dialog === "stop" && environment && <StopEnvironmentDialog epicId={epicId} projectId={repo.projectId} projectName={projectName} environment={environment} onClose={close} />}
         </section>
     )
 }

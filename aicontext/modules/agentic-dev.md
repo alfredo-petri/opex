@@ -412,7 +412,8 @@ descartar o shell) e cada trecho da saída vai ao vivo para a aba **Build (N)** 
     pasta. Se o app reiniciar ou o host não responder, a rotina `agentic-queue-pump` conclui a limpeza (folga de 1 min), em
     qualquer etapa da mesa, sem refazer o build nem chamar o agente. O registro não depende da mesa: outro build, a exclusão da
     mesa e a da central não apagam a pendência. São até 5 por passada, da mais antiga para a mais nova; cada tentativa adia a
-    seguinte em 10 min, então um job que sempre falha não segura os outros.
+    seguinte em 10 min, então um job que sempre falha não segura os outros. Job de um ambiente de teste de épico (OPE-290) guarda o
+    servidor em que rodou (`destination`) e só é apagado nele.
   - **Job confirmado:** o job é reservado com `previewBuild.jobConfirmed: false`, que vira `true` quando o host responde que
     ele começou (`onFollowing`). Com `true`, ou sem o campo (mesas antigas), a retomada **só acompanha** (`follow`) e nunca
     inicia o comando. Com `false`, ela **repete o início com o mesmo `jobId`**: o host inicia o comando que nunca chegou e

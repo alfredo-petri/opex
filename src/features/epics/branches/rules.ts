@@ -48,6 +48,8 @@ export const syncKey = (repo: string, branch: string) => `${repo.toLowerCase()}#
 
 /** Sem código de tarefa: a branch auxiliar e o PR não podem virar prova de entrega de uma filha. */
 export const syncHelperBranch = (sourceSha: string, syncId: string) => `epic-sync/${sourceSha.slice(0, 12)}-${syncId.slice(-8)}`
+/** Onde o merge é montado antes de a branch do épico avançar. */
+export const syncMergeBranch = (syncId: string) => `epic-merge/${syncId.slice(-12)}`
 export const syncPullTitle = (finalBranch: string) => `Sincronizar com ${finalBranch}`
 export const syncMergeMessage = (finalBranch: string, sourceSha: string) => `Sincroniza com ${finalBranch} (${sourceSha.slice(0, 7)})`
 
@@ -59,6 +61,15 @@ export const environmentBranch = (epicCode: string, projectId: string) => `epic-
 export const isOutdated = (env: Pick<IEpicEnvironment, "published" | "latestSha">): boolean => Boolean(env.published && env.latestSha && env.published.sha !== env.latestSha)
 
 export const environmentUrl = (env: Pick<IEpicEnvironment, "port" | "previewHost">): string | null => (env.port && env.previewHost ? `http://${env.previewHost}:${env.port}` : null)
+
+/** O que a pessoa vê ao decidir encerrar: a versão no ar e a tentativa em curso. Muda quando qualquer uma delas muda. */
+export const environmentRevision = (env: Pick<IEpicEnvironment, "published" | "offline" | "attempt">) => [env.published?.publicationId ?? "", env.offline ? "offline" : "", env.attempt ?? ""].join(":")
+
+/** O que o encerramento derruba, em texto: a versão no ar e a que está sendo publicada. */
+export function stopTargets({ published, target, status }: Pick<EpicEnvironmentDto, "published" | "target" | "status">, formatDate: (iso: string) => string): string[] {
+    const items = published ? [`No ar: ${published.sha.slice(0, 7)}, publicado em ${formatDate(published.at)}`] : ["Nenhuma versão no ar"]
+    return target && isEnvironmentBusy(status) && status !== "stopping" ? [...items, `Em publicação: ${target.sha.slice(0, 7)}`] : items
+}
 
 /**
  * O que sobra de uma tentativa que falhou. Antes da troca do container a versão publicada continua no ar; depois dela, a

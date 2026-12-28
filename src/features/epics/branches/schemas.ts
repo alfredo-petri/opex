@@ -31,7 +31,11 @@ export const publishActionSchema = z.discriminatedUnion("action", [
 ])
 export type PublishActionInput = z.infer<typeof publishActionSchema>
 
-export const stopEnvironmentSchema = z.object({ removeVolumes: z.boolean().default(false) })
+export const stopEnvironmentSchema = z.object({
+    removeVolumes: z.boolean().default(false),
+    /** `revision` do ambiente que a pessoa viu: outra versão ou tentativa pede nova confirmação. */
+    revision: z.string().min(1).max(200),
+})
 export type StopEnvironmentInput = z.infer<typeof stopEnvironmentSchema>
 
 export const ENVIRONMENT_VARIABLES_MAX = 200

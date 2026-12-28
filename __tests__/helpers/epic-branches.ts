@@ -22,7 +22,7 @@ export function withBranchDefaults(syncModel: unknown, environmentModel: unknown
   }
   environments!.create = async (doc) =>
     createEnvironment({
-      status: 'idle', attempt: null, target: null, published: null, offline: false, method: 'local', port: null, previewHost: null, composeProject: null, composeFile: '', worktreePath: null,
+      status: 'idle', attempt: null, target: null, published: null, offline: false, method: 'local', port: null, previewHost: null, composeProject: null, composeFile: '', worktreePath: null, candidatePath: null, retiredPaths: [], destination: null,
       directory: null, helperBranch: null, variables: [], variablesRevision: null, databaseKeys: [], noDatabase: false, noProduction: false, latestSha: null, latestAt: null, warnings: [], message: null,
       holder: null, leaseUntil: null, buildSent: false, removeVolumes: false, ...doc,
     })

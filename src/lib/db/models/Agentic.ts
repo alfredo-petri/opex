@@ -618,6 +618,8 @@ AgenticBuildSchema.index({ workbenchId: 1, number: 1 }, { unique: true })
 export interface IAgenticBuildJob {
     _id: string
     workbenchId: string
+    /** Servidor do Opex em que o job rodou (ambientes de teste dos épicos); ausente = host do OpenCode. */
+    destination?: string | null
     /** Quando a rotina pode tentar (de novo). */
     nextAttemptAt: Date
 }
@@ -626,6 +628,7 @@ const AgenticBuildJobSchema = new Schema<IAgenticBuildJob>(
     {
         _id: { type: String, required: true },
         workbenchId: { type: String, required: true },
+        destination: { type: String, default: null },
         nextAttemptAt: { type: Date, required: true },
     },
     { collection: "agentic_build_jobs", versionKey: false },

@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   wait: vi.fn(async () => true),
   server: vi.fn(async () => ({ available: true, reason: null as string | null })),
   settled: vi.fn(),
+  hold: vi.fn(async () => undefined),
+  releaseJob: vi.fn(async () => true),
+  destination: { current: 'opex@servidor (senha)' },
 }))
 
 vi.unmock('@/features/epics/server/gate')
@@ -32,7 +35,8 @@ vi.mock('@/features/epics/server/execution/reconcile', () => ({ reconcileEpicExe
 vi.mock('@/features/tasks/server/service', () => ({ TASK_AUDIT_ENTITY: 'Tarefa', publishTasksUpdated: vi.fn() }))
 vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: vi.fn() }))
 vi.mock('@/features/environments/server/settings', () => ({ runEnvHost: mocks.host }))
-vi.mock('@/features/environments/server/servers', () => ({ opexServerStatus: mocks.server }))
+vi.mock('@/features/environments/server/servers', () => ({ opexServerStatus: mocks.server, pinnedOpexRunner: async () => ({ run: mocks.host, destination: mocks.destination.current }) }))
+vi.mock('@/features/agentic/server/build-job-cleanup', () => ({ holdBuildJob: mocks.hold, releaseBuildJob: mocks.releaseJob }))
 vi.mock('@/features/environments/server/access', () => ({ envServerAccess: vi.fn(), toRunners: vi.fn() }))
 vi.mock('@/features/environments/server/service', () => ({ composePlanOf: vi.fn() }))
 vi.mock('@/features/environments/server/models', async () => ({ Environment: (await import('../../helpers/memory-model')).memoryModel() }))
@@ -113,6 +117,7 @@ beforeEach(async () => {
   mocks.jobExists.mockResolvedValue(false)
   mocks.wait.mockResolvedValue(true)
   mocks.server.mockResolvedValue({ available: true, reason: null })
+  mocks.destination.current = 'opex@servidor (senha)'
   created = '2026-01-01T00:00:00Z'
   compose = { services: { app: { environment: {} } } }
   mocks.host.mockImplementation(async (command: string) => {
@@ -181,6 +186,44 @@ describe('reinício do Opex', () => {
     expect((await Promise.all([resumeEnvironments(), resumeEnvironments()])).reduce((sum, item) => sum + item, 0)).toBe(1)
     await drain()
     expect(mocks.build).toHaveBeenCalledTimes(1)
+  })
+
+  it('quem perdeu a reserva e volta não grava, não comanda o servidor e não larga o job do outro', async () => {
+    let release: (() => void) | undefined
+    const paused = new Promise<void>((resolve) => (release = resolve))
+    mocks.build.mockImplementationOnce(async ({ beforeStart }: { beforeStart: () => Promise<void> }) => {
+      await beforeStart()
+      await paused
+      return { exitCode: 1, outcomeUnknown: false }
+    })
+    await publish()
+    await vi.waitFor(() => expect(env().buildSent).toBe(true))
+    const first = env().holder
+    // O outro processo não vê a operação viva neste: só a reserva vencida.
+    const stalled = activeOperations.get(String(env()._id))!
+    activeOperations.clear()
+    env().leaseUntil = new Date(Date.now() - 1)
+    mocks.jobExists.mockResolvedValue(true)
+    expect(await resumeEnvironments()).toBe(1)
+    await drain()
+    expect(env()).toMatchObject({ status: 'running', published: { sha: X1 }, holder: null })
+    const [saved, sent, settled] = [structuredClone(env()), mocks.host.mock.calls.length, mocks.settled.mock.calls.length]
+    expect(first).not.toBeNull()
+    release!()
+    await stalled.done
+    await settle()
+    expect(env()).toEqual(saved)
+    expect(mocks.host).toHaveBeenCalledTimes(sent)
+    expect(mocks.settled).toHaveBeenCalledTimes(settled)
+  })
+
+  it('retomada antes do build usa tentativa e pasta novas: um comando atrasado não a alcança', async () => {
+    await interrupted({ status: 'preparing', buildSent: false, worktreePath: null, candidatePath: '/srv/app/worktrees/antiga' })
+    await resumeEnvironments()
+    await drain()
+    expect(env().attempt).not.toBe('tentativa')
+    expect(env().worktreePath).not.toBe('/srv/app/worktrees/antiga')
+    expect(commands().some((command) => command.includes('/srv/app/worktrees/antiga') && command.includes('worktree remove'))).toBe(true)
   })
 
   it('a prévia do Opex não assume operações', async () => {

@@ -13,8 +13,8 @@ interface ComposeVolume {
 }
 
 export interface IsolationConfig {
-    services?: Record<string, { container_name?: string; network_mode?: string; environment?: Record<string, unknown> | null; ports?: { published?: string | number }[]; volumes?: ComposeVolume[] }>
-    volumes?: Record<string, { name?: string; external?: unknown } | null>
+    services?: Record<string, { container_name?: string; network_mode?: string; environment?: Record<string, unknown> | null; ports?: { published?: string | number }[]; volumes?: ComposeVolume[]; volumes_from?: string[] }>
+    volumes?: Record<string, { name?: string; external?: unknown; driver?: string; driver_opts?: Record<string, unknown> | null } | null>
 }
 
 export interface IsolationInput {
@@ -23,6 +23,8 @@ export interface IsolationInput {
     fileEnv: Env
     composeProject: string
     worktreePath: string
+    /** Links simbólicos do commit, relativos ao worktree, que levam para fora dele. */
+    outsideLinks: readonly string[]
     port: number
     /** O `.env` do worktree está fora do Git. */
     envIgnored: boolean
@@ -104,6 +106,17 @@ const inside = (path: string, root: string) => {
     return clean === root || clean.startsWith(`${root}/`)
 }
 
+/** Onde o volume guarda os dados de fato: o nome exclusivo não basta se o driver aponta para uma pasta ou servidor de fora. */
+function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationConfig["volumes"]>[string]>, composeProject: string, owns: (path: string) => boolean): string | null {
+    if (volume.external) return `O volume ${key} é externo e pode ser o da produção.`
+    if (volume.name && volume.name !== `${composeProject}_${key}`) return `O volume ${key} tem nome fixo e pode ser o da produção.`
+    if (volume.driver && volume.driver !== "local") return `O volume ${key} usa um driver próprio, e não dá para garantir que os dados são só do teste.`
+    const { type, o, device } = Object.fromEntries(Object.entries(volume.driver_opts ?? {}).map(([name, value]) => [name, String(value ?? "")]))
+    if (!Object.keys(volume.driver_opts ?? {}).length || type === "tmpfs") return null
+    if (/(^|,)r?bind(,|$)/.test(o ?? "") && device && owns(device)) return null
+    return `O volume ${key} guarda os dados fora do ambiente de teste (driver_opts) e pode usar os da produção.`
+}
+
 const unique = (items: string[]) => [...new Set(items)].sort()
 
 export function checkIsolation(input: IsolationInput): IsolationReport {
@@ -113,6 +126,9 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (!services.length) blockers.push("A configuração do Compose não tem serviços para publicar.")
     if (!input.envIgnored) blockers.push("O .env não está no .gitignore do projeto: adicione-o antes de publicar, para as variáveis não irem para o Git.")
 
+    const root = posix.normalize(input.worktreePath)
+    const owns = (path: string) => inside(path, root) && !input.outsideLinks.some((link) => inside(path, posix.join(root, link)))
+
     for (const [name, service] of services) {
         if (service.container_name) blockers.push(`O serviço ${name} usa container_name fixo: remova-o do Compose para o ambiente não disputar o container com outro.`)
         if (service.network_mode === "host") blockers.push(`O serviço ${name} usa a rede do host e abriria portas fora da reservada.`)
@@ -120,12 +136,13 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
             if (port.published !== undefined && String(port.published) !== "" && String(port.published) !== String(input.port)) blockers.push(`O serviço ${name} publica a porta ${port.published}, diferente da reservada (${input.port}). Use a variável de porta da central.`)
         }
         for (const volume of service.volumes ?? []) {
-            if (volume.type === "bind" && !inside(volume.source ?? "", posix.normalize(input.worktreePath))) blockers.push(`O serviço ${name} monta uma pasta do servidor fora do ambiente de teste.`)
+            if (volume.type === "bind" && !owns(volume.source ?? "")) blockers.push(`O serviço ${name} monta uma pasta do servidor fora do ambiente de teste.`)
         }
+        if (service.volumes_from?.some((from) => from.startsWith("container:"))) blockers.push(`O serviço ${name} usa os volumes de um container de fora do ambiente de teste.`)
     }
     for (const [key, volume] of Object.entries(config.volumes ?? {})) {
-        if (volume?.external) blockers.push(`O volume ${key} é externo e pode ser o da produção.`)
-        else if (volume?.name && volume.name !== `${input.composeProject}_${key}`) blockers.push(`O volume ${key} tem nome fixo e pode ser o da produção.`)
+        const problem = volume && volumeProblem(key, volume, input.composeProject, owns)
+        if (problem) blockers.push(problem)
     }
 
     const environments = [input.fileEnv, ...services.map(([, service]) => textEnv(service.environment))]

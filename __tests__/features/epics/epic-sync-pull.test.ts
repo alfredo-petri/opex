@@ -44,7 +44,8 @@ import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Ep
 import { EpicBranchSync, EpicEnvironment } from '@/lib/db/models/EpicBranches'
 import { reviewSync, startSync, SYNC_GRACE_MS } from '@/features/epics/server/branches/sync'
 import { cancelSync, finishSync, reconcileOpenSyncs } from '@/features/epics/server/branches/sync-pull'
-import { sha, withBranchDefaults } from '../../helpers/epic-branches'
+import { telemetry } from '@/lib/telemetry/server'
+import { operationsOf, sha, withBranchDefaults } from '../../helpers/epic-branches'
 import { integrationOf, integrationScene } from '../../helpers/epic-integration'
 
 const syncs = EpicBranchSync as unknown as MemoryModel
@@ -91,7 +92,7 @@ const openConflict = async () => {
 }
 /** A pessoa resolve o conflito na branch auxiliar, pelo GitHub. */
 const resolve = (helper: string) => {
-  mocks.refs.set(REPO, helper, [M1, M2, X1, sha('resolvido')])
+  mocks.refs.land(REPO, helper, [M1, M2, X1, sha('resolvido')])
   mocks.refs.pull(REPO, 100, { mergeable: true })
 }
 
@@ -150,9 +151,59 @@ describe('concluir', () => {
   it('resposta do merge perdida: reconhece o resultado sem repetir', async () => {
     const { helper } = await openConflict()
     resolve(helper)
-    mocks.refs.failWhen((path, method) => (method === 'PUT' ? { code: 'UNAVAILABLE', status: 502, after: true } : null))
+    mocks.refs.failWhen((path) => (path === `updateRef:${BRANCH}` ? { code: 'UNAVAILABLE', status: 502, after: true } : null))
     expect(await finishSync(epicId, projectId, 'dono')).toMatchObject({ outcome: 'synced' })
-    expect(mocks.refs.writes().filter((call) => call.method === 'PUT')).toHaveLength(1)
+    expect(writes('updateRef')).toHaveLength(1)
+  })
+
+  it('PR redirecionado para o destino final: recusa e não grava em nenhuma das duas', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    mocks.refs.pull(REPO, 100, { base: { ref: 'main' } })
+    await expect(finishSync(epicId, projectId, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED', message: expect.stringContaining('aponta para main') })
+    expect([commitsOf('main'), commitsOf(BRANCH)]).toEqual([M2, X1])
+    expect(syncs.docs[0]).toMatchObject({ status: 'pull_open' })
+  })
+
+  it('PR redirecionado durante a conclusão: a gravação só alcança a branch do épico', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    mocks.refs.failWhen((path) => {
+      if (path.endsWith('/merges')) mocks.refs.pull(REPO, 100, { base: { ref: 'main' } })
+      return null
+    })
+    expect(await finishSync(epicId, projectId, 'dono')).toMatchObject({ outcome: 'synced' })
+    expect(commitsOf('main')).toBe(M2)
+    expect((await review()).upToDate).toBe(true)
+  })
+
+  it('PR redirecionado e concluído no destino final não conta como sincronizado', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    mocks.refs.pull(REPO, 100, { base: { ref: 'main' } })
+    mocks.refs.mergePull(REPO, 100)
+    await reconcileOpenSyncs()
+    expect(syncs.docs[0]).toMatchObject({ status: 'failed', message: expect.stringContaining('concluído em main') })
+  })
+
+  it('a integração mudou no meio: recusa sem gravar, e o cancelamento continua possível', async () => {
+    const { helper } = await openConflict()
+    resolve(helper)
+    scene.epicDoc(epicId).integrations = [integrationOf(projectId, REPO, 'epic/outra')]
+    mocks.refs.set(REPO, 'epic/outra', [M1])
+    await expect(finishSync(epicId, projectId, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED' })
+    expect([commitsOf('main'), commitsOf(BRANCH), commitsOf('epic/outra')]).toEqual([M2, X1, M1])
+    await cancelSync(epicId, projectId, 'dono')
+    expect(syncs.docs[0]).toMatchObject({ status: 'cancelled' })
+  })
+
+  it('branch protegida: a conclusão fica com o GitHub', async () => {
+    mocks.refs.protect(REPO, BRANCH)
+    await sync()
+    await expect(finishSync(epicId, projectId, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED', message: expect.stringContaining('no GitHub') })
+    expect(commitsOf(BRANCH)).toBe(X1)
+    mocks.refs.mergePull(REPO, 100)
+    expect(await finishSync(epicId, projectId, 'dono')).toMatchObject({ outcome: 'synced' })
   })
 
   it('PR concluído por squash não conta como sincronizado', async () => {
@@ -188,5 +239,39 @@ describe('cancelar', () => {
     await cancelSync(epicId, projectId, 'dono')
     expect(mocks.refs.has(REPO, helper)).toBe(true)
     expect(commitsOf(BRANCH)).toBe(X1)
+  })
+})
+
+describe('telemetria', () => {
+  const collected = () => operationsOf(telemetry.drain(), 'epics.sync.')
+  const requests = (result: string) => Number(telemetry.render().match(new RegExp(`opex_epic_sync_requests_total\\{result="${result}"\\} (\\d+)`))?.[1] ?? 0)
+  beforeEach(() => {
+    telemetry.configure({ enabled: true, sampleRate: 1 })
+    telemetry.drain()
+  })
+
+  it('PR aberto não é sincronização concluída; o resultado conta uma vez, ao terminar', async () => {
+    const before = requests('pull_open')
+    const { helper } = await openConflict()
+    expect(collected()).toEqual({})
+    expect(requests('pull_open') - before).toBe(1)
+    resolve(helper)
+    mocks.refs.mergePull(REPO, 100)
+    await Promise.all([reconcileOpenSyncs(), reconcileOpenSyncs()])
+    await reconcileOpenSyncs()
+    expect(collected()).toEqual({ 'run:ok': 1 })
+  })
+
+  it('PR fechado sem merge conta como cancelada, e sem merge commit como erro', async () => {
+    await openConflict()
+    collected()
+    mocks.refs.pull(REPO, 100, { state: 'closed' })
+    await reconcileOpenSyncs()
+    expect(collected()).toEqual({ 'run:cancelled': 1 })
+    await openConflict()
+    collected()
+    mocks.refs.pull(REPO, 101, { state: 'closed', merged_at: '2026-12-28T12:00:00Z' })
+    await reconcileOpenSyncs()
+    expect(collected()).toEqual({ 'run:error': 1 })
   })
 })

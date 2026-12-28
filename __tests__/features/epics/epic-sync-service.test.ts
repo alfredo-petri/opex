@@ -42,6 +42,7 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
 import { EpicBranchSync, EpicEnvironment } from '@/lib/db/models/EpicBranches'
+import { syncMergeBranch } from '@/features/epics/branches/rules'
 import { compareBranches } from '@/features/epics/server/branches/compare'
 import { reviewSync, startSync, SYNC_GRACE_MS } from '@/features/epics/server/branches/sync'
 import { reconcileOpenSyncs } from '@/features/epics/server/branches/sync-pull'
@@ -64,6 +65,9 @@ let epicId = ''
 const review = () => reviewSync(epicId, projectId)
 const sync = async () => startSync(epicId, projectId, (await review()).token, 'dono')
 const commitsOf = (branch: string) => mocks.refs.head(REPO, branch)
+const containsM2 = async () => (await compareBranches(epicId, projectId)).incoming.total === 0
+/** Branches de merge que sobraram no GitHub. */
+const auxiliaries = () => syncs.docs.map((doc) => syncMergeBranch(String(doc._id))).filter((name) => mocks.refs.has(REPO, name))
 const writes = (part: string) => mocks.refs.writes().filter((call) => call.path.includes(part))
 
 beforeEach(async () => {
@@ -114,7 +118,8 @@ describe('sincronizar', () => {
   it('traz o destino final para a branch do épico e nunca grava no destino', async () => {
     expect(await sync()).toMatchObject({ outcome: 'synced', sync: { status: 'done', sourceSha: M2, targetSha: X1 } })
     expect(commitsOf('main')).toBe(M2)
-    expect(mocks.refs.writes().map((call) => call.path)).toEqual([`/repos/${REPO}/merges`])
+    // O merge é montado na auxiliar; a branch do épico só avança pela troca condicionada, que também apaga a auxiliar.
+    expect(mocks.refs.writes().map((call) => call.path.replace(/epic-merge.+/, 'auxiliar'))).toEqual([`/repos/${REPO}/git/refs`, `/repos/${REPO}/merges`, `updateRef:${REPO}:${BRANCH}`, `deleteRef:${REPO}:auxiliar`])
     // O trabalho do épico continua no histórico: nada foi reescrito.
     expect((await compareBranches(epicId, projectId))).toMatchObject({ incoming: { total: 0 } })
     expect((await compareBranches(epicId, projectId)).outgoing.commits.map((commit) => commit.sha)).toContain(X1)
@@ -136,6 +141,29 @@ describe('sincronizar', () => {
     await expect(startSync(epicId, projectId, token, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED', status: 409 })
     expect(mocks.refs.writes()).toEqual([])
     expect(syncs.docs).toHaveLength(0)
+  })
+
+  it('a branch do épico avançou entre a conferência e a gravação: nada é gravado e o commit novo fica', async () => {
+    const { token } = await review()
+    const X2 = sha('x2')
+    mocks.refs.failWhen((path) => {
+      if (path.endsWith('/merges') && commitsOf(BRANCH) === X1) mocks.refs.commit(REPO, BRANCH, X2)
+      return null
+    })
+    await expect(startSync(epicId, projectId, token, 'dono')).rejects.toMatchObject({ code: 'EPIC_BRANCHES_CHANGED', status: 409 })
+    expect(commitsOf(BRANCH)).toBe(X2)
+    expect(await containsM2()).toBe(false)
+    expect(syncs.docs[0]).toMatchObject({ status: 'failed', openKey: null, message: expect.stringContaining('Nada foi gravado') })
+    expect(auxiliaries()).toEqual([])
+    mocks.refs.failWhen(null)
+    expect(await sync()).toMatchObject({ outcome: 'synced', sync: { targetSha: X2 } })
+  })
+
+  it('o GitHub recusa a gravação direta sem a ponta ter mudado: segue por PR', async () => {
+    mocks.refs.failWhen((path) => (path === `updateRef:${BRANCH}` ? { code: 'REJECTED', status: 422, message: 'Rule violations' } : null))
+    expect(await sync()).toMatchObject({ outcome: 'pull_open', message: expect.stringContaining('protegida') })
+    expect(commitsOf(BRANCH)).toBe(X1)
+    expect(auxiliaries()).toEqual([])
   })
 
   it('dois cliques juntos fazem um merge só', async () => {
@@ -166,6 +194,12 @@ describe('resposta perdida e reinício', () => {
     mocks.refs.failWhen((path) => (path.endsWith('/merges') ? { code: 'UNAVAILABLE', status: 502, after: true } : null))
     expect(await sync()).toMatchObject({ outcome: 'synced' })
     expect(writes('/merges')).toHaveLength(1)
+  })
+
+  it('a branch avançou, mas a resposta não chegou: conclui sem repetir', async () => {
+    mocks.refs.failWhen((path) => (path === `updateRef:${BRANCH}` ? { code: 'UNAVAILABLE', status: 502, after: true } : null))
+    expect(await sync()).toMatchObject({ outcome: 'synced' })
+    expect(writes('updateRef')).toHaveLength(1)
   })
 
   it('o merge não chegou: fica aberta, e a rotina encerra com o motivo depois do prazo', async () => {
@@ -199,6 +233,6 @@ it('telemetria: cada tentativa conta uma vez, com o próprio resultado e sem nom
   await sync()
   await compareBranches(epicId, projectId)
   const batch = telemetry.drain()
-  expect(operationsOf(batch, 'epics.')).toMatchObject({ 'sync.run:error': 1, 'sync.run:ok': 1, 'branches.compare:ok': 1 })
+  expect(operationsOf(batch, 'epics.')).toMatchObject({ 'sync.run:ok': 1, 'branches.compare:ok': 1 })
   for (const secret of [REPO, BRANCH, M2, epicId, projectId, 'dono']) expect(JSON.stringify(batch.rollups)).not.toContain(secret)
 })

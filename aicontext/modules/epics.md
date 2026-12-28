@@ -155,10 +155,14 @@ ambiente de teste), sem mesa para a raiz e sem o épico concluído. Regras puras
 - **Comparar** lê as duas pontas e compara pelos commits, nos dois sentidos. A **revisão** traz também os arquivos em conflito e as mesas
   abertas que saem da branch, e devolve um `token` com os dois commits. Se uma ponta avançar, a confirmação recusa com 409
   `EPIC_BRANCHES_CHANGED`. Nada a trazer responde "já está atualizada", sem commit novo.
-- **Sem conflito**: merge commit por `POST /repos/{repo}/merges`, com o commit revisado do destino final. Sem force-push nem rebase.
+- **Sem conflito** (`land.ts`): o merge commit é montado numa branch auxiliar (`epic-merge/…`) e a branch do épico avança para ele por
+  `updateRefs`, **só se a ponta dela ainda for a revisada**; se outro commit chegou, nada é gravado (409 `EPIC_BRANCHES_CHANGED`).
+  `POST /merges` direto não serve: ele não aceita a ponta esperada do destino. Sem force-push nem rebase.
 - **Com conflito ou branch protegida**: abre um PR a partir da branch auxiliar `epic-sync/…`, criada no commit do destino final. Se a
-  origem fosse a própria branch final, resolver o conflito pelo GitHub gravaria nela. **Concluir** reconfere o PR e faz o merge commit na
-  ponta conferida; **Cancelar** fecha o PR. A auxiliar só é apagada quando não há resolução que se perderia. Nome, título e texto não
+  origem fosse a própria branch final, resolver o conflito pelo GitHub gravaria nela. **Concluir** exige a mesma integração, o mesmo destino
+  final e o PR ainda entre as duas branches da operação, e leva o conteúdo do PR à branch do épico pelo mesmo `land.ts`: a base do PR nunca
+  decide onde o Opex grava, então trocá-la no GitHub não leva nada ao destino final. Branch do épico protegida se conclui pelo PR, no GitHub.
+  **Cancelar** fecha o PR. A auxiliar só é apagada quando não há resolução que se perderia. Nome, título e texto não
   levam código de tarefa: o PR não pode virar prova de entrega.
 - PR concluído por squash ou rebase não traz o histórico: a operação falha com o motivo (`EPIC_SYNC_SQUASHED`).
 - **Arquivos em conflito** (`conflicts.ts`): a API do GitHub não os informa, então o servidor calcula com `git merge-tree`, sem tocar em
@@ -176,12 +180,20 @@ ambiente de teste), sem mesa para a raiz e sem o épico concluído. Regras puras
 - **Método** Local ou GitHub Action, o da central. O Local entra na fila global de builds; o GitHub Action usa o
   `scripts/preview-github.ts` do projeto. Roda sempre no Servidor do Opex, nunca no PC. Pasta, projeto do Compose, porta e branch auxiliar
   (`epic-env/…`) são próprios: os ambientes das mesas não são tocados. A porta sai da faixa da central, do fim para o começo.
+- **Servidor** (`host.ts`): o destino SSH é gravado na publicação, e preparar, construir, conferir, retomar, limpar o job e encerrar usam
+  só ele. Se o Servidor do Opex passar a ser outro, publicar e encerrar recusam com o motivo, em vez de agir na máquina errada.
+- **Pasta por tentativa**: a versão nova é preparada, conferida e construída em outra pasta (`candidatePath`). Nenhum arquivo nem o `.env` da
+  versão no ar muda até os containers trocarem. A pasta sem uso (`retiredPaths`) sai depois, só se nenhum container a monta.
 - **Versão exibida** é sempre a publicada. Se a branch avança, o ambiente fica **Desatualizado** até alguém clicar em **Atualizar**, que
   mostra a versão atual e a nova. Falha antes da troca do container mantém a anterior no ar; depois dela, o ambiente aparece fora do ar.
-- **Encerrar** cancela a publicação em curso, derruba os containers, apaga pasta e branch auxiliar e só então libera a porta. Apagar os
-  volumes de teste é opção à parte, desligada. O banco externo nunca é apagado. Funciona também com o épico concluído ou arquivado.
+- **Uma falha não esconde os outros**: branch apagada, GitHub ou servidor sem resposta viram impedimento daquele repositório na revisão.
+- **Encerrar** cancela a publicação em curso, derruba os containers, apaga pastas e branch auxiliar e só então libera a porta. Containers,
+  redes e volumes são achados pela etiqueta do projeto do Compose, sem depender da pasta nem do arquivo: repetir depois de uma limpeza parcial
+  termina o que faltou. A confirmação leva a `revision` do que a pessoa viu (versão no ar e tentativa); se outra publicação entrou, 409
+  `EPIC_BRANCHES_CHANGED` e nada é derrubado. Apagar os volumes de teste é opção à parte, desligada. O banco externo nunca é apagado. Funciona também com o épico concluído ou arquivado.
 - **Retomada**: quem conduz renova uma reserva de 60 s. Vencida, a rotina `agentic-queue-pump` assume e reencontra o mesmo job do build,
-  sem iniciar outro.
+  sem iniciar outro. Antes de o build ser enviado, recomeça com tentativa e pasta novas. Cada retomada cria uma posse nova (`holder`), exigida em
+  toda gravação e conferida antes de cada comando no servidor: quem a perdeu para sem gravar, sem comandar e sem cancelar o job.
 - Com ambiente no servidor ou operação em andamento (mesmo na fila, ainda sem porta), excluir o épico (`EPIC_HAS_ENVIRONMENT`) ou a central do projeto (`CENTRAL_IN_USE`) é recusado.
 
 **Variáveis** (`server/environment/variables.ts`): cifradas no banco, por repositório do épico; **não** vêm do `.env` das prévias, que aponta
@@ -192,7 +204,9 @@ padrão do SSH do Servidor do Opex. Sem esse SSH configurado em Ambientes › Se
 produção (o `.env` da central e os Ambientes implantados do projeto):
 
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (Redis: endereço e índice); banco ou produção não reconhecidos,
-  sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; pasta do servidor fora do ambiente;
+  sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; volume cujo `driver` ou `driver_opts` guarda os
+  dados fora do ambiente (só passam o local comum, o em memória e o apoiado em pasta do ambiente); volumes de um container de fora; pasta do
+  servidor fora do ambiente, inclusive por link simbólico do repositório;
   `container_name` fixo; rede do host; porta diferente da reservada; `.env` fora do `.gitignore`.
 - **Avisa e pede aceite**: S3, SMTP, Pusher, webhooks, tokens e afins com o mesmo valor da produção, pelo nome da variável. O teste pode
   então enviar e-mail ou gravar arquivo de verdade (decisão do dono: só o banco bloqueia).
@@ -704,7 +718,7 @@ confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automa
 pessoa os aceita. `get_epic_promotion` mostra a entrega final e só
 lê: abrir o PR, aprovar, fazer o merge e apagar a branch ficam com o dono. `get_epic_test_status`, `preview_epic_sync` e
 `preview_epic_environment` só leem; `sync_epic_branch`, `publish_epic_environment` e `stop_epic_environment` pedem confirmação, e as duas
-primeiras exigem o `token` da prévia. Serviço igual ao da produção só é aceito pela pessoa, no card. Concluir ou cancelar o PR da
+primeiras exigem o `token` da prévia; a de encerrar exige a `revision` do ambiente consultado. Serviço igual ao da produção só é aceito pela pessoa, no card. Concluir ou cancelar o PR da
 sincronização e ver ou gravar variáveis ficam na tela. `needsOwner` traz a mesma lista "Precisa de mim" da
 tela, com o tipo da pendência, a ação e o link.
 

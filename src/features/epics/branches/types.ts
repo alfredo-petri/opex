@@ -80,6 +80,8 @@ export interface EnvironmentVersionDto {
 
 export interface EpicEnvironmentDto {
     id: string
+    /** Volta no encerramento: só vale para a versão e a tentativa que a tela mostrou. */
+    revision: string
     status: EpicEnvironmentStatus
     /** Etapa em curso, em texto; `null` parado. */
     step: string | null
@@ -134,7 +136,8 @@ export interface PublishReviewRepoDto {
     projectName: string
     repo: string
     branch: string
-    sha: string
+    /** `null` = a ponta da branch não pôde ser lida (o motivo está em `blockers`). */
+    sha: string | null
     /** Versão que será substituída. */
     current: { sha: string; at: string } | null
     deliveries: EnvironmentDeliveryDto[]
