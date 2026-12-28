@@ -13,7 +13,7 @@ interface ComposeVolume {
 }
 
 export interface IsolationConfig {
-    services?: Record<string, { container_name?: string; network_mode?: string; environment?: Record<string, unknown> | null; ports?: { published?: string | number }[]; volumes?: ComposeVolume[]; volumes_from?: string[] }>
+    services?: Record<string, { container_name?: string; network_mode?: string; environment?: Record<string, unknown> | null; build?: { args?: Record<string, unknown> | null } | null; ports?: { published?: string | number }[]; volumes?: ComposeVolume[]; volumes_from?: string[] }>
     volumes?: Record<string, { name?: string; external?: unknown; driver?: string; driver_opts?: Record<string, unknown> | null } | null>
 }
 
@@ -49,8 +49,7 @@ export interface IsolationReport {
 
 interface Database {
     key: string
-    kind: string
-    host: string
+    kind: "redis" | "other"
     name: string
 }
 
@@ -73,14 +72,16 @@ function fromUri(key: string, value: string): Database | null {
     const rest = value.slice(value.indexOf("://") + 3)
     const [location = "", query = ""] = rest.split("?", 2)
     const slash = location.indexOf("/", location.lastIndexOf("@") + 1)
-    const authority = slash < 0 ? location : location.slice(0, slash)
-    const host = authority.slice(authority.lastIndexOf("@") + 1).toLowerCase()
     const path = slash < 0 ? "" : decode(location.slice(slash + 1)).toLowerCase()
-    if (/^(redis|valkey)/.test(scheme)) return { key, kind: "redis", host, name: path || new URLSearchParams(query).get("db") || "0" }
-    if (scheme === "sqlserver") return { key, kind: "sql", host, name: (/;\s*database=([^;]+)/i.exec(rest)?.[1] ?? path).toLowerCase() }
+    if (/^(redis|valkey)/.test(scheme)) {
+        const index = path || new URLSearchParams(query).get("db") || "0"
+        // Como os clientes leem: `00` e `0/` também são o índice 0. O ilegível conta como 0, o padrão.
+        return { key, kind: "redis", name: String(Number.parseInt(index, 10) || 0) }
+    }
+    if (scheme === "sqlserver") return { key, kind: "other", name: (/;\s*database=([^;]+)/i.exec(rest)?.[1] ?? path).toLowerCase() }
     // Sem nome na URI, o driver do Mongo usa `test`.
-    if (scheme.startsWith("mongodb")) return { key, kind: "mongo", host, name: path || "test" }
-    return { key, kind: "sql", host, name: path }
+    if (scheme.startsWith("mongodb")) return { key, kind: "other", name: path || "test" }
+    return { key, kind: "other", name: path }
 }
 
 export function databasesOf(env: Env, marked: readonly string[]): Database[] {
@@ -89,21 +90,12 @@ export function databasesOf(env: Env, marked: readonly string[]): Database[] {
         if (!value) return []
         const uri = fromUri(key, value)
         if (uri) return [uri]
-        return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "name", host: "", name: value.toLowerCase() }] : []
+        return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "other" as const, name: value.toLowerCase() }] : []
     })
 }
 
-const isLoopback = (host: string) => /^(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(host)
-const withPort = (host: string) => (/:\d+$/.test(host) ? host : `${host}:6379`)
-
-function sameDatabase(a: Database, b: Database): boolean {
-    if ((a.kind === "redis") !== (b.kind === "redis")) return false
-    // O nome decide mesmo com outro host: `mongodb` e `localhost` podem ser o mesmo servidor.
-    if (a.kind !== "redis") return a.name === b.name
-    if (a.name !== b.name) return false
-    const [left, right] = [withPort(a.host), withPort(b.host)]
-    return left === right || ((isLoopback(left) || isLoopback(right)) && left.split(":").pop() === right.split(":").pop())
-}
+/** O nome (no Redis, o índice) decide mesmo com outro endereço: dois nomes de host ou portas podem levar ao mesmo servidor. */
+const sameDatabase = (a: Database, b: Database) => a.kind === b.kind && a.name === b.name
 
 const textEnv = (environment: Record<string, unknown> | null | undefined): Env => Object.fromEntries(Object.entries(environment ?? {}).flatMap(([key, value]) => (value === null || value === undefined ? [] : [[key, String(value)]])))
 
@@ -170,18 +162,22 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     }
 
     const environments = [input.fileEnv, ...services.map(([, service]) => textEnv(service.environment))]
+    // O Dockerfile pode usar o banco já no build, como numa migração, antes de o container existir.
+    const buildArgs = services.map(([, service]) => textEnv(service.build?.args))
     const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
+    const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
     const live = production.flatMap((env) => databasesOf(env, databaseKeys))
-    const same = unique(databases.filter((item) => live.some((other) => sameDatabase(item, other))).map((item) => item.key))
-    if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome.`)
+    const isLive = (item: Database) => live.some((other) => sameDatabase(item, other))
+    const same = unique([...databases.filter(isLive).map((item) => item.key), ...buildDatabases.filter(isLive).map((item) => `${item.key} (build.args do Compose)`)])
+    if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
     if (!production.length) {
         if (!input.noProduction) blockers.push('A configuração de produção não foi encontrada: vincule o projeto a um Ambiente ou marque "Este projeto não tem produção".')
-    } else if (databases.length && !live.length) blockers.push("O banco da produção não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
+    } else if ((databases.length || buildDatabases.length) && !live.length) blockers.push("O banco da produção não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
 
-    const databaseNames = new Set(databases.map((item) => item.key))
+    const databaseNames = new Set([...databases, ...buildDatabases].map((item) => item.key))
     const shared = unique(
-        environments.flatMap((env) =>
+        [...environments, ...buildArgs].flatMap((env) =>
             Object.entries(env)
                 .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && production.some((other) => other[key] === value))
                 .map(([key]) => key),

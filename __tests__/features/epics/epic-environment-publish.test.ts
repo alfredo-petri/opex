@@ -194,6 +194,28 @@ describe('publicar', () => {
     expect(mocks.build).not.toHaveBeenCalled()
   })
 
+  it('banco da produção no build.args bloqueia a revisão e, se aparecer depois dela, a tentativa antes do build', async () => {
+    const own = { services: { app: { environment: { DATABASE_URL: SECRET }, build: { args: { DATABASE_URL: 'mongodb://mongodb:27017/app' } } } } }
+    await publish()
+    compose = own
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('DATABASE_URL (build.args') })
+    expect(mocks.build).not.toHaveBeenCalled()
+    expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain('DATABASE_URL (build.args')
+  })
+
+  it('Redis: outro nome para o mesmo índice bloqueia; índice separado publica', async () => {
+    const respond = mocks.host.getMockImplementation()!
+    mocks.host.mockImplementation(async (command: string, ...rest: unknown[]) => (command.includes('cat ') && command.includes('.env') ? { exitCode: 0, output: `${PROD_ENV}REDIS_URL=redis://redis:6379/0\n` } : respond(command, ...rest)))
+    await saveVariables({ MONGODB_URI: SECRET, REDIS_URL: 'redis://cache:6379/0' })
+    await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+    await saveVariables({ MONGODB_URI: SECRET, REDIS_URL: 'redis://cache:6379/1' })
+    await publish()
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'running' })
+    expect(mocks.build).toHaveBeenCalledTimes(1)
+  })
+
   it('serviço igual ao da produção pede aceite', async () => {
     await saveVariables({ MONGODB_URI: SECRET, S3_BUCKET: 'arquivos' })
     expect((await reviewPublish(epicId, [projectId])).repos[0]).toMatchObject({ blockers: [], sharedVariables: ['S3_BUCKET'] })

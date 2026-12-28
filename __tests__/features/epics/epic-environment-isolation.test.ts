@@ -32,16 +32,38 @@ describe('banco', () => {
     expect(check({ config: config({ environment: { DATABASE_URL: PROD.MONGODB_URI } }) }).blockers[0]).toContain('DATABASE_URL')
   })
 
+  it('banco da produção no build bloqueia, mesmo com o de teste no serviço', () => {
+    const build = (args: Record<string, unknown>, fields: Partial<IsolationInput> = {}) => check({ config: config({ environment: { DATABASE_URL: 'mongodb://h/teste' }, build: { args } }), ...fields })
+    const { blockers } = build({ DATABASE_URL: PROD.MONGODB_URI })
+    expect(blockers).toHaveLength(1)
+    expect(blockers[0]).toContain('DATABASE_URL (build.args')
+    expect(blockers[0]).not.toContain('segredo')
+    expect(build({ BANCO: 'app' }, { databaseKeys: ['BANCO'], production: [{ BANCO: 'app' }] }).blockers.join()).toContain('BANCO (build.args')
+    expect(build({ DATABASE_URL: 'mongodb://h/teste', VERSAO: 1, VAZIO: null })).toEqual({ blockers: [], shared: [] })
+    expect(build({ S3_BUCKET: 'arquivos' }).shared).toEqual(['S3_BUCKET'])
+  })
+
+  it('banco só no build não vale como banco do ambiente, e exige reconhecer o da produção', () => {
+    const own = config({ build: { args: { DATABASE_URL: 'mongodb://h/teste' } } })
+    expect(check({ config: own, fileEnv: {} }).blockers[0]).toContain('Nenhuma variável de banco')
+    expect(check({ config: own, fileEnv: {}, noDatabase: true, production: [{ X: '1' }] }).blockers[0]).toContain('banco da produção não foi reconhecido')
+  })
+
   it('URI do Mongo sem nome usa `test`, como o driver', () => {
     expect(databasesOf({ A: 'mongodb://h:27017' }, [])).toMatchObject([{ name: 'test' }])
     expect(check({ fileEnv: { MONGO: 'mongodb://h' }, production: [{ MONGO: 'mongodb://h/' }] }).blockers).toHaveLength(1)
   })
 
-  it('Redis compara endereço e índice', () => {
+  it('Redis: só outro índice comprova que não é o da produção', () => {
     const redis = (own: string, live: string) => check({ fileEnv: { R: own }, production: [{ R: live }] }).blockers.length
     expect(redis('redis://cache:6379/0', 'redis://cache')).toBe(1)
     expect(redis('redis://cache:6379/1', 'redis://cache')).toBe(0)
     expect(redis('redis://localhost:6379', 'redis://cache:6379')).toBe(1)
+    // Dois nomes na rede do Docker podem ser o mesmo container, e a porta publicada muda.
+    expect(redis('redis://cache:6379/0', 'redis://redis:6379/0')).toBe(1)
+    expect(redis('redis://cache:6380', 'redis://redis:6379?db=0')).toBe(1)
+    for (const index of ['00', '0/', 'x']) expect(redis(`redis://cache:6379/${index}`, 'redis://redis:6379/0')).toBe(1)
+    expect(redis('redis://cache:6379/1', 'redis://redis:6379/0')).toBe(0)
   })
 
   it('sem banco reconhecido, exige marcar a variável ou dizer que não usa', () => {
