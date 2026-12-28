@@ -12,11 +12,13 @@ type Env = Record<string, string>
 interface ComposeVolume {
     type?: string
     source?: string
+    target?: string
 }
 
 /** Referência de um serviço a um `secrets` ou `configs` do Compose. */
 interface ComposeFileRef {
     source?: string
+    target?: string
 }
 
 /** De onde vem o que o Compose entrega como arquivo dentro do container. O externo não traz `file`, `environment` nem `content`. */
@@ -55,6 +57,8 @@ export interface IsolationInput {
     files: Readonly<Record<string, string>>
     /** Pastas e arquivos do worktree montados por bind, com o que não deu para ler em cada um. O texto do resto está em `files`. Fora daqui = não conferido. */
     mounts: Readonly<Record<string, readonly string[]>>
+    /** Links simbólicos dentro das pastas montadas, com o destino como está escrito: é o container que o resolve. */
+    mountLinks: Readonly<Record<string, string>>
     port: number
     /** Containers da produção. Cada um mostra o próprio banco ou declara que não usa: o de um não vale pelo outro. Vazio = produção não encontrada. */
     production: readonly ProductionContainer[]
@@ -207,7 +211,7 @@ function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationCon
 const CONTENT_URI = /[a-z][a-z+]*:\/\/[^\s"'`<>]+/gi
 
 interface FileText {
-    /** Página, estilo ou documentação: só uma URI de banco conta, porque o nome solto (`<div id="app">`) é texto. */
+    /** Página, estilo ou documentação: contam os campos e as conexões; o nome solto (`<div id="app">`) é texto. */
     page?: boolean
     label: string
     text: string
@@ -246,18 +250,64 @@ function composeFiles({ config, fileEnv, links, files }: IsolationInput, root: s
     }
 }
 
+type ComposeService = NonNullable<IsolationConfig["services"]>[string]
+
+const LINK_HOPS = 40
+
+/**
+ * O caminho, visto de dentro do container, termina em algo que o Opex conferiu? Os links são seguidos um a um: o destino pode
+ * ser um arquivo da imagem, que ninguém leu, mesmo que no servidor o link leve a um do projeto.
+ */
+function reachesChecked(path: string, service: ComposeService, links: Readonly<Record<string, string>>): boolean {
+    const mounts = [
+        ...(service.volumes ?? []).map(({ type, source = "", target = "" }) => ({ source: type === "bind" ? source : null, target })),
+        ...[...(service.secrets ?? []), ...(service.configs ?? [])].map(({ target = "" }) => ({ source: "", target })),
+    ].flatMap((mount) => (mount.target.startsWith("/") ? [{ ...mount, target: mount.target.replace(/\/+$/, "") }] : []))
+    // Vale a montagem mais específica: ela cobre o que a de fora tem naquele caminho.
+    const mountOf = (at: string) => mounts.filter(({ target }) => at === target || at.startsWith(`${target}/`)).sort((a, b) => b.target.length - a.target.length)[0]
+    let at = "/"
+    let hops = 0
+    const pending = path.split("/")
+    while (pending.length) {
+        const part = pending.shift()!
+        if (!part || part === ".") continue
+        if (part === "..") {
+            at = posix.dirname(at)
+            // Fora da montagem, a pasta de cima é a da imagem, e pode não ser a do caminho escrito no Compose.
+            if (!mountOf(at)) return false
+            continue
+        }
+        const next = posix.join(at, part)
+        const mount = mountOf(next)
+        const link = mount?.source && next !== mount.target ? `${mount.source}${next.slice(mount.target.length)}` : ""
+        if (!Object.hasOwn(links, link)) {
+            at = next
+            continue
+        }
+        if (++hops > LINK_HOPS) return false
+        const target = links[link]!
+        if (target.startsWith("/")) at = "/"
+        pending.unshift(...target.split("/"))
+    }
+    return typeof mountOf(at)?.source === "string"
+}
+
 /** O que os serviços montam do worktree por bind: a conexão pode estar num arquivo de lá, como a de um migrador. */
-function mountedFiles({ config, links, files, mounts }: IsolationInput, root: string): { blockers: string[]; texts: FileText[] } {
+function mountedFiles({ config, links, files, mounts, mountLinks }: IsolationInput, root: string): { blockers: string[]; texts: FileText[] } {
     const shown = (path: string) => path.slice(root.length + 1) || "a raiz do projeto"
-    const sources = Object.entries(config.services ?? {}).flatMap(([service, { volumes }]) => (volumes ?? []).flatMap(({ type, source = "" }) => (type === "bind" && staysInside(source, root, links) ? [{ service, source }] : [])))
+    const sources = Object.entries(config.services ?? {}).flatMap(([service, value]) => (value.volumes ?? []).flatMap(({ type, source = "", target = "" }) => (type === "bind" && staysInside(source, root, links) ? [{ service, value, source, target }] : [])))
     const paths = new Set(sources.flatMap(({ source }) => Object.keys(files).filter((path) => path === source || path.startsWith(`${source}/`))))
+    const listed = (items: readonly string[]) => `${items.slice(0, 3).map(shown).join(", ")}${items.length > 3 ? ` e mais ${items.length - 3}` : ""}`
+    const lost = sources.flatMap(({ service, value, source, target }) => {
+        const names = Object.keys(mountLinks).filter((path) => path.startsWith(`${source}/`) && !reachesChecked(`${target}${path.slice(source.length)}`, value, mountLinks))
+        return names.length ? [`O serviço ${service} monta ${shown(source)}, e dentro do container estes links levam a um lugar que o Opex não confere e que pode ter a conexão da produção: ${listed(names)}. Troque cada link pelo arquivo ou aponte-o para dentro do que é montado.`] : []
+    })
     return {
-        blockers: sources.flatMap(({ service, source }) => {
+        blockers: [...lost, ...sources.flatMap(({ service, source }) => {
             const unread = Object.hasOwn(mounts, source) ? mounts[source]! : [source]
             if (!unread.length) return []
-            const names = `${unread.slice(0, 3).map(shown).join(", ")}${unread.length > 3 ? ` e mais ${unread.length - 3}` : ""}`
-            return [`O serviço ${service} monta ${shown(source)}, e não foi possível conferir a conexão em ${names} (arquivo binário, maior que 64 KB, sem permissão ou pasta com mais de 500 arquivos). Monte só os arquivos de texto necessários e entregue a conexão por uma variável do ambiente de teste ou por secrets ou configs.`]
-        }),
+            return [`O serviço ${service} monta ${shown(source)}, e não foi possível conferir a conexão em ${listed(unread)} (arquivo binário, maior que 64 KB, sem permissão ou pasta com mais de 500 arquivos). Monte só os arquivos de texto necessários e entregue a conexão por uma variável do ambiente de teste ou por secrets ou configs.`]
+        })],
         texts: [...paths].map((path) => ({ label: `arquivo ${shown(path)}`, text: plainText(files[path]!), page: /\.(?:html?|css|svg|md)$/i.test(path) })),
     }
 }
@@ -322,7 +372,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     const ofRedis = (item: Database) => item.kind === "redis" || /redis|valkey/i.test(item.key)
     const names: ProductionNames = { databases: new Set(known.filter((item) => item.name && !ofRedis(item)).map((item) => item.name)), redisIndexes: new Set(known.filter(ofRedis).map((item) => item.name)), marked: databaseKeys }
-    const found = texts.filter(({ label, page }) => !page && !same.includes(label)).map(({ label, text }) => ({ label, problem: fileProblem(text, names) }))
+    const found = texts.filter(({ label }) => !same.includes(label)).map(({ label, text, page }) => ({ label, problem: fileProblem(text, names, page) }))
     const filesWith = (problem: FileProblem) => unique(found.filter((item) => item.problem === problem).map((item) => item.label))
     const cited = filesWith("name")
     if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, use um arquivo em JSON, YAML ou CHAVE=valor, em que o Opex distingue o campo do banco, ou uma variável do ambiente de teste.`)

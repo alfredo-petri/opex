@@ -80,7 +80,7 @@ describe('comandos', () => {
   })
 
   it('lê a configuração do Compose, a recusa dele e a resposta ilegível', () => {
-    expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envFile: 'written', links: {}, files: {}, mounts: {}, config: { services: {} }, error: null })
+    expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envFile: 'written', links: {}, files: {}, mounts: {}, mountLinks: {}, config: { services: {} }, error: null })
     expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n@@opex-compose-error\nserviço inválido')).toMatchObject({ envFile: 'written', config: null, error: 'serviço inválido' })
     // Sem a confirmação de que o .env foi gravado, nada passa.
     expect(parseConfigOutput('nada')).toMatchObject({ envFile: 'exposed', config: null })
@@ -257,13 +257,16 @@ describe('comandos com Git de verdade', () => {
     mkdirSync(outside)
     writeFileSync(join(outside, 'x.yml'), 'database: producao\n')
     git(origin, 'checkout', '-q', 'epic/x')
-    for (const name of ['conf/sub dir', 'ruim', 'muitos', 'quebra']) mkdirSync(join(origin, name), { recursive: true })
+    for (const name of ['conf/sub dir', 'ruim', 'muitos', 'quebra', 'quebra-link']) mkdirSync(join(origin, name), { recursive: true })
     writeFileSync(join(origin, 'migration.yml'), 'database: producao\n')
     writeFileSync(join(origin, 'conf/a.yml'), 'a: 1\n')
     writeFileSync(join(origin, 'conf/sub dir/.oculto'), 'b: 2\n')
     writeFileSync(join(origin, 'conf/logo.png'), Buffer.from([137, 80, 0, 1]))
     writeFileSync(join(origin, 'logo.png'), Buffer.from([137, 80, 0, 1]))
     symlinkSync(join(outside, 'x.yml'), join(origin, 'conf/externo'))
+    symlinkSync('../migration.yml', join(origin, 'conf/sub dir/migration.yml'))
+    symlinkSync('sub dir', join(origin, 'conf/pasta'))
+    symlinkSync('/etc/a\nb', join(origin, 'quebra-link/x'))
     symlinkSync('migration.yml', join(origin, 'atalho.yml'))
     symlinkSync(outside, join(origin, 'saida'))
     writeFileSync(join(origin, 'ruim/utf16.ini'), Buffer.from('\uFEFFdatabase=app', 'utf16le'))
@@ -275,20 +278,22 @@ describe('comandos com Git de verdade', () => {
     git(origin, 'add', '-A')
     const sha = commit('epic/x', '.gitignore', '.env\n')
     mkdirSync(join(root, 'bin'))
-    const names = ['migration.yml', 'conf', 'atalho.yml', 'saida', 'ruim', 'muitos', 'quebra', 'nada', 'logo.png']
+    const names = ['migration.yml', 'conf', 'atalho.yml', 'saida', 'ruim', 'muitos', 'quebra', 'quebra-link', 'nada', 'logo.png']
     writeFileSync(join(root, 'bin/docker'), `#!/bin/sh\ncat <<FIM\n{\n  "services": {\n    "app": {\n      "volumes": [\n${names.map((name) => `        {\n          "type": "bind",\n          "source": "$PWD/${name}",\n          "target": "/x"\n        }`).join(',\n')}\n      ]\n    }\n  }\n}\nFIM\n`)
     chmodSync(join(root, 'bin/docker'), 0o755)
     const own = plan({ directory: checkout, worktreePath: join(root, 'env') })
     sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
     for (const command of [reviewConfigCommand(own, sha), worktreeConfigCommand(own)]) {
-      const { dir, files, mounts, config } = parseConfigOutput(execFileSync(shell, ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from('A=teste\n').toString('base64') } }))
+      const { dir, files, mounts, mountLinks, config } = parseConfigOutput(execFileSync(shell, ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from('A=teste\n').toString('base64') } }))
       const at = (name: string) => `${dir}/${name}`
       expect(config!.services!.app!.volumes).toHaveLength(names.length)
       expect(files).toEqual({ [at('migration.yml')]: 'database: producao\n', [at('atalho.yml')]: 'database: producao\n', [at('conf/a.yml')]: 'a: 1\n', [at('conf/sub dir/.oculto')]: 'b: 2\n', [at('ruim/ok')]: 'c: 3\n' })
       expect(Object.fromEntries(Object.entries(mounts).map(([source, unread]) => [source, [...unread].sort()]))).toEqual({
-        [at('migration.yml')]: [], [at('conf')]: [], [at('atalho.yml')]: [], [at('nada')]: [], [at('quebra')]: [at('quebra')], [at('muitos')]: [at('muitos')], [at('logo.png')]: [at('logo.png')],
+        [at('migration.yml')]: [], [at('conf')]: [], [at('atalho.yml')]: [], [at('nada')]: [], [at('quebra')]: [at('quebra')], [at('quebra-link')]: [at('quebra-link')], [at('muitos')]: [at('muitos')], [at('logo.png')]: [at('logo.png')],
         [at('ruim')]: [at('ruim/grande'), at('ruim/latin1.ini'), at('ruim/utf16.ini')],
       })
+      // O destino vai como está escrito: dentro do container, `../` sai da pasta montada.
+      expect(mountLinks).toEqual({ [at('conf/externo')]: join(outside, 'x.yml'), [at('conf/pasta')]: 'sub dir', [at('conf/sub dir/migration.yml')]: '../migration.yml' })
     }
   })
 
@@ -343,7 +348,7 @@ describe('comandos com Git de verdade', () => {
     const read = () => parseConfigOutput(execFileSync('bash', ['-c', linksCommand], { cwd: folder, encoding: 'utf8' })).links
     expect(read()).toEqual({ 'dentro/externo': null, atalho: 'dentro', raiz: '' })
     const blocked = (source: string) =>
-      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), files: {}, mounts: { [join(folder, source)]: [] }, worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], productionFiles: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
+      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), files: {}, mounts: { [join(folder, source)]: [] }, mountLinks: {}, worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], productionFiles: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
     expect([blocked('atalho'), blocked('atalho/externo'), blocked('raiz/atalho/externo')]).toEqual([false, true, true])
     // Um nome que não cabe numa linha não pode esconder um destino de fora.
     symlinkSync(join(root, 'app'), join(folder, 'dois\nnomes'))

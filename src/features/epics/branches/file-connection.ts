@@ -137,8 +137,18 @@ interface Target {
     user?: boolean
 }
 
+/** Por grupo e chave: um HTML minificado tem milhares de campos na mesma linha, e cada um olharia todos os outros. */
+const targets = new WeakMap<Group, Map<string, Target | null>>()
+
 /** Com o que o valor deste campo se compara; `null` se ele não escolhe banco. */
 function targetOf(group: Group, key: string, names: ProductionNames): Target | null {
+    const known = targets.get(group) ?? new Map<string, Target | null>()
+    targets.set(group, known)
+    if (!known.has(key)) known.set(key, findTarget(group, key, names))
+    return known.get(key)!
+}
+
+function findTarget(group: Group, key: string, names: ProductionNames): Target | null {
     const { path, fields } = group
     const words = wordsOf(key)
     const last = words.at(-1) ?? ""
@@ -382,17 +392,64 @@ function proxyGroups(text: string): Group[] | null {
 
 const groupProblems = (groups: readonly Group[], names: ProductionNames): FileProblem[] => groups.flatMap((group) => group.fields.flatMap((field) => fieldProblems(group, field, names)))
 
-function contentProblems(text: string, names: ProductionNames): FileProblem[] {
+/** Linha que separa o cabeçalho (YAML ou TOML) do texto de uma página. */
+const RULER = /^(?:---|\+\+\+|\.\.\.)[ \t]*$/m
+const FENCE = /^[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm
+const ELEMENT = /<(script|pre|code)\b[^>]*>([\s\S]*?)<\/\1>|<!--([\s\S]*?)-->/gi
+const XML_ELEMENT = /<([\w.:-]+)(?:\s[^<>]*)?>\s*([^<>\s][^<>]*)<\/\1>/g
+const XML_TAG = /<[\w.:-]+\s[^<>]*>/g
+
+/** `<database>x</database>` e `<property name="database" value="x">` */
+function xmlFields(text: string): Field[] {
+    const attribute = (tag: string, name: RegExp) => name.exec(tag)?.[1]
+    return [
+        ...[...text.matchAll(XML_ELEMENT)].map((match) => ({ key: match[1]!, value: match[2]! })),
+        ...[...text.matchAll(XML_TAG)].flatMap(([tag]) => {
+            const key = attribute(tag, /\s(?:name|key)=["']([^"']+)["']/)
+            const value = attribute(tag, /\s(?:value|content)=["']([^"']+)["']/)
+            return key && value ? [{ key, value }] : []
+        }),
+    ]
+}
+
+/** Os campos no meio do texto de uma página. Cada linha é um grupo: juntar as distantes faria de qualquer texto uma conexão. */
+function looseGroups(text: string): Group[] {
+    const lines = text.split("\n").map(pairsOf)
+    return [...lines, xmlFields(text)].filter((fields) => fields.length).map((fields) => ({ path: [], fields }))
+}
+
+function looseProblems(text: string, names: ProductionNames): FileProblem[] {
+    const cited = looseGroups(text).flatMap((group) => group.fields.flatMap((field) => citedBy(group, field, names)))
+    const open = looseGroups(markReferences(text)).some((group) => group.fields.some((field) => isOpen(group, field, names)))
+    const connections = text.replace(KNOWN_URI, " ").split(/[\s"'`<>]+/).filter((word) => CONNECTION.test(word))
+    if (connections.some((word) => cites(word.replace(OTHER_AUTHORITY, " "), names.databases))) cited.push("name")
+    return open ? [...cited, "reference"] : cited
+}
+
+/**
+ * Página, estilo ou documentação: o nome solto é texto comum, mas a extensão no servidor não diz como a aplicação lê o
+ * arquivo, e os campos contam onde estiverem: no conteúdo todo, no cabeçalho, num bloco de código ou no meio do texto.
+ */
+function pageProblems(content: string, names: ProductionNames): FileProblem[] {
+    const text = content.replace(/\r\n/g, "\n").trimStart()
+    const sections = text.split(RULER)
+    const header = !sections[0] && sections.length > 2 ? contentProblems(sections[1]!, names) : []
+    const parts = [...sections, ...text.split(/\n[ \t]*\n/), ...[...text.matchAll(FENCE)].map((match) => match[2]!), ...[...text.matchAll(ELEMENT)].map((match) => match[2] ?? match[3] ?? "")]
+    return [...header, ...[...new Set(parts)].flatMap((part) => contentProblems(part, names, true))]
+}
+
+function contentProblems(text: string, names: ProductionNames, page = false): FileProblem[] {
     const content = text.replace(/^\uFEFF/, "")
     const groups = jsonGroups(content) ?? assignmentGroups(content) ?? yamlGroups(content) ?? proxyGroups(content)
     if (groups) return groupProblems(groups, names)
     const marked = markReferences(content)
+    if (page) return [...looseProblems(content, names), ...(addressIsOpen(marked, names) ? (["reference"] as const) : [])]
     const open = addressIsOpen(marked, names) || pairProblems({ path: [], fields: [] }, "", content, marked, names).includes("reference")
     return [...(cites(content, names.databases) ? (["name"] as const) : []), ...(open ? (["reference"] as const) : [])]
 }
 
-/** O problema mais concreto do conteúdo, ou `null`. */
-export function fileProblem(text: string, names: ProductionNames): FileProblem | null {
-    const found = contentProblems(text, names)
+/** O problema mais concreto do conteúdo, ou `null`. Numa página (`page`), o nome do banco solto no texto não conta. */
+export function fileProblem(text: string, names: ProductionNames, page = false): FileProblem | null {
+    const found = page ? pageProblems(text, names) : contentProblems(text, names)
     return (["name", "user", "reference"] as const).find((problem) => found.includes(problem)) ?? null
 }

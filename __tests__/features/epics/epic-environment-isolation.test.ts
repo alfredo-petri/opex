@@ -11,7 +11,7 @@ const allRead = (value: IsolationConfig) => Object.fromEntries(Object.values(val
 /** `production`: as variáveis de cada container. */
 const check = ({ production = [PROD], ...fields }: Fields = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, files: {}, mounts: allRead(fields.config ?? {}), port: 3170, production: production.map((env, index) => ({ name: `servico-${index} de app`, env })), productionFiles: [],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, files: {}, mounts: allRead(fields.config ?? {}), mountLinks: {}, port: 3170, production: production.map((env, index) => ({ name: `servico-${index} de app`, env })), productionFiles: [],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -557,10 +557,97 @@ describe('secrets e configs', () => {
       expect(mount('database: app\n', { source: DIR, path: '/srv/env/teste-2/x.yml' })).toEqual([])
     })
 
-    it('página só conta pela URI de banco', () => {
+    it('página conta pelos campos e pela URI de banco, não pelo nome solto', () => {
       expect(mount('<div id="app">app</div>', { source: DIR, path: `${DIR}/index.html` })).toEqual([])
       expect(mount('<p>mongodb://h/app</p>', { source: DIR, path: `${DIR}/index.html` })).toEqual([expect.stringContaining('Banco igual ao da produção')])
       expect(mount('<div id="app">app</div>', { source: DIR, path: `${DIR}/index.tpl` })).toEqual([expect.stringContaining('cita o nome do banco')])
+    })
+
+    const page = (text: string, name = 'migration.md') => mount(text, { source: DIR, path: `${DIR}/${name}` })
+    const CITES = 'cita o nome do banco'
+    it.each([
+      ['arquivo todo', 'host: h\ndatabase: app\n', CITES],
+      ['cabeçalho YAML', '---\nhost: h\ndatabase: app\n---\n\n# Migração\n\nTexto: livre, com vírgula\n', CITES],
+      ['cabeçalho com CRLF e BOM', '\uFEFF---\r\nconexao:\r\n  database: app\r\n---\r\n# Migração\r\n', CITES],
+      ['cabeçalho TOML', '+++\n[banco]\nnome = "app"\n+++\nTexto\n', CITES],
+      ['cabeçalho em formato não reconhecido', '---\nliga em app\n---\nTexto\n', CITES],
+      ['cabeçalho depois de BOM e linha vazia', '\uFEFF\n---\nliga em app\n---\nTexto\n', CITES],
+      ['etiqueta', '---\ndatabase: !env APP_NAME\n---\nTexto\n', 'depende de uma referência'],
+      ['referência', '---\ndatabase: ${APP_NAME}\n---\nTexto\n', 'depende de uma referência'],
+      ['referência no meio do texto', 'Migrador\n<b>x</b> database=${APP_NAME}\n', 'depende de uma referência'],
+      ['URI com referência', '# x\n\npostgresql://h/${APP_NAME}\n', 'depende de uma referência'],
+      ['usuário sem o banco', '# x\n\n```yaml\nhost: h\n\nuser: app\n```\n', 'usa o nome do usuário'],
+      ['parágrafo', '# x\n\n    host: h\n    user: app\n\nfim\n', 'usa o nome do usuário'],
+      ['parágrafo com CRLF', '# x\r\n\r\n    host: h\r\n    user: app\r\n\r\nfim\r\n', 'usa o nome do usuário'],
+      ['depois do cabeçalho', '+++\na = 1\n+++\npostgres:\n\n  principal: app\n', CITES],
+      ['bloco de código', '# x\n\n```yaml\npostgres:\n\n  principal: app\n```\n', CITES],
+      ['JSON em script', '<html><script type="application/json">{"postgres":\n{"principal":"app"}}</script></html>', CITES],
+      ['comentário', '<!--\npostgres:\n  principal: app\n-->\n<p>x</p>\n', CITES],
+      ['elemento', '<svg><database>app</database></svg>', CITES],
+      ['atributos', '<svg><property name="database" value="app"/></svg>', CITES],
+      ['atributos na outra ordem', '<svg><add value="app" key="database"/></svg>', CITES],
+      ['campo no meio do texto', 'Migrador\n<b>x</b> database=app\n', CITES],
+      ['conexão de outro esquema', '# x\n\nUse sqlanywhere://h/app agora\n', CITES],
+    ])('extensão de documentação não dispensa os campos: %s', (_, text, problem) => {
+      for (const name of ['migration.md', 'x.html', 'x.css', 'x.svg']) expect(page(text, name)).toEqual([expect.stringContaining(problem)])
+    })
+
+    it.each([
+      ['cabeçalho com o banco de teste', '---\ntitle: app\ndatabase: app_teste\n---\nO app roda em https://exemplo.org/app\n'],
+      ['texto', '# app\n\nInstale o app: abra `app` e informe user: x, port: 80 e id: app.\n\n- app\n'],
+      ['campos de linhas distantes', '# x\n\nAbra <b>host: h</b>, a: b: c\n\noutro texto\n\nEntre com <b>user: app</b>, a: b: c\n'],
+      ['página', '<!doctype html><html><head><meta name="application-name" content="app"><title>app</title></head><body><form user="x" port="1"><div id="app" class="app"></div></form></body></html>'],
+      ['estilo', '.app { color: red; --nome: app }\n#app::before { content: "app" }\n'],
+      ['imagem', '<svg xmlns="http://www.w3.org/2000/svg"><g id="app"><text>app</text></g></svg>'],
+    ])('nome solto numa página passa: %s', (_, text) => {
+      for (const name of ['x.md', 'x.html', 'x.css', 'x.svg']) expect(page(text, name)).toEqual([])
+    })
+
+    it('página feita para travar a leitura é conferida em pouco tempo', () => {
+      const start = performance.now()
+      for (const piece of ['<a name="b" ', 'name="a" ', '<!--', '```\n']) page(`<a ${piece.repeat(65_000 / piece.length)}`, 'x.html')
+      expect(performance.now() - start).toBeLessThan(5000)
+    })
+
+    describe('link dentro da pasta montada', () => {
+      const linked = (mountLinks: Record<string, string>, volumes: object[] = [], service: object = {}) =>
+        check({ config: config({ volumes: [{ type: 'bind', source: DIR, target: '/etc/app' }, ...volumes], ...service }), mountLinks: Object.fromEntries(Object.entries(mountLinks).map(([path, target]) => [`${DIR}/${path}`, target])) }).blockers
+      const LOST = [expect.stringMatching(/O serviço app monta teste, e dentro do container estes links .*: teste\/x\. Troque/)]
+
+      it.each([
+        ['acima da montagem', '../migration.yml'],
+        ['sai e volta', '../app/a.yml'],
+        ['absoluto da imagem', '/etc/migration.yml'],
+        ['caminho do servidor', `${DIR}/a.yml`],
+        ['pasta de nome parecido', '/etc/app-2/a.yml'],
+        ['para ele mesmo', 'x'],
+      ])('que sai dela ou não termina bloqueia: %s', (_, target) => expect(linked({ x: target })).toEqual(LOST))
+
+      it.each([
+        ['irmão', 'a.yml'],
+        ['acima, ainda dentro', 'sub/../a.yml'],
+        ['absoluto dentro dela', '/etc/app/a.yml'],
+      ])('que fica nela passa: %s', (_, target) => expect(linked({ x: target })).toEqual([]))
+
+      it('segue os links do caminho, e a pasta de cima é a do destino', () => {
+        expect(linked({ x: 'pasta/a.yml', pasta: 'sub' })).toEqual([])
+        expect(linked({ x: 'pasta/a.yml', pasta: '/opt/imagem' })).toEqual([expect.stringContaining('teste/x, teste/pasta.')])
+        expect(linked({ x: 'pasta/../a.yml', pasta: '/etc/app' })).toEqual(LOST)
+      })
+
+      it('que cai em outra montagem vale pelo que ela é', () => {
+        const file = { type: 'bind', source: FILE, target: '/etc/migration.yml' }
+        expect(linked({ x: '/etc/migration.yml' }, [file])).toEqual([])
+        // Montado sozinho, o arquivo já é o destino do link que ele era no projeto.
+        expect(linked({ x: '/etc/migration.yml', 'migration.yml': '../fora' }, [file])).toEqual([expect.stringContaining(': teste/migration.yml. Troque')])
+        expect(linked({ x: 'dados/a.yml' }, [{ type: 'volume', source: 'dados', target: '/etc/app/dados' }])).toEqual(LOST)
+        const secret = { secrets: [{ source: 'uri', target: '/run/secrets/uri' }] }
+        expect(check({ config: { ...config({ volumes: [{ type: 'bind', source: DIR, target: '/etc/app' }], ...secret }), secrets: { uri: { file: `${DIR}/uri` } } }, files: { [`${DIR}/uri`]: 'mongodb://h/app_teste' }, mountLinks: { [`${DIR}/x`]: '/run/secrets/uri' } }).blockers).toEqual([])
+      })
+
+      it('fora do que é montado não conta', () => {
+        expect(check({ config: config({ volumes: [{ type: 'bind', source: DIR, target: '/etc/app' }] }), mountLinks: { '/srv/env/teste-2/x': '../y' } }).blockers).toEqual([])
+      })
     })
 
     it('o que não foi conferido bloqueia com orientação', () => {

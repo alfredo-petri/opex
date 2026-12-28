@@ -194,6 +194,7 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
         links: read.links,
         files: read.files,
         mounts: read.mounts,
+        mountLinks: read.mountLinks,
         port: plan.port,
         production: production.running,
         productionFiles: production.files,

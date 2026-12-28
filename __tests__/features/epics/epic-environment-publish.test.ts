@@ -104,6 +104,7 @@ let compose: Record<string, unknown> = {}
 /** Arquivos de `secrets` lidos no servidor. */
 let files: Record<string, string> = {}
 let mounts: string[] = []
+let mountLinks: Record<string, string> = {}
 let truncated = false
 /** Containers no ar a partir do checkout da central. */
 let checkout: Containers = []
@@ -158,10 +159,11 @@ beforeEach(async () => {
   compose = { services: { app: { environment: {} } } }
   files = {}
   mounts = []
+  mountLinks = {}
   truncated = false
   checkout = [{ service: 'app', env: { MONGODB_URI: 'mongodb://mongodb:27017/app', S3_BUCKET: 'arquivos' } }]
   mocks.host.mockImplementation(async (command: string) => {
-    if (command.includes('config --format json')) return { exitCode: 0, ...(truncated ? { truncated } : {}), output: `@@opex-env written\n@@opex-dir /srv/env\n${mounts.map((source) => `@@opex-mount ${source}\n`).join('')}${Object.entries(files).map(([file, text]) => `@@opex-file ${file}\t${Buffer.from(text).toString('base64')}\n`).join('')}${JSON.stringify(compose)}` }
+    if (command.includes('config --format json')) return { exitCode: 0, ...(truncated ? { truncated } : {}), output: `@@opex-env written\n@@opex-dir /srv/env\n${mounts.map((source) => `@@opex-mount ${source}\n`).join('')}${Object.entries(mountLinks).map(([link, target]) => `@@opex-inner-link ${link}\t${target}\n`).join('')}${Object.entries(files).map(([file, text]) => `@@opex-file ${file}\t${Buffer.from(text).toString('base64')}\n`).join('')}${JSON.stringify(compose)}` }
     if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
     if (command.includes('@@opex-containers-end')) return { exitCode: 0, output: containersOutput(checkout) }
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
@@ -277,6 +279,34 @@ describe('publicar', () => {
       expect((await view()).environment).toMatchObject({ status: 'failed', message: PROBLEM })
       expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([PROBLEM])
       await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('com extensão de documentação, o cabeçalho com o banco da produção bloqueia a revisão e o build', async () => {
+      const PAGE = '/srv/env/migration.md'
+      const header = (database: string) => ({ [PAGE]: `---\ndatabase: ${database}\n---\n# Migração do app\n` })
+      compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: PAGE, target: '/etc/app/migration.yml' }] } } }
+      mounts = [PAGE]
+      files = header('app_teste')
+      await publish()
+      files = header('app')
+      await settle()
+      const PROBLEM = expect.stringContaining('arquivo migration.md')
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: PROBLEM })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([PROBLEM])
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('link que sai da pasta montada no container bloqueia a revisão e o build', async () => {
+      compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: '/srv/env/conf', target: '/etc/app' }] } } }
+      mounts = ['/srv/env/conf']
+      mountLinks = { '/srv/env/conf/migration.yml': 'teste.yml' }
+      await publish()
+      mountLinks = { '/srv/env/conf/migration.yml': '../migration.yml' }
+      await settle()
+      const PROBLEM = expect.stringContaining('conf/migration.yml')
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: PROBLEM })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([PROBLEM])
       expect(mocks.build).not.toHaveBeenCalled()
     })
 

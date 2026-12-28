@@ -74,6 +74,7 @@ const LINK_MARK = "@@opex-link "
 const FILE_MARK = "@@opex-file "
 const MOUNT_MARK = "@@opex-mount "
 const UNREAD_MARK = "@@opex-unread "
+const INNER_LINK_MARK = "@@opex-inner-link "
 const ERROR_MARK = "@@opex-compose-error"
 
 /**
@@ -104,7 +105,7 @@ const MOUNT_FILES_MAX = 500
 /**
  * O mesmo para o que os serviços montam por bind: o arquivo, ou todos os da pasta. A marca do `source` diz que ele foi
  * conferido (inclusive o que não existe, que o Docker cria vazio); sem ela, a publicação para. Numa pasta, o binário (tem
- * byte nulo e não é UTF-16) não é configuração e fica de fora; os links não são seguidos, porque valem dentro do container.
+ * byte nulo e não é UTF-16) não é configuração e fica de fora; os links saem com o destino escrito, que vale dentro do container.
  */
 const MOUNT_CONTENTS = [
     `root=$(pwd -P) && printf '%s\\n' "$config" | sed -n 's/^ *"source": "\\(\\/.*\\)",\\{0,1\\}$/\\1/p' | sort -u | while IFS= read -r source; do real=$(realpath -m -- "$source") || continue`,
@@ -112,6 +113,7 @@ const MOUNT_CONTENTS = [
     `printf '${MOUNT_MARK}%s\\n' "$source"`,
     `[ -e "$real" ] || continue`,
     `count=$(find "$real" -path "$real/.git" -prune -o ! -type d ! -type l -printf x 2>/dev/null) && [ "\${#count}" -le ${MOUNT_FILES_MAX} ] || { printf '${UNREAD_MARK}%s\\n' "$source"; continue; }`,
+    `find "$real" -path "$real/.git" -prune -o -type l -printf '%P\\0%l\\0' | while IFS= read -r -d '' link && IFS= read -r -d '' target; do case "$link$target" in *[[:cntrl:]]*) printf '${UNREAD_MARK}%s\\n' "$source" ;; *) printf '${INNER_LINK_MARK}%s/%s\\t%s\\n' "$source" "$link" "$target" ;; esac; done`,
     `find "$real" -path "$real/.git" -prune -o ! -type d ! -type l -print0 | while IFS= read -r -d '' file; do name=$source\${file#"$real"}`,
     `case "$name" in *[[:cntrl:]]*) printf '${UNREAD_MARK}%s\\n' "$source"; continue ;; esac`,
     `if [ -f "$file" ] && [ -r "$file" ]; then if [ -d "$real" ] && [ "$(tr -d '\\000' < "$file" | wc -c)" -ne "$(wc -c < "$file")" ]; then case "$(head -c 2 < "$file" | od -An -tx1 | tr -d ' ')" in fffe | feff) ;; *) continue ;; esac; elif [ "$(wc -c < "$file")" -le ${FILE_MAX} ]; then printf '${FILE_MARK}%s\\t%s\\n' "$name" "$(base64 -w0 < "$file")"; continue; fi; fi`,
@@ -139,6 +141,8 @@ export interface ConfigRead {
     files: Record<string, string>
     /** O que cada bind tem e não deu para ler. */
     mounts: Record<string, string[]>
+    /** Links dentro dos binds, com o destino como está escrito. */
+    mountLinks: Record<string, string>
     config: IsolationConfig | null
     /** Texto do Compose quando a configuração não vale. */
     error: string | null
@@ -174,13 +178,22 @@ const parseMounts = (lines: readonly string[], files: Readonly<Record<string, st
     return Object.fromEntries(marked(MOUNT_MARK).map((source) => [source, unread.filter((path) => path === source || path.startsWith(`${source}/`))]))
 }
 
+const parseMountLinks = (lines: readonly string[]): Record<string, string> =>
+    Object.fromEntries(
+        lines.flatMap((line) => {
+            if (!line.startsWith(INNER_LINK_MARK)) return []
+            const [link = "", target = ""] = line.slice(INNER_LINK_MARK.length).split("\t")
+            return [[link, target]]
+        }),
+    )
+
 export function parseConfigOutput(output: string): ConfigRead {
     const lines = output.split(/\r?\n/)
     const after = (mark: string) => lines.find((line) => line.startsWith(mark))?.slice(mark.length).trim() ?? ""
     const state = after(ENV_MARK)
     const envFile: ConfigRead["envFile"] = state === "written" || state === "committed" ? state : "exposed"
     const files = parseFiles(lines)
-    const read = { dir: after(DIR_MARK), envFile, links: parseLinks(lines), files, mounts: parseMounts(lines, files) }
+    const read = { dir: after(DIR_MARK), envFile, links: parseLinks(lines), files, mounts: parseMounts(lines, files), mountLinks: parseMountLinks(lines) }
     if (envFile !== "written") return { ...read, config: null, error: null }
     const failed = lines.indexOf(ERROR_MARK)
     if (failed >= 0) return { ...read, config: null, error: lines.slice(failed + 1).join(" ").trim() || "erro sem detalhes" }
