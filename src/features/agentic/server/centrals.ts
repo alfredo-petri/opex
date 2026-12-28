@@ -121,7 +121,7 @@ export async function deleteCentral(id: string, actorId: string): Promise<void> 
     if (!cleaning) {
         // A criação relê deletion sob a mesma trava. Se ela venceu, a conferência do lote abaixo
         // detecta a mesa nova; se a reserva venceu, a abertura não pode inserir.
-        const claim = await withLinksLock(async () => AgenticCentral.updateOne({ _id: id, deletion: null }, { $set: { deletion: { id: centralDeletionId, phase: "reserving", at: new Date() } } }))
+        const claim = await withLinksLock(async () => AgenticCentral.updateOne({ _id: id, deletion: null, openingId: null }, { $set: { deletion: { id: centralDeletionId, phase: "reserving", at: new Date() } } }))
         if (!claim.matchedCount) throw changed()
     }
     try {

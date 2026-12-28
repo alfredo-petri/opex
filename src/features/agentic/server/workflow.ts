@@ -14,7 +14,7 @@ import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
 import { EPIC_ERROR } from "@/features/epics/constants"
 import { epicFlowOf, queuedRoute } from "@/features/epics/server/execution/dispatches"
-import { recoverReservation, reopenFilter } from "./central-deletion"
+import { insertInCentral, recoverReservation, reopenFilter } from "./central-deletion"
 import { taskEpicModels } from "@/features/epics/server/model-overrides"
 import { measureModelTurn } from "@/lib/telemetry/model-turns"
 import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
@@ -2665,9 +2665,10 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     try {
         // Portão dos épicos (OPE-272): a conferência e a criação da mesa ficam sob a mesma trava.
         doc = (
-            await withStartableTask(taskId, async () =>
-                AgenticWorkbench.create({
-                    gitRoute: await confirmOpening(centralId, route),
+            await withStartableTask(taskId, async () => {
+                const gitRoute = await confirmOpening(centralId, route)
+                return insertInCentral(centralId, () => AgenticWorkbench.create({
+                    gitRoute,
                     centralId,
                     taskId,
                     taskCode: task.code,
@@ -2680,8 +2681,8 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
                     // Tarefa do tipo Plugin (OPE-172): a mesa segue o fluxo de versões de plugin.
                     ...kindFields,
                     ...(hasModels ? { modelOverrides: overrides } : {}),
-                }),
-                origin,
+                }))
+            }, origin,
             )
         ).toObject()
     } catch (error) {
@@ -2791,9 +2792,10 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
     try {
         // Portão dos épicos (OPE-272): a conferência e a criação da mesa ficam sob a mesma trava.
         doc = (
-            await withStartableTask(taskId, async () =>
-                AgenticWorkbench.create({
-                    gitRoute: await confirmOpening(centralId, route),
+            await withStartableTask(taskId, async () => {
+                const gitRoute = await confirmOpening(centralId, route)
+                return insertInCentral(centralId, () => AgenticWorkbench.create({
+                    gitRoute,
                     centralId,
                     taskId,
                     taskCode: task.code,
@@ -2807,8 +2809,8 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
                     ...kindFields,
                     refinementId: snapshot?.id ?? null,
                     ...(hasModels ? { modelOverrides: overrides } : {}),
-                }),
-                origin,
+                }))
+            }, origin,
             )
         ).toObject()
     } catch (error) {

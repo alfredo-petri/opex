@@ -1979,9 +1979,14 @@ subagentes: o turno **espera**.
   mesas continuam protegidas mesmo em caso de falha ou reinício: repetir a exclusão retoma a operação.
   A reserva é gravada sob a mesma trava de banco da abertura. Planejamento e refinamento, manuais ou
   pela fila, releem a central antes de inserir e recusam novas mesas desde a reserva até o fim da limpeza.
+  Imediatamente antes da inserção, a abertura ocupa `openingId` na central somente se `deletion` estiver
+  vazio. A exclusão exige `openingId` vazio na mesma escrita que reserva a central. Essa guarda não vence
+  com a trava dos épicos; apenas o titular a libera depois da tentativa de inserção.
   A recusa de uma reabertura em espera só remove o pedido e publica o aviso se ação e data da espera ainda coincidirem.
   `central-deletion-mongo.test.ts` usa duas conexões em banco descartável: no CI e na prévia, o serviço Mongo do job
   (`TEST_MONGO_PORT`); localmente, `mongod` no PATH ou `TEST_MONGOD_BINARY` apontando para o binário.
+  No runner hospedado do GitHub, quando o workflow da branch padrão ainda não oferece o serviço,
+  o teste sobe `mongo:8.0` pelo Docker em porta aleatória de loopback e remove o container no fim.
   O validador de workflows aceita `services` somente no job de testes com `mongo:8.0`, porta dinâmica
   `27017/tcp` e a variável do passo de testes vinculada à porta do serviço, sem opções ou serviços extras.
   sem uso, a limpeza oportunista (`cleanupPendingAgenticFilesThrottled`, no máximo 1×/hora, disparada

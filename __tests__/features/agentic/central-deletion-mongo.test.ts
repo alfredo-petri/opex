@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { promisify } from 'node:util'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,15 +9,24 @@ import { createInterface } from 'node:readline'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import mongoose from 'mongoose'
 import { AgenticCentral, AgenticEvent, AgenticWorkbench } from '@/lib/db/models/Agentic'
-import { recoverReservation, reopenFilter } from '@/features/agentic/server/central-deletion'
+import { insertInCentral, recoverReservation, reopenFilter } from '@/features/agentic/server/central-deletion'
 import { deleteCentral } from '@/features/agentic/server/centrals'
 import { withLinksLock } from '@/features/epics/server/lock'
+import * as centrals from '@/features/agentic/server/centrals'
+import { startWorkbench } from '@/features/agentic/server/workflow'
+import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 
 vi.unmock('@/lib/db/models/Epic')
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: vi.fn(), AcaoAuditoria: { EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => undefined) }))
-vi.mock('@/features/agentic/server/files', () => ({ deleteWorkbenchFiles: vi.fn() }))
+vi.mock('@/features/agentic/server/files', () => ({ deleteWorkbenchFiles: vi.fn(), loadClaimableFiles: async () => [] }))
+vi.mock('@/features/refinement/server/service', () => ({ refinementSnapshot: async () => null }))
+vi.mock('@/features/tasks/server/service', () => ({ getTask: async () => ({ project: { id: 'p1' }, code: 'OPE-1', title: 'Teste', taskType: 'feature' }) }))
+vi.mock('@/features/agentic/server/settings', () => ({
+  loadAgenticSettings: async () => ({ settings: DEFAULT_AGENTIC_SETTINGS }),
+  agenticAvailability: async () => ({ available: true }),
+}))
 vi.mock('@/features/agentic/server/attention', () => ({ forgetWorkbenchAttention: vi.fn() }))
 vi.mock('@/features/ai/server/agent-memory-service', () => ({ archiveCentralMemories: vi.fn() }))
 vi.mock('@/features/agentic/server/forks', () => ({ deleteCentralForks: vi.fn() }))
@@ -27,6 +37,17 @@ const db = `opex_test_${randomUUID().replaceAll('-', '')}`
 const other = mongoose.createConnection()
 let server: ChildProcess | undefined
 let directory: string | undefined
+let container: string | undefined
+const exec = promisify(execFile)
+async function runnerMongo(name: string, docker = async (args: string[]) => (await exec('docker', args, { timeout: 120_000 })).stdout) {
+  await docker(['run', '--rm', '-d', '--name', name, '-p', '127.0.0.1::27017', 'mongo:8.0'])
+  const stdout = await docker(['port', name, '27017/tcp'])
+  return Number(stdout.trim().split(':').at(-1))
+}
+function mongoPort(env: Record<string, string | undefined>, runner: () => Promise<number>) {
+  if (env.TEST_MONGO_PORT) return Number(env.TEST_MONGO_PORT)
+  return env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' ? runner() : localMongo()
+}
 async function localMongo() {
   directory = await mkdtemp(join(tmpdir(), 'opex-test-'))
   const child = spawn(process.env.TEST_MONGOD_BINARY || 'mongod', [
@@ -42,22 +63,88 @@ async function localMongo() {
   })
 }
 beforeAll(async () => {
-  const port = process.env.TEST_MONGO_PORT ? Number(process.env.TEST_MONGO_PORT) : await localMongo()
+  const port = await mongoPort(process.env, () => {
+    container = `opex-mongo-${randomUUID()}`
+    return runnerMongo(container)
+  })
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Informe TEST_MONGO_PORT de um MongoDB descartável em loopback')
   const uri = `mongodb://127.0.0.1:${port}/${db}`
   await Promise.all([mongoose.connect(uri, { autoIndex: false }), other.openUri(uri, { autoIndex: false })])
-})
+}, 160_000)
 afterAll(async () => {
   try {
     if (mongoose.connection.name === db) await mongoose.connection.dropDatabase()
   } finally {
     await Promise.all([other.close(), mongoose.disconnect()])
+    if (container) await exec('docker', ['rm', '-f', container])
     if (server?.pid && server.exitCode === null && server.signalCode === null) {
       const exit = once(server, 'exit')
       server.kill()
       await exit
     }
     if (directory) await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('workflow antigo do runner hospedado usa porta dinâmica do Docker; com serviço usa a porta publicada', async () => {
+  const docker = vi.fn(async (args: string[]) => args[0] === 'port' ? '127.0.0.1:32123\n' : 'id')
+  const run = () => runnerMongo('teste', docker)
+  const env = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }
+  expect(await mongoPort(env, run)).toBe(32123)
+  expect(await mongoPort({ ...env, TEST_MONGO_PORT: '32124' }, run)).toBe(32124)
+  expect(docker.mock.calls).toEqual([
+    [['run', '--rm', '-d', '--name', 'teste', '-p', '127.0.0.1::27017', 'mongo:8.0']],
+    [['port', 'teste', '27017/tcp']],
+  ])
+})
+
+it('a exclusão não toma a guarda de uma inserção já autorizada e a falha libera a guarda', async () => {
+  const central = await AgenticCentral.create({ projectId: randomUUID(), projectName: 'App' })
+  const id = String(central._id)
+  await expect(insertInCentral(id, async () => {
+    await expect(deleteCentral(id, 'local')).rejects.toMatchObject({ code: 'CENTRAL_IN_USE' })
+    expect((await other.collection('agentic_centrals').findOne({ _id: central._id }))?.openingId).toBeTruthy()
+    throw new Error('falha na inserção')
+  })).rejects.toThrow('falha na inserção')
+  await deleteCentral(id, 'local')
+  expect(await AgenticCentral.exists({ _id: id })).toBeNull()
+})
+
+it('abertura suspensa perde a trava e não insere mesa durante o arquivamento da central', async () => {
+  const { archiveCentralMemories } = await import('@/features/ai/server/agent-memory-service')
+  const { withStartableTask } = await import('@/features/epics/server/gate')
+  vi.mocked(withStartableTask).mockImplementationOnce((_task, create) => withLinksLock(create))
+  const central = await AgenticCentral.create({ projectId: 'p1', projectName: 'App', config: defaultCentralConfig('/home/u/app') })
+  const id = String(central._id)
+  const read = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const archiving = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<boolean>()
+  const load = centrals.loadCentral
+  const spy = vi.spyOn(centrals, 'loadCentral').mockImplementationOnce(load).mockImplementationOnce(async key => {
+    const current = await load(key)
+    read.resolve()
+    await resume.promise
+    return current
+  })
+  vi.mocked(archiveCentralMemories).mockImplementationOnce(() => { archiving.resolve(); return finish.promise })
+  const opening = startWorkbench(id, 't1')
+  try {
+    await Promise.race([read.promise, opening])
+    const locks = other.db!.collection<{ _id: string; expiresAt: Date }>('epic_locks')
+    expect((await locks.updateOne({ _id: 'links' }, { $set: { expiresAt: new Date(0) } })).matchedCount).toBe(1)
+    const deleting = deleteCentral(id, 'local')
+    await Promise.race([archiving.promise, deleting])
+    resume.resolve()
+    await expect(opening).rejects.toMatchObject({ code: 'CENTRAL_BUSY' })
+    expect(await other.collection('agentic_workbenches').countDocuments({ centralId: id })).toBe(0)
+    finish.resolve(true)
+    await deleting
+    expect(await AgenticCentral.exists({ _id: id })).toBeNull()
+  } finally {
+    resume.resolve()
+    finish.resolve(true)
+    spy.mockRestore()
   }
 })
 
