@@ -98,6 +98,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/aicontext ./aicontext
 # SDK de plugins (OPE-172): tipos, helpers de teste, tema e guia exportados para a pasta de trabalho do plugin.
 COPY --from=builder --chown=nextjs:nodejs /app/plugin-sdk ./plugin-sdk
+COPY scripts/epic-routes-v1.cjs ./epic-routes-v1.cjs
 
 USER nextjs
 

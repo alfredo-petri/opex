@@ -1,4 +1,4 @@
-import { assertIsolationSupported } from "./compatibility"
+import { assertIsolationSupported, isolationBlocker } from "./compatibility"
 import { createHash, randomUUID } from "node:crypto"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { DomainError } from "@/lib/api/route"
@@ -179,6 +179,8 @@ async function evaluate(context: RepoContext, choice: IntegrationChoice): Promis
     const epicId = epic.taskId
     const branch = choice.mode === "inherit" ? null : choice.branch
     const [blockers, repository] = await Promise.all([changeBlockers(context), readRepository(repo)])
+    const environment = branch && isolationBlocker()
+    if (environment) blockers.unshift(environment)
     const confirmations: IntegrationPreviewDto["confirmations"] = []
     const consequences: string[] = []
     let sha: string | null = null

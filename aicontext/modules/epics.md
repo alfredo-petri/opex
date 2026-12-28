@@ -60,10 +60,11 @@ bloqueada ainda pode ser refinada pela página da tarefa.
 
 ### Branch de integração (OPE-289)
 
-Na prévia compartilhada (`OPEX_PREVIEW=1`), a consulta e a simulação continuam disponíveis, mas
-criar ou ativar uma integração, abrir e executar mesas isoladas são operações bloqueadas. O observador
-da prévia ignora essas mesas. Não há comprovação de compatibilidade de todos os executores pelo banco:
-use a instância original depois de atualizar os executores. A prévia nunca substitui a rota pela da central.
+Na prévia compartilhada (`OPEX_PREVIEW=1`) ou sem a proteção de rollback do Compose de produção
+(`deployment.md`), a simulação indica o bloqueio e desabilita a confirmação de criação ou ativação.
+A gravação e a execução de mesas isoladas são recusadas. O observador ignora essas mesas e a fila
+preserva as retomadas isoladas para o original, sem reservar vagas delas no executor incompatível.
+A prévia nunca substitui a rota pela da central.
 
 Cada conferência reserva as entregas antes de ler as pontas. Uma resposta atrasada perde a reserva; duas aberturas podem
 usar a última conferência concluída se ambas confirmaram a mesma integração, commit e ponta. Uma consulta pendente,

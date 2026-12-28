@@ -197,6 +197,12 @@ O deploy não usa Secrets.
 
 ## Operação manual e rollback
 
+- Desde a OPE-289, mantenha o `docker-compose.deploy.yml` atualizado no rollback por tag. Seu comando
+  pré-carrega `epic-routes-v1.cjs` antes de `server.js`. Uma imagem anterior sem suporte às rotas
+  isoladas falha antes de acessar o banco. Para recuperar o serviço, escolha uma imagem compatível
+  ou publique a correção sobre uma versão com esse suporte. Não restaure o Compose antigo nem
+  inicie `server.js` diretamente. Encerre executores antigos, inclusive prévias antigas, antes da ativação.
+
 - O deploy pode ser disparado manualmente em **Actions → CI/CD → Run workflow** na `main`.
 - Para rollback, no servidor: carregar uma imagem anterior (`docker images opex:<sha-antigo>`) e
   recriar o serviço apontando `OPEX_IMAGE` para ela com o mesmo `docker compose up -d --no-build

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { parse } from 'yaml'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -83,6 +84,43 @@ afterAll(async () => {
       await exit
     }
     if (directory) await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('rollback por tag: o comando do Compose impede a imagem antiga de chegar à aprovação', async () => {
+  const image = await mkdtemp(join(tmpdir(), 'opex-rollback-'))
+  const compose = parse(await readFile('docker-compose.deploy.yml', 'utf8'))
+  const [node, ...args] = compose.services.app.command as string[]
+  expect(node).toBe('node')
+  const centralId = new mongoose.Types.ObjectId().toHexString()
+  const { insertedId } = await other.collection('agentic_workbenches').insertOne({
+    centralId, taskId: randomUUID(), stage: 'preview', runState: 'idle', pr: null,
+    gitRoute: { mode: 'isolated', target: 'epic/x', finalTarget: 'main' },
+  })
+  try {
+    // Simula a aprovação no executor anterior: ignora gitRoute e aponta para main.
+    await writeFile(join(image, 'server.js'), `
+      const { MongoClient, ObjectId } = require(${JSON.stringify(require.resolve('mongoose'))}).mongo
+      const client = new MongoClient(process.env.TEST_URI)
+      async function approve() {
+        if (process.opexEpicRoutesRuntime === 'v1') return console.log('compatível')
+        await client.db().collection('agentic_workbenches').updateOne(
+          { _id: new ObjectId('${insertedId}'), stage: 'preview' }, { $set: { pr: { base: 'main' } } })
+      }
+      approve().finally(() => client.close())
+    `)
+    const opts = { cwd: image, env: { TEST_URI: `mongodb://127.0.0.1:${other.port}/${db}` } }
+    await expect(exec(process.execPath, args, opts)).rejects.toMatchObject({ stderr: expect.stringContaining("Cannot find module './epic-routes-v1.cjs'") })
+    const row = () => other.collection('agentic_workbenches').findOne({ _id: insertedId })
+    expect(await row()).toMatchObject({ stage: 'preview', pr: null })
+    await copyFile('scripts/epic-routes-v1.cjs', join(image, 'epic-routes-v1.cjs'))
+    expect((await exec(process.execPath, args, opts)).stdout).toContain('compatível')
+    expect(await row()).toMatchObject({ pr: null })
+    // Controle: sem a proteção, o mesmo servidor conseguiria alterar a mesa.
+    await exec(process.execPath, ['server.js'], opts)
+    expect(await row()).toMatchObject({ pr: { base: 'main' } })
+  } finally {
+    await rm(image, { recursive: true, force: true })
   }
 })
 

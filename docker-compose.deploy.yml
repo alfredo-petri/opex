@@ -11,6 +11,8 @@ services:
   app:
     image: ${OPEX_IMAGE:?defina OPEX_IMAGE (repositório:tag)}
     pull_policy: never
+    # Mantido também no rollback: imagens sem suporte a gitRoute não iniciam.
+    command: ["node", "--require", "./epic-routes-v1.cjs", "server.js"]
     environment:
       OPEX_PRODUCTION_TELEMETRY: "1"
       # A tag é o commit publicado: identifica a versão na telemetria (OPE-275).

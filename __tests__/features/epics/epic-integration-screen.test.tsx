@@ -46,6 +46,19 @@ beforeEach(() => {
 })
 
 describe('configuração por repositório', () => {
+  it('explica a restrição da prévia compartilhada e desabilita a criação', async () => {
+    const reason = 'A prévia compartilha o banco com o Opex original. Use a branch do épico no original após atualizar os executores.'
+    mocks.post.mockImplementation(() => reply(preview({ blockers: [reason] })))
+    mount(<EpicIntegrationSection epicId={EPIC} />)
+    await screen.findByText('Herda da central')
+    await openDialog()
+    fireEvent.click(screen.getByRole('radio', { name: 'Criar branch' }))
+    fireEvent.click(button('Continuar'))
+    expect(await screen.findByText(reason)).toBeTruthy()
+    expect(button('Criar branch').disabled).toBe(true)
+    expect(mocks.put).not.toHaveBeenCalled()
+  })
+
   it('cria a branch sugerida: prévia primeiro, gravação só na confirmação', async () => {
     mount(<EpicIntegrationSection epicId={EPIC} />)
     expect(await screen.findByText('Herda da central')).toBeTruthy()
@@ -57,6 +70,7 @@ describe('configuração por repositório', () => {
     const choice = { mode: 'create', branch: BRANCH }
     expect(mocks.post).toHaveBeenCalledWith(`/epics/${EPIC}/integrations/p1`, { action: 'preview', choice, current: null })
     expect(mocks.put).not.toHaveBeenCalled()
+    expect(button('Criar branch').disabled).toBe(false)
     fireEvent.click(button('Criar branch'))
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith(`/epics/${EPIC}/integrations/p1`, { choice, current: null, confirmations: [], preview: 'visto' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

@@ -75,11 +75,26 @@ beforeEach(async () => {
 })
 
 describe('épico sem configuração', () => {
+  it('sem o comando protegido de produção bloqueia a simulação e a gravação', async () => {
+    const runtime = process as NodeJS.Process & { opexEpicRoutesRuntime?: string }
+    const previous = runtime.opexEpicRoutesRuntime
+    delete runtime.opexEpicRoutesRuntime
+    try {
+      const preview = await previewIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null })
+      expect(preview.blockers[0]).toContain('proteção de rollback')
+      await expect(create()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+      expect(mocks.refs.writes()).toHaveLength(0)
+    } finally {
+      runtime.opexEpicRoutesRuntime = previous
+    }
+  })
+
   it('prévia compartilhada permite herdar e simular, mas não ativa nem cria a branch', async () => {
     vi.stubEnv('OPEX_PREVIEW', '1')
     try {
       expect((await prepareRoute(childId)).route?.mode).toBe('inherited')
-      await previewIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null })
+      const preview = await previewIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null })
+      expect(preview.blockers[0]).toContain('A prévia compartilha o banco')
       await expect(create()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
       await expect(use(BRANCH)).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
       expect(mocks.refs.writes()).toHaveLength(0)
