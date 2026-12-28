@@ -156,6 +156,19 @@ beforeEach(async () => {
 })
 
 describe('abertura', () => {
+  it('prévia compartilhada não abre nem executa mesa isolada do original', async () => {
+    vi.stubEnv('OPEX_PREVIEW', '1')
+    try {
+      await expect(startWorkbench('c1', taskId)).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+      expect(benches.docs).toHaveLength(0)
+      await open({ stage: 'plan_review', pr: null })
+      await expect(implement(String(bench()._id))).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+      expect(mocks.runTurn).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('recusa abertura manual durante a limpeza da central', async () => {
     mocks.loadCentral.mockResolvedValue({ doc: { projectId, projectName: 'App', deletion: { phase: 'cleaning' } }, config: defaultCentralConfig('/home/u/app') })
     await expect(startWorkbench('c1', taskId)).rejects.toMatchObject({ code: 'CENTRAL_DELETING' })

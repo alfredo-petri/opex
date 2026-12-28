@@ -1981,7 +1981,10 @@ subagentes: o turno **espera**.
   pela fila, releem a central antes de inserir e recusam novas mesas desde a reserva até o fim da limpeza.
   Imediatamente antes da inserção, a abertura ocupa `openingId` na central somente se `deletion` estiver
   vazio. A exclusão exige `openingId` vazio na mesma escrita que reserva a central. Essa guarda não vence
-  com a trava dos épicos; apenas o titular a libera depois da tentativa de inserção.
+  com a trava dos épicos. Após 90 s, outra abertura ou a exclusão pode recuperá-la: primeiro ocupa o
+  `_id` reservado em `agentic_workbenches` se a mesa ainda não existe, depois libera apenas aquela reserva.
+  A marca permanente de cancelamento não tem `centralId`, fica fora das consultas de mesas e impede que o
+  titular atrasado insira a mesa. Se a inserção já ocorreu, a recuperação preserva a mesa.
   A recusa de uma reabertura em espera só remove o pedido e publica o aviso se ação e data da espera ainda coincidirem.
   `central-deletion-mongo.test.ts` usa duas conexões em banco descartável: no CI e na prévia, o serviço Mongo do job
   (`TEST_MONGO_PORT`); localmente, `mongod` no PATH ou `TEST_MONGOD_BINARY` apontando para o binário.

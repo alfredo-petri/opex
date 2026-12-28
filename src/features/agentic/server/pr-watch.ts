@@ -1,3 +1,4 @@
+import { isPreviewInstance } from "@/lib/instance"
 import { dbConnect } from "@/lib/db"
 import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { githubPaginate, githubRequest } from "@/features/github/client"
@@ -188,6 +189,7 @@ export async function watchPullRequests(): Promise<string> {
     let ciFixes = 0
     let failures = 0
     for (const doc of docs) {
+        if (isPreviewInstance() && isIsolated(doc.gitRoute)) continue
         const id = String(doc._id)
         const pr = doc.pr!
         const repo = repoFromPrUrl(pr.url)
@@ -437,6 +439,7 @@ async function recheckRefusedMerges(): Promise<number> {
     const docs = await AgenticWorkbench.find({ stage: "merging_pr", runState: "failed", "pr.mergeRecheckAt": { $ne: null }, pendingTurn: null }).lean()
     let started = 0
     for (const doc of docs) {
+        if (isPreviewInstance() && isIsolated(doc.gitRoute)) continue
         const id = String(doc._id)
         const pr = doc.pr
         const repo = pr ? repoFromPrUrl(pr.url) : null

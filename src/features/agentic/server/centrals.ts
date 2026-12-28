@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { cancelReservation, recoverReservation, reservationFilter } from "./central-deletion"
+import { cancelReservation, recoverOpening, recoverReservation, reservationFilter } from "./central-deletion"
 import { withLinksLock } from "@/features/epics/server/lock"
 import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
@@ -106,6 +106,7 @@ export async function updateCentral(id: string, config: CentralConfig, actorId: 
 
 export async function deleteCentral(id: string, actorId: string): Promise<void> {
     const { doc } = await loadCentral(id)
+    if (doc.openingId) await recoverOpening(id)
     const active = await AgenticWorkbench.countDocuments({ centralId: id, stage: { $ne: "done" } })
     if (active > 0) throw new DomainError(409, `A central tem ${active} mesa(s) em andamento: conclua ou exclua as mesas antes`, "CENTRAL_IN_USE")
     const changed = () => new DomainError(409, "As mesas da central mudaram. Confira as mesas antes de tentar novamente.", "CENTRAL_IN_USE")

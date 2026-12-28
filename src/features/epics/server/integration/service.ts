@@ -1,3 +1,4 @@
+import { assertIsolationSupported } from "./compatibility"
 import { createHash, randomUUID } from "node:crypto"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { DomainError } from "@/lib/api/route"
@@ -288,6 +289,7 @@ async function createReserved(epicId: string, item: IEpicIntegration): Promise<v
 const describe = (item: IEpicIntegration | null) => (item ? `${item.branch} (destino final: ${item.finalBranch})` : "herda da central")
 
 async function applyChoice(epicId: string, projectId: string, input: ConfigureIntegrationInput, actorId: string): Promise<void> {
+    if (input.choice.mode !== "inherit") assertIsolationSupported()
     const context = await loadRepo(epicId, projectId)
     assertUnchanged(context, input.current)
     const { choice } = input

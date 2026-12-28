@@ -19,6 +19,7 @@ export interface IAgenticCentral {
     projectName: string
     deletion?: { id: string; phase: "reserving" | "cleaning"; at: Date } | null
     openingId?: string | null
+    openingAt?: Date | null
     config: Record<string, unknown>
     lastTest: { at: Date; ok: boolean; message: string } | null
     createdAt: Date
@@ -31,6 +32,7 @@ const AgenticCentralSchema = new Schema<IAgenticCentral>(
         projectName: { type: String, required: true },
         deletion: { type: Schema.Types.Mixed, default: null },
         openingId: { type: String, default: null },
+        openingAt: { type: Date, default: null },
         config: { type: Schema.Types.Mixed, default: {} },
         lastTest: { type: Schema.Types.Mixed, default: null },
     },
@@ -420,6 +422,10 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
     { collection: "agentic_workbenches", versionKey: false, timestamps: true, minimize: false },
 )
 // Uma porta por mesa ativa (as concluídas liberam a porta gravando null).
+// Uma abertura cancelada ocupa apenas o _id para impedir uma inserção atrasada.
+AgenticWorkbenchSchema.pre(["find", "findOne", "countDocuments"], function () {
+    this.and([{ centralId: { $exists: true } }])
+})
 AgenticWorkbenchSchema.index({ port: 1 }, { unique: true, partialFilterExpression: { port: { $type: "number" } } })
 // Fila global do build: mesas aguardando, na ordem de chegada.
 AgenticWorkbenchSchema.index({ buildQueuedAt: 1 }, { partialFilterExpression: { buildQueuedAt: { $type: "date" } } })

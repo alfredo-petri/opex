@@ -1,3 +1,4 @@
+import { assertIsolationSupported } from "@/features/epics/server/integration/compatibility"
 import type { IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { githubRequest } from "@/features/github/client"
 import { prRouteProblem } from "../git-route"
@@ -11,6 +12,7 @@ import type { GithubPullMergeState } from "./pull-merge-state"
 export async function currentPrProblem(doc: Pick<IAgenticWorkbench, "gitRoute" | "branch" | "pr">): Promise<string | null> {
     const { gitRoute, pr } = doc
     if (!gitRoute) return null
+    if (gitRoute.mode === "isolated") assertIsolationSupported()
     // PR de outro repositório: recusado sem consultar o repositório alheio.
     const foreign = pr?.state === "open" ? prRouteProblem(doc, pr.url, null) : null
     if (foreign) return foreign

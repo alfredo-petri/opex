@@ -12,6 +12,7 @@ import { confirmBlockers } from "../deliveries"
 import { publishEpicUpdated } from "../events"
 import { checkBranch, checkIntegration, type BranchCheck } from "./check"
 import { INVALID_REFERENCE, measurable } from "./telemetry"
+import { assertIsolationSupported } from "./compatibility"
 
 /**
  * Rota das mesas (OPE-289): calculada na abertura, conferida no GitHub e gravada junto com a mesa. Se a branch de
@@ -42,6 +43,7 @@ async function readSource(taskId: string): Promise<RouteSource | null> {
 
 function resolve({ epic, projectId, repo, git }: RouteSource, at: Date): { route: GitRoute; integration: IEpicIntegration | null } {
     const integration = currentIntegration(epic.integrations, projectId)
+    if (integration) assertIsolationSupported()
     if (integration?.state === "creating") throw unavailable(`A branch ${integration.branch} do épico ainda está sendo criada. Conclua a criação nas configurações do épico.`)
     const conflict = integration && integrationConflict(integration, repo, git)
     if (conflict) throw unavailable(conflict)
@@ -101,6 +103,7 @@ export async function prepareRoute(taskId: string, expectedRoute?: string): Prom
 export async function assertWorkbenchRoute(doc: Pick<IAgenticWorkbench, "gitRoute"> & { _id: unknown }, { implementing = false } = {}): Promise<void> {
     const route = doc.gitRoute
     if (route?.mode !== "isolated") return
+    assertIsolationSupported()
     const epic = await Epic.findOne({ taskId: route.epicId }).select({ integrations: 1, integrationChecks: 1 }).lean()
     const integration = epic?.integrations?.find((item) => item.id === route.integrationId)
     const known = integration && epic?.integrationChecks?.[integration.id]

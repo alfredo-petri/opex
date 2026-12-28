@@ -75,6 +75,20 @@ beforeEach(async () => {
 })
 
 describe('épico sem configuração', () => {
+  it('prévia compartilhada permite herdar e simular, mas não ativa nem cria a branch', async () => {
+    vi.stubEnv('OPEX_PREVIEW', '1')
+    try {
+      expect((await prepareRoute(childId)).route?.mode).toBe('inherited')
+      await previewIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null })
+      await expect(create()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+      await expect(use(BRANCH)).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+      expect(mocks.refs.writes()).toHaveLength(0)
+      expect(integrations()).toHaveLength(0)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('herda da central, sem gravar nada nem consultar o GitHub', async () => {
     const { repos, editable } = await getEpicIntegrations(epicId)
     expect(editable).toBe(true)

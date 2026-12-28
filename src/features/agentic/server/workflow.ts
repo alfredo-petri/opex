@@ -20,6 +20,7 @@ import { measureModelTurn } from "@/lib/telemetry/model-turns"
 import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
 import { INTEGRATION_ERROR } from "@/features/epics/integration/constants"
 import { assertWorkbenchRoute, prepareRoute, type PreparedRoute } from "@/features/epics/server/integration/route"
+import { assertIsolationSupported } from "@/features/epics/server/integration/compatibility"
 import { githubRequest } from "@/features/github/client"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
@@ -303,6 +304,7 @@ async function effectivePorts(env: CentralConfig["environment"]): Promise<{ min:
 
 async function loadAll(id: string): Promise<Loaded> {
     const doc = await loadWorkbench(id)
+    if (isIsolated(doc.gitRoute)) assertIsolationSupported()
     const { doc: central, config: saved } = await loadCentral(doc.centralId)
     const routed = applyRoute(saved, doc.gitRoute)
     const config={...routed,git:{...routed.git}}
@@ -2667,7 +2669,8 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
         doc = (
             await withStartableTask(taskId, async () => {
                 const gitRoute = await confirmOpening(centralId, route)
-                return insertInCentral(centralId, () => AgenticWorkbench.create({
+                return insertInCentral(centralId, (_id) => AgenticWorkbench.create({
+                    _id,
                     gitRoute,
                     centralId,
                     taskId,
@@ -2794,7 +2797,8 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
         doc = (
             await withStartableTask(taskId, async () => {
                 const gitRoute = await confirmOpening(centralId, route)
-                return insertInCentral(centralId, () => AgenticWorkbench.create({
+                return insertInCentral(centralId, (_id) => AgenticWorkbench.create({
+                    _id,
                     gitRoute,
                     centralId,
                     taskId,

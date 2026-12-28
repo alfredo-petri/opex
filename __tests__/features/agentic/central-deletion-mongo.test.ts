@@ -98,6 +98,56 @@ it('workflow antigo do runner hospedado usa porta dinâmica do Docker; com servi
   ])
 })
 
+it('a exclusão recupera a abertura interrompida e impede a inserção tardia de outra conexão', async () => {
+  const openingId = new mongoose.Types.ObjectId()
+  const central = await AgenticCentral.create({ projectId: randomUUID(), projectName: 'App' })
+  const centralId = String(central._id)
+  await other.collection('agentic_centrals').updateOne({ _id: central._id }, { $set: {
+    openingId: String(openingId), openingAt: new Date(Date.now() - 91_000),
+  } })
+  await deleteCentral(centralId, 'local')
+  await expect(other.collection('agentic_workbenches').insertOne({
+    _id: openingId, taskId: randomUUID(), centralId, stage: 'planning',
+  })).rejects.toMatchObject({ code: 11000 })
+  expect(await AgenticWorkbench.findById(openingId)).toBeNull()
+  expect(await AgenticWorkbench.countDocuments({ _id: openingId })).toBe(0)
+  expect(await AgenticCentral.exists({ _id: central._id })).toBeNull()
+})
+
+it('o titular antigo recebe aviso de expiração e não libera a abertura que o substituiu', async () => {
+  const central = await AgenticCentral.create({ projectId: randomUUID(), projectName: 'App' })
+  const centralId = String(central._id)
+  const paused = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const old = insertInCentral(centralId, async id => {
+    paused.resolve()
+    await resume.promise
+    return AgenticWorkbench.create({ _id: id, centralId, taskId: randomUUID(), taskCode: 'OPE-2', taskTitle: 'Teste', stage: 'planning', runState: 'idle', composeProject: 'teste' })
+  })
+  await Promise.race([paused.promise, old])
+  await other.collection('agentic_centrals').updateOne({ _id: central._id }, { $set: { openingAt: new Date(Date.now() - 91_000) } })
+  await insertInCentral(centralId, async id => {
+    resume.resolve()
+    await expect(old).rejects.toMatchObject({ code: 'CENTRAL_BUSY', message: expect.stringContaining('expirou') })
+    expect((await AgenticCentral.findById(centralId).lean())?.openingId).toBe(id)
+  })
+  expect(await AgenticWorkbench.countDocuments({ centralId })).toBe(0)
+})
+
+it.each([false, true])('outra abertura recupera a reserva abandonada (inserção anterior: %s)', async inserted => {
+  const openingId = new mongoose.Types.ObjectId()
+  const central = await AgenticCentral.create({ projectId: randomUUID(), projectName: 'App', openingId: String(openingId), openingAt: new Date(Date.now() - 91_000) })
+  const centralId = String(central._id)
+  const remote = other.collection('agentic_workbenches')
+  if (inserted) await remote.insertOne({ _id: openingId, taskId: randomUUID(), centralId, stage: 'planning' })
+  await insertInCentral(centralId, id => AgenticWorkbench.collection.insertOne({
+    _id: new mongoose.Types.ObjectId(id), taskId: randomUUID(), centralId, stage: 'refining',
+  }))
+  expect(await remote.countDocuments({ centralId })).toBe(inserted ? 2 : 1)
+  expect(await AgenticWorkbench.countDocuments({ centralId, stage: 'planning' })).toBe(inserted ? 1 : 0)
+  expect((await AgenticCentral.findById(centralId).lean())?.openingId).toBeNull()
+})
+
 it('a exclusão não toma a guarda de uma inserção já autorizada e a falha libera a guarda', async () => {
   const central = await AgenticCentral.create({ projectId: randomUUID(), projectName: 'App' })
   const id = String(central._id)
