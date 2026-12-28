@@ -77,6 +77,8 @@ export interface EpicRefDto {
 
 export interface EpicSummaryDto extends EpicRefDto {
     columnKey: string | null
+    /** Coluna de uma remoção interrompida: concluir ou arquivar de novo a retoma. */
+    removingColumnKey?: string | null
     columnName: string
     projectId: string
     progress: EpicProgress

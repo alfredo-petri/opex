@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import type { BoardColumnView } from "@/features/tasks/board"
 import { BoardColumnPicker } from "@/features/tasks/components/BoardColumnPicker"
+import { closingColumnKey } from "../../closing"
 import type { CloseEpicInput } from "../../schemas"
 import type { EpicSummaryDto } from "../../types"
 
@@ -42,6 +43,7 @@ export function CloseEpicDialog({ epic, mode, columns, remaining, pending, onCon
         }
     }
     const conclude = shown === "conclude"
+    const columnKey = closingColumnKey(epic, columns)
     const monitored = epic.monitoring !== "disabled"
     const missingTarget = removeColumn && remaining > 0 && !target
 
@@ -74,7 +76,7 @@ export function CloseEpicDialog({ epic, mode, columns, remaining, pending, onCon
                 ) : (
                     <p className="mb-3 text-sm">O acompanhamento é desativado e a análise automática em andamento é cancelada. Reabrir o épico não o ativa de novo.</p>
                 ))}
-            {epic.columnKey && (
+            {columnKey && (
                 <div className="space-y-3">
                     <div className="flex items-center justify-between gap-3 rounded-md border p-3">
                         <Label htmlFor="epic-remove-column" className="text-sm">
@@ -90,7 +92,7 @@ export function CloseEpicDialog({ epic, mode, columns, remaining, pending, onCon
                                     label={remaining ? `Para onde vão ${remaining === 1 ? "a tarefa que ainda está" : `as ${remaining} tarefas que ainda estão`} na coluna` : "Destino do que restar na coluna (opcional)"}
                                     error={missingTarget ? "Escolha a coluna de destino" : undefined}
                                 >
-                                    <BoardColumnPicker id="epic-remaining" columns={columns.filter((column) => column.key !== epic.columnKey)} value={target} onChange={setTarget} placeholder="Escolha a coluna" searchLabel="Buscar coluna" invalid={missingTarget} />
+                                    <BoardColumnPicker id="epic-remaining" columns={columns.filter((column) => column.key !== columnKey)} value={target} onChange={setTarget} placeholder="Escolha a coluna" searchLabel="Buscar coluna" invalid={missingTarget} />
                                 </Field>
                             </motion.div>
                         )}

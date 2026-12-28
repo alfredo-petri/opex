@@ -35,6 +35,9 @@ export interface IEpicExecution {
     releaseNotice?: { key: string; taskIds: string[] } | null
 }
 
+/** Marcos do épico inteiro na telemetria da entrega final (OPE-291). */
+export type EpicPromotionMilestone = "developed" | "delivered"
+
 /** Um ciclo de desenvolvimento: abre na criação ou ao retomar e fecha ao concluir ou arquivar. */
 export interface IEpicCycle {
     number: number
@@ -92,11 +95,17 @@ export interface IEpic {
     icon: string
     /** Coluna própria no quadro; `null` = sem coluna (só épico concluído ou arquivado). */
     columnKey: string | null
+    /** Coluna já solta do épico e ainda não excluída do quadro: guardada para a remoção interrompida poder ser retomada (OPE-291). */
+    removingColumnKey?: string | null
+    /** Marca de quem está com a remoção: a da coluna (`claim`) em quem a soltou, ou a da retomada em andamento. Só quem a tem desfaz ou encerra a remoção. */
+    removingColumnClaim?: string | null
     /** Nome da coluna, para recriá-la ao reabrir. */
     columnName: string
     status: EpicStatus
     concludedAt: Date | null
     archivedAt: Date | null
+    /** Arquivamento em andamento: a branch do épico não é apagada enquanto a reserva vale (OPE-291). */
+    archiving?: { id: string; until: Date } | null
     /** Última comparação com o GitHub (sub-issues e bloqueios). */
     checkedAt: Date | null
     checkError: string | null
@@ -111,6 +120,8 @@ export interface IEpic {
     integrationChecks?: Record<string, IIntegrationCheck>
     /** Integrações que já receberam o primeiro merge (marca atômica, uma vez por integração). */
     integrationMerges?: string[]
+    /** Marcos da entrega final por número do ciclo, cada um gravado uma vez, com o sorteio da amostragem. */
+    promotionMarks?: Record<string, Partial<Record<EpicPromotionMilestone, Date>> & { sampled?: boolean }>
     createdAt: Date
     updatedAt: Date
 }
@@ -121,10 +132,13 @@ const EpicSchema = new Schema<IEpic>(
         color: { type: String, required: true },
         icon: { type: String, required: true },
         columnKey: { type: String, default: null, index: true },
+        removingColumnKey: { type: String, default: null },
+        removingColumnClaim: { type: String, default: null },
         columnName: { type: String, required: true },
         status: { type: String, default: "active", index: true },
         concludedAt: { type: Date, default: null },
         archivedAt: { type: Date, default: null },
+        archiving: { type: Schema.Types.Mixed, default: null },
         checkedAt: { type: Date, default: null },
         checkError: { type: String, default: null },
         execution: { type: Schema.Types.Mixed, default: null },
@@ -136,6 +150,7 @@ const EpicSchema = new Schema<IEpic>(
         // Sem padrão: `$set` por id não entra num campo nulo.
         integrationChecks: { type: Schema.Types.Mixed },
         integrationMerges: { type: [String], default: [] },
+        promotionMarks: { type: Schema.Types.Mixed },
     },
     { collection: "epics", versionKey: false, timestamps: true },
 )

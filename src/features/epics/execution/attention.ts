@@ -3,12 +3,15 @@ import { taskPath } from "@/features/tasks/constants"
 import { deliveryStateOf, hasActiveWorkbench } from "../graph/delivery-state"
 import type { EpicPanelTab } from "../graph/node-kinds"
 import type { GraphNodeDto } from "../graph/types"
+import { midSentence, PROMOTION_STAGE_LABELS } from "../promotion/constants"
+import { needsOwner } from "../promotion/rules"
+import type { RepoPromotionDto } from "../promotion/types"
 import { INELIGIBLE_LABELS } from "./eligibility"
 import type { EpicTaskExecutionDto } from "./types"
 
 /** "Precisa de mim": o que só anda com uma ação do dono (módulo PURO). A ordem é a de quem segura mais o épico. */
 
-export type AttentionKind = "failure" | "question" | "review" | "conflict" | "plan" | "spec" | "preview" | "pr" | "dispatch" | "unproven" | "divergence"
+export type AttentionKind = "failure" | "question" | "review" | "conflict" | "plan" | "spec" | "preview" | "pr" | "dispatch" | "unproven" | "promotion" | "divergence"
 
 export const ATTENTION_LABELS: Record<AttentionKind, string> = {
     failure: "Mesa parada por falha",
@@ -21,6 +24,7 @@ export const ATTENTION_LABELS: Record<AttentionKind, string> = {
     pr: "PR espera o merge",
     dispatch: "Mesa não abriu",
     unproven: "Sem merge comprovado",
+    promotion: "Entrega final",
     divergence: "Diferença com o GitHub",
 }
 
@@ -48,6 +52,7 @@ export const ATTENTION_TABS: Record<AttentionKind, EpicPanelTab> = {
     pr: "desenvolvimento",
     dispatch: "desenvolvimento",
     unproven: "desenvolvimento",
+    promotion: "entrega",
     divergence: "visao-geral",
 }
 
@@ -70,6 +75,7 @@ export interface AttentionItem {
 function actionOf(kind: AttentionKind, node: GraphNodeDto): AttentionAction {
     const { task, workbench } = node
     if (kind === "divergence") return { label: "Resolver na página do épico", href: task ? taskPath(task) : null }
+    if (kind === "promotion") return { label: "Ver a entrega final", href: null }
     if (kind === "unproven") return { label: "Conferir a tarefa", href: task ? taskPath(task) : null }
     if (kind === "dispatch") return { label: "Tentar novamente", href: null }
     if (kind === "preview" && workbench?.previewUrl) return { label: "Abrir a prévia", href: workbench.previewUrl }
@@ -89,13 +95,24 @@ export interface AttentionInput {
     nodes: readonly GraphNodeDto[]
     tasks: readonly EpicTaskExecutionDto[]
     divergences: number
+    /** Entrega final de cada repositório do épico (OPE-291). */
+    promotions?: readonly Pick<RepoPromotionDto, "projectName" | "stage" | "cleanup">[]
 }
 
-export function attentionItems({ nodes, tasks, divergences }: AttentionInput): AttentionItem[] {
+const divergenceText = (count: number) => (count === 1 ? "1 diferença para decidir" : `${count} diferenças para decidir`)
+
+/** Um item só para a tarefa principal, com tudo o que espera o dono nela. */
+function promotionText(promotions: NonNullable<AttentionInput["promotions"]>, divergences: number): string | null {
+    const waiting = promotions.filter(needsOwner).map(({ projectName, stage, cleanup }) => `${projectName}: ${cleanup?.state === "pending" ? "limpeza da branch pendente" : midSentence(PROMOTION_STAGE_LABELS[stage])}`)
+    return waiting.length ? [...waiting, ...(divergences ? [`${divergenceText(divergences)} com o GitHub`] : [])].join("; ") : null
+}
+
+export function attentionItems({ nodes, tasks, divergences, promotions = [] }: AttentionInput): AttentionItem[] {
+    const final = promotionText(promotions, divergences)
     const failed = new Set(tasks.filter((task) => task.ineligible === "failed").map((task) => task.taskId))
     const items = nodes.flatMap((node): AttentionItem[] => {
         const item = (kind: AttentionKind, detail: string): AttentionItem[] => [{ key: node.key, kind, label: node.label, detail, action: actionOf(kind, node) }]
-        if (node.kind === "epic") return divergences ? item("divergence", divergences === 1 ? "1 diferença para decidir" : `${divergences} diferenças para decidir`) : []
+        if (node.kind === "epic") return final ? item("promotion", final) : divergences ? item("divergence", divergenceText(divergences)) : []
         if (node.kind !== "delivery") return []
         const state = deliveryStateOf(node)
         if (state.id === "concluded_unproven") return item("unproven", state.label)

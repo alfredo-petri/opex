@@ -128,8 +128,19 @@ export async function assertColumnUnused(key: string, name: string): Promise<voi
     }
 }
 
-/** Só exclui coluna vazia e que não seja coluna de entrada de um projeto. */
-export async function deleteColumn(key: string, actorId: string): Promise<void> {
+/** Marca atual da coluna (`undefined`: ela não existe), lida por quem vai soltá-la para excluir depois ou trocar a marca. */
+export async function readColumnClaim(key: string): Promise<string | null | undefined> {
+    const column = await TaskBoardColumn.findOne({ key }).select({ claim: 1 }).lean()
+    return column ? (column.claim ?? null) : undefined
+}
+
+/** Troca a marca que foi lida por uma nova: toda exclusão que já estava em andamento deixa de valer. */
+export async function claimColumn(key: string, found: string | null, next: string): Promise<void> {
+    await TaskBoardColumn.updateOne({ key, claim: found }, { $set: { claim: next } })
+}
+
+/** Só exclui coluna vazia e que não seja coluna de entrada de um projeto. `claim`: marca lida antes de soltá-la; sem ela, vale a de agora. */
+export async function deleteColumn(key: string, actorId: string, claim?: string | null): Promise<void> {
     await dbConnect()
     const column = await TaskBoardColumn.findOne({ key }).lean()
     if (!column) throw new DomainError(404, "Coluna não encontrada", "COLUMN_NOT_FOUND")
@@ -146,7 +157,8 @@ export async function deleteColumn(key: string, actorId: string): Promise<void> 
         )
     }
     const { layout } = await getBoard()
-    await TaskBoardColumn.deleteOne({ key })
+    const { deletedCount } = await TaskBoardColumn.deleteOne({ key, claim: claim === undefined ? (column.claim ?? null) : claim })
+    if (!deletedCount && (await TaskBoardColumn.exists({ key }))) throw new DomainError(409, `A coluna "${column.name}" voltou a ser de um épico durante a exclusão`, "COLUMN_OF_EPIC")
     // Um card pode ter entrado entre a contagem e a exclusão: ele não pode ficar numa coluna que não existe.
     if (await DevTask.exists({ columnId: key })) {
         await TaskBoardColumn.create(column)

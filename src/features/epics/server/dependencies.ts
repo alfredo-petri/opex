@@ -5,6 +5,7 @@ import type { RecordAuditInput } from "@/lib/audit/record"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask, type IDevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, TaskDependency, TaskRelationSync, type IExceptionAudit, type IExternalIssue, type ITaskDependency } from "@/lib/db/models/Epic"
+import { EpicPromotion } from "@/lib/db/models/EpicPromotion"
 import { GithubIssueLink } from "@/lib/db/models/Github"
 import { logger } from "@/lib/logger"
 import { TASK_AUDIT_ENTITY } from "@/features/tasks/server/service"
@@ -288,7 +289,10 @@ async function releaseLinks(task: IDevTask & { _id: unknown }): Promise<() => Pr
         await TaskDependency.deleteMany({ taskId: id })
     }
     await TaskDelivery.deleteOne({ key: taskKey(id) })
-    if (task.kind === "epic") await Epic.deleteOne({ taskId: id })
+    if (task.kind === "epic") {
+        await Epic.deleteOne({ taskId: id })
+        await EpicPromotion.deleteMany({ epicId: id })
+    }
     const relations = issue ? await wantRelations(wishes) : []
     if (!issue && wishes.length) await TaskRelationSync.deleteMany({ taskId: id })
     return async () => {
