@@ -214,12 +214,15 @@ function pairProblems(group: Group, key: string, value: string, marked: string, 
     return [...inline.fields.flatMap((pair) => citedBy(inline, pair, names)), ...open.fields.flatMap((pair) => (isOpen(open, pair, names) ? (["reference"] as const) : []))]
 }
 
-/** `postgresql://h/app;teste` numa diretiva: o `;` que sobrou é parte do nome (`;chave=valor` é outro campo). */
-const joinedName = (value: string) => value.replace(KNOWN_URI, (uri) => uri.replace(/\\?[;{}](?=[\w.-]+(?:\\?[;{}?]|$))/g, "-"))
+/**
+ * `postgresql://h/app;teste` numa diretiva: o `;` que sobrou é parte do nome (`;chave=valor` é outro campo). Partido em
+ * palavras, ele viraria outro banco; `isolation.ts` já compara o nome inteiro (`fileUris`), então aqui ele sai.
+ */
+const withoutJoinedName = (value: string) => value.replace(KNOWN_URI, (uri) => uri.replace(/(?<=\/)[^/?;{}\\]*(?:\\?[;{}][^=/?;{}\\]+(?=\\?[;{}?]|$))+/g, " "))
 
 function citedBy(group: Group, { key, value }: Field, names: ProductionNames): FileProblem[] {
     const target = targetOf(group, key, names)
-    return target && cites(group.proxy ? joinedName(value) : value, target.names) ? [target.user ? "user" : "name"] : []
+    return target && cites(group.proxy ? withoutJoinedName(value) : value, target.names) ? [target.user ? "user" : "name"] : []
 }
 
 /** O valor (com as referências marcadas) deixa em aberto o banco que o campo escolhe. */

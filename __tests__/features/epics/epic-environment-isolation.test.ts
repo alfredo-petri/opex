@@ -687,6 +687,28 @@ describe('secrets e configs', () => {
       }
     })
 
+    it.each([
+      ['entre aspas', '"postgresql://migrator@db/app;teste"', 'app;teste'],
+      ['chave entre aspas', '"postgresql://migrator@db/app{teste"', 'app{teste'],
+      ['com mais de um', '"postgresql://migrator@db/app;teste;b"', 'app;teste;b'],
+      ['com espaço codificado', '"postgresql://migrator@db/app;teste%20b"', 'app;teste b'],
+      ['com query', '"postgresql://migrator@db/app;teste?sslmode=require"', 'app;teste'],
+      ['escapado', 'postgresql://migrator@db/app\\;teste', 'app\\;teste'],
+    ])('o nome com ponto e vírgula só é igual a ele mesmo: %s', (_, url, name) => {
+      for (const variable of ['DATABASE_URL', 'MIGRATION_URL']) {
+        const conf = `server_name site;\nfastcgi_param ${variable} ${url};\n`
+        const against = (database: string) => mount(conf, { production: [{ DATABASE_NAME: database }] })
+        for (const other of [name.replace(/\\?[;{]/g, '-'), 'app', 'teste', 'b']) expect(against(other)).toEqual([])
+        expect(against(name)).toEqual([expect.stringContaining('Banco igual ao da produção em ')])
+      }
+    })
+
+    it('depois do nome com ponto e vírgula, o campo que escolhe outro banco continua conferido', () => {
+      for (const url of ['postgresql://outro/x;y;dbname=app', 'postgresql://outro/x;y?dbname=app']) {
+        expect(mount(`server_name site;\nfastcgi_param DATABASE_URL "${url}";\n`)).not.toEqual([])
+      }
+    })
+
     it('texto com muitas linhas em branco não é relido uma vez por linha', () => {
       const start = performance.now()
       expect(mount(`Aviso${'\n'.repeat(20_000)}fim`)).toEqual([])
