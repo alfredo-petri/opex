@@ -19,9 +19,9 @@ const busy = (repo: string) => new DomainError(409, `Outra operação começou n
 /** O que a reserva muda, para desfazê-la se outro repositório da mesma publicação não puder começar. */
 const RESERVED = ["status", "attempt", "target", "method", "message", "warnings", "holder", "leaseUntil", "buildSent"] as const
 
-type ReadyRepo = ReviewedRepo & { sha: string }
+type ReadyRepo = ReviewedRepo & { sha: string; branch: string }
 /** Sem impedimento, a ponta da branch foi lida. */
-const isReady = (repo: ReviewedRepo): repo is ReadyRepo => repo.sha !== null
+const isReady = (repo: ReviewedRepo): repo is ReadyRepo => repo.sha !== null && repo.branch !== null
 
 interface Reserved {
     env: IEpicEnvironment

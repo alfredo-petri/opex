@@ -57,7 +57,10 @@ fala com o Prometheus.
   a mesma decisão de amostragem, tanto na gravação como nos turnos. Reconexões usam a origem do envio e só contam se
   acompanharem o turno e a origem for conhecida.
 - **Pedidos de sincronização dos épicos** (OPE-290, `src/lib/telemetry/epic-sync.ts`): `opex_epic_sync_requests_total` (`result`: `synced`,
-  `pull_open`, `up_to_date`, `error`) conta a resposta de cada Sincronizar ou Concluir. O desfecho é o `epics.sync.run`.
+  `pull_open`, `up_to_date`, `error`) conta a resposta de cada Sincronizar ou Concluir, e
+  `opex_epic_sync_request_duration_seconds` (`result`) mede cada um. O desfecho da operação é contado uma vez pelo `epics.sync.run`, e o
+  tempo dela, do começo gravado no banco ao resultado, fica em `opex_epic_sync_duration_seconds` (`mode`: `direct`, `pull`; `result`: `done`,
+  `failed`, `cancelled`). A duração do `epics.sync.run` não serve: o SDK só mede dentro do mesmo processo.
 - **Entrega final dos épicos** (OPE-291, `src/lib/telemetry/epic-promotion.ts`): `opex_epic_promotion_steps_total` (`step`:
   `developed`, `opened`, `reused`, `approved`, `merged`, `delivered`, `cleaned`; cada um uma vez por entrega, com marca gravada no banco),
   `opex_epic_promotion_duration_ms_total` (`phase`: `owner` = espera do dono, `technical` = o resto, `total`) e

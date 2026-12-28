@@ -27,6 +27,9 @@ import { buildJobId, conduct, lease, LostOperation, NO_LEASE, ownedHost, publish
 
 const log = loggerFor("epics-branches")
 
+/** Condição de quem conduz a tentativa: encerrada ou assumida por outro, nada mais é gravado. */
+const ownedBy = (attempt: string, own: Ownership) => ({ attempt, holder: own.holder, status: { $in: [...ENVIRONMENT_STEPS] } })
+
 const fail = (message: string): never => {
     throw new DomainError(409, message, BRANCHES_ERROR.blocked)
 }
@@ -45,7 +48,7 @@ interface Attempt {
 
 async function advance({ id, attempt, own }: Pick<Attempt, "id" | "attempt" | "own">, fields: Partial<IEpicEnvironment>): Promise<void> {
     if (own.signal.aborted) throw new LostOperation()
-    const saved = await EpicEnvironment.updateOne({ _id: id, attempt, holder: own.holder, status: { $in: [...ENVIRONMENT_STEPS] } }, { $set: { ...fields, ...("holder" in fields ? {} : lease(own.holder)) } })
+    const saved = await EpicEnvironment.updateOne({ ...ownedBy(attempt, own), _id: id }, { $set: { ...fields, ...("holder" in fields ? {} : lease(own.holder)) } })
     if (!saved.matchedCount) throw new LostOperation()
     const env = await EpicEnvironment.findById(id).lean()
     if (env) await publishEnvironmentUpdated(env)
@@ -168,7 +171,7 @@ async function cleanUp({ id, attempt, env, plan, context, host }: Pick<Attempt, 
 }
 
 async function drive(id: string, attempt: string, own: Ownership): Promise<void> {
-    const env = await EpicEnvironment.findOne({ _id: id, attempt, holder: own.holder, status: { $in: [...ENVIRONMENT_STEPS] } }).lean()
+    const env = await EpicEnvironment.findOne({ ...ownedBy(attempt, own), _id: id }).lean()
     if (!env?.target) return
     const { target } = env
     const resumed = env.buildSent
@@ -199,7 +202,8 @@ async function drive(id: string, attempt: string, own: Ownership): Promise<void>
         const run = ownedHost(host.run, own)
         const context = await hostContext(env.projectId, run)
         await own.confirm()
-        const port = await allocateEnvironmentPort(id, context.config.environment.previewHost, context.ports)
+        const port = await allocateEnvironmentPort(id, ownedBy(attempt, own), context.config.environment.previewHost, context.ports)
+        if (port === null) throw new LostOperation()
         ready = { id, attempt, env, context, plan: planOf(context, root.code, env.projectId, port, attempt, env), own, host, run }
         if (env.method === "github") await steps()
         else await runExclusiveBuild(steps, { signal })

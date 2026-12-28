@@ -137,7 +137,7 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
         fileEnv: Object.fromEntries(variables.map((item) => [item.key, item.value])),
         composeProject: plan.composeProject,
         worktreePath: read.dir,
-        outsideLinks: read.outsideLinks,
+        links: read.links,
         port: plan.port,
         envIgnored: read.envIgnored,
         production: production.envs,

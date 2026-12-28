@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { environmentBranch, failedAttempt, isOutdated, syncHelperBranch, syncPullTitle } from '@/features/epics/branches/rules'
+import { checkIsolation } from '@/features/epics/branches/isolation'
 import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
 import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
-import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, localBuildCommand, outsideLinksCommand, parseConfigOutput, prepareWorktreeCommand, teardownCommands, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
+import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, teardownCommands, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
 
 /** Regras e comandos da sincronização e do ambiente de teste do épico (OPE-290). */
 
@@ -78,7 +79,7 @@ describe('comandos', () => {
   })
 
   it('lê a configuração do Compose, a recusa dele e a resposta ilegível', () => {
-    expect(parseConfigOutput('@@opex-env-ignored yes\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envIgnored: true, outsideLinks: [], config: { services: {} }, error: null })
+    expect(parseConfigOutput('@@opex-env-ignored yes\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envIgnored: true, links: {}, config: { services: {} }, error: null })
     expect(parseConfigOutput('@@opex-env-ignored no\n@@opex-dir /tmp/x\n@@opex-compose-error\nserviço inválido')).toMatchObject({ envIgnored: false, config: null, error: 'serviço inválido' })
     expect(parseConfigOutput('nada').config).toBeNull()
   })
@@ -168,12 +169,19 @@ describe('comandos com Git de verdade', () => {
     expect(git(next.worktreePath, 'branch', '--show-current')).toBe(next.helperBranch)
   })
 
-  it('aponta os links simbólicos que saem da pasta', () => {
+  it('resolve os links simbólicos da pasta e acha o que sai dela por outro link', () => {
     const folder = join(root, 'links')
     mkdirSync(join(folder, 'dentro'), { recursive: true })
-    symlinkSync(join(root, 'app'), join(folder, 'dados'))
+    symlinkSync(join(root, 'app'), join(folder, 'dentro', 'externo'))
     symlinkSync('dentro', join(folder, 'atalho'))
-    const output = execFileSync('bash', ['-c', outsideLinksCommand], { cwd: folder, encoding: 'utf8' })
-    expect(parseConfigOutput(output).outsideLinks).toEqual(['dados'])
+    symlinkSync('.', join(folder, 'raiz'))
+    const read = () => parseConfigOutput(execFileSync('bash', ['-c', linksCommand], { cwd: folder, encoding: 'utf8' })).links
+    expect(read()).toEqual({ 'dentro/externo': null, atalho: 'dentro', raiz: '' })
+    const blocked = (source: string) =>
+      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, envIgnored: true, production: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
+    expect([blocked('atalho'), blocked('atalho/externo'), blocked('raiz/atalho/externo')]).toEqual([false, true, true])
+    // Um nome que não cabe numa linha não pode esconder um destino de fora.
+    symlinkSync(join(root, 'app'), join(folder, 'dois\nnomes'))
+    expect(blocked('dentro')).toBe(true)
   })
 })

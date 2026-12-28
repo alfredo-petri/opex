@@ -1,7 +1,7 @@
 import { Socket } from "net"
 import { DomainError } from "@/lib/api/route"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
-import { EpicEnvironment } from "@/lib/db/models/EpicBranches"
+import { EpicEnvironment, type IEpicEnvironment } from "@/lib/db/models/EpicBranches"
 import { pickPreviewPort } from "../logic"
 
 /**
@@ -64,22 +64,23 @@ export async function allocatePreviewPort(workbenchId: string, host: string, ran
     throw new DomainError(409, `Nenhuma porta livre entre ${range.min} e ${range.max}: conclua ou exclua mesas antigas`, "NO_FREE_PORT")
 }
 
-/** Reserva a porta do ambiente de teste de um épico (mantém a atual, se já tiver uma). */
-export async function allocateEnvironmentPort(environmentId: string, host: string, range: { min: number; max: number }, check: (host: string, port: number) => Promise<boolean> = isPortInUse): Promise<number> {
-    const current = await EpicEnvironment.findById(environmentId).select({ port: 1 }).lean()
-    if (typeof current?.port === "number") return current.port
+/**
+ * Reserva a porta do ambiente de teste de um épico (mantém a atual, se já tiver uma). `owned` é a condição de posse de quem
+ * conduz a publicação e vale em toda leitura e gravação: `null` = a posse acabou, e nada foi gravado.
+ */
+export async function allocateEnvironmentPort(environmentId: string, owned: Partial<Pick<IEpicEnvironment, "holder" | "attempt">> & { status?: { $in: IEpicEnvironment["status"][] } }, host: string, range: { min: number; max: number }, check: (host: string, port: number) => Promise<boolean> = isPortInUse): Promise<number | null> {
+    const mine = { ...owned, _id: environmentId }
+    const current = await EpicEnvironment.findOne(mine).select({ port: 1 }).lean()
+    if (!current) return null
+    if (typeof current.port === "number") return current.port
     const taken = new Set(await reservedPorts())
     for (let port = range.max; port >= range.min; port--) {
         if (taken.has(port) || (await check(host, port))) continue
         try {
-            const result = await EpicEnvironment.updateOne({ _id: environmentId, port: null }, { $set: { port } })
-            if (result.modifiedCount !== 1) {
-                const again = await EpicEnvironment.findById(environmentId).select({ port: 1 }).lean()
-                if (typeof again?.port === "number") return again.port
-                break
-            }
+            const result = await EpicEnvironment.updateOne({ ...mine, port: null }, { $set: { port } })
+            if (!result.matchedCount) return (await EpicEnvironment.findOne(mine).select({ port: 1 }).lean())?.port ?? null
             if (!(await AgenticWorkbench.exists({ port }))) return port
-            await EpicEnvironment.updateOne({ _id: environmentId, port }, { $set: { port: null } })
+            await EpicEnvironment.updateOne({ ...mine, port }, { $set: { port: null } })
         } catch (error) {
             if ((error as { code?: number }).code !== 11000) throw error
         }

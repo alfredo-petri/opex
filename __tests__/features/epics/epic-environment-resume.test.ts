@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(async () => true),
   jobExists: vi.fn(async () => false as boolean | null),
   wait: vi.fn(async () => true),
+  probe: vi.fn(async () => false),
   server: vi.fn(async () => ({ available: true, reason: null as string | null })),
   settled: vi.fn(),
   hold: vi.fn(async () => undefined),
@@ -47,7 +48,7 @@ vi.mock('@/features/agentic/server/github-run-follow', () => ({ createRunFollowe
 vi.mock('@/features/agentic/server/build-logs', () => ({ startBuild: vi.fn(), resumeBuild: vi.fn(), beginBuildSection: vi.fn(), restartBuildSection: vi.fn(), appendBuildOutput: vi.fn(), setBuildRun: vi.fn(), settleBuild: mocks.settled }))
 vi.mock('@/features/agentic/server/ports', async (original) => {
   const actual = await original<typeof import('@/features/agentic/server/ports')>()
-  return { ...actual, waitForPreview: mocks.wait, allocateEnvironmentPort: (id: string, host: string, range: { min: number; max: number }) => actual.allocateEnvironmentPort(id, host, range, async () => false) }
+  return { ...actual, waitForPreview: mocks.wait, allocateEnvironmentPort: (...[id, owned, host, range]: Parameters<typeof actual.allocateEnvironmentPort>) => actual.allocateEnvironmentPort(id, owned, host, range, mocks.probe) }
 })
 vi.mock('@/features/github/client', async () => {
   mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
@@ -116,6 +117,7 @@ beforeEach(async () => {
   mocks.release.mockResolvedValue(true)
   mocks.jobExists.mockResolvedValue(false)
   mocks.wait.mockResolvedValue(true)
+  mocks.probe.mockResolvedValue(false)
   mocks.server.mockResolvedValue({ available: true, reason: null })
   mocks.destination.current = 'opex@servidor (senha)'
   created = '2026-01-01T00:00:00Z'

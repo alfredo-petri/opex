@@ -27,14 +27,14 @@ beforeEach(() => {
 describe('faixa compartilhada', () => {
   it('a mesa começa do início e o ambiente do fim', async () => {
     expect(await allocatePreviewPort(await workbench(), 'h', RANGE, free)).toBe(3160)
-    expect(await allocateEnvironmentPort(await environment(), 'h', RANGE, free)).toBe(3162)
+    expect(await allocateEnvironmentPort(await environment(), {}, 'h', RANGE, free)).toBe(3162)
   })
 
   it('um lado pula as portas do outro e avisa quando a faixa acaba', async () => {
     for (const port of [3160, 3161]) await environment(port)
     const id = await workbench()
     expect(await allocatePreviewPort(id, 'h', RANGE, free)).toBe(3162)
-    await expect(allocateEnvironmentPort(await environment(), 'h', RANGE, free)).rejects.toMatchObject({ code: 'NO_FREE_PORT' })
+    await expect(allocateEnvironmentPort(await environment(), {}, 'h', RANGE, free)).rejects.toMatchObject({ code: 'NO_FREE_PORT' })
     await expect(allocatePreviewPort(await workbench(), 'h', RANGE, free)).rejects.toMatchObject({ code: 'NO_FREE_PORT' })
   })
 
@@ -45,7 +45,7 @@ describe('faixa compartilhada', () => {
       return false
     })
     const id = await environment()
-    expect(await allocateEnvironmentPort(id, 'h', RANGE, race)).toBe(3161)
+    expect(await allocateEnvironmentPort(id, {}, 'h', RANGE, race)).toBe(3161)
     expect(portOf(environments, id)).toBe(3161)
     const other = await workbench()
     const raceBack = vi.fn(async (_host: string, port: number) => {
@@ -57,7 +57,20 @@ describe('faixa compartilhada', () => {
   })
 
   it('mantém a porta já reservada e pula a ocupada no servidor', async () => {
-    expect(await allocateEnvironmentPort(await environment(3161), 'h', RANGE, async () => true)).toBe(3161)
-    expect(await allocateEnvironmentPort(await environment(), 'h', RANGE, async (_host, port) => port === 3162)).toBe(3160)
+    expect(await allocateEnvironmentPort(await environment(3161), {}, 'h', RANGE, async () => true)).toBe(3161)
+    expect(await allocateEnvironmentPort(await environment(), {}, 'h', RANGE, async (_host, port) => port === 3162)).toBe(3160)
+  })
+
+  it.each([
+    ['encerrado', { status: 'stopped', holder: null, attempt: null }],
+    ['assumido por outro processo', { holder: 'outro' }],
+  ])('ambiente %s durante a sondagem: a porta não é gravada', async (_, fields) => {
+    const id = await environment()
+    const doc = environments.docs.find((item) => String(item._id) === id)!
+    Object.assign(doc, { status: 'queued', holder: 'eu', attempt: 'a' })
+    const owned = { holder: 'eu', attempt: 'a', status: { $in: ['queued' as const] } }
+    const probe = async () => (Object.assign(doc, fields), false)
+    expect(await allocateEnvironmentPort(id, owned, 'h', RANGE, probe)).toBeNull()
+    expect(doc.port).toBeNull()
   })
 })

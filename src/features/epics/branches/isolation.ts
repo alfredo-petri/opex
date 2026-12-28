@@ -17,14 +17,16 @@ export interface IsolationConfig {
     volumes?: Record<string, { name?: string; external?: unknown; driver?: string; driver_opts?: Record<string, unknown> | null } | null>
 }
 
+/** Link simbólico do commit: caminho no worktree → destino final, também relativo a ele. `null` = sai do worktree. */
+export type WorktreeLinks = Readonly<Record<string, string | null>>
+
 export interface IsolationInput {
     config: IsolationConfig
     /** O `.env` do ambiente: a imagem pode lê-lo sem passar pelo `environment` do Compose. */
     fileEnv: Env
     composeProject: string
     worktreePath: string
-    /** Links simbólicos do commit, relativos ao worktree, que levam para fora dele. */
-    outsideLinks: readonly string[]
+    links: WorktreeLinks
     port: number
     /** O `.env` do worktree está fora do Git. */
     envIgnored: boolean
@@ -101,20 +103,40 @@ function sameDatabase(a: Database, b: Database): boolean {
 
 const textEnv = (environment: Record<string, unknown> | null | undefined): Env => Object.fromEntries(Object.entries(environment ?? {}).flatMap(([key, value]) => (value === null || value === undefined ? [] : [[key, String(value)]])))
 
-const inside = (path: string, root: string) => {
-    const clean = posix.normalize(path)
-    return clean === root || clean.startsWith(`${root}/`)
+/**
+ * O caminho termina dentro do worktree? Anda parte por parte, como o servidor: um link de dentro pode levar a uma pasta que
+ * tem outro link para fora, e o `..` vale a partir do destino do link.
+ */
+function staysInside(path: string, root: string, links: WorktreeLinks): boolean {
+    if (path !== root && !path.startsWith(`${root}/`)) return false
+    if (Object.hasOwn(links, "")) return false
+    let current: string[] = []
+    for (const part of path.slice(root.length).split("/")) {
+        if (!part || part === ".") continue
+        if (part === "..") {
+            if (!current.length) return false
+            current = current.slice(0, -1)
+            continue
+        }
+        current = [...current, part]
+        const key = current.join("/")
+        if (!Object.hasOwn(links, key)) continue
+        const target = links[key]
+        if (target === null || target === undefined) return false
+        current = target.split("/").filter(Boolean)
+    }
+    return true
 }
 
-/** Onde o volume guarda os dados de fato: o nome exclusivo não basta se o driver aponta para uma pasta ou servidor de fora. */
-function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationConfig["volumes"]>[string]>, composeProject: string, owns: (path: string) => boolean): string | null {
+/** Onde o volume guarda os dados de fato: o nome exclusivo não basta se o driver aponta para uma pasta ou servidor. */
+function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationConfig["volumes"]>[string]>, composeProject: string): string | null {
     if (volume.external) return `O volume ${key} é externo e pode ser o da produção.`
     if (volume.name && volume.name !== `${composeProject}_${key}`) return `O volume ${key} tem nome fixo e pode ser o da produção.`
     if (volume.driver && volume.driver !== "local") return `O volume ${key} usa um driver próprio, e não dá para garantir que os dados são só do teste.`
-    const { type, o, device } = Object.fromEntries(Object.entries(volume.driver_opts ?? {}).map(([name, value]) => [name, String(value ?? "")]))
-    if (!Object.keys(volume.driver_opts ?? {}).length || type === "tmpfs") return null
-    if (/(^|,)r?bind(,|$)/.test(o ?? "") && device && owns(device)) return null
-    return `O volume ${key} guarda os dados fora do ambiente de teste (driver_opts) e pode usar os da produção.`
+    const options = volume.driver_opts ?? {}
+    if (!Object.keys(options).length || options.type === "tmpfs") return null
+    // Nem a pasta do próprio ambiente serve: cada versão tem a sua, apagada ao atualizar e ao encerrar.
+    return `O volume ${key} aponta para uma pasta ou servidor (driver_opts): pode usar os dados da produção, ou perdê-los quando a pasta da versão sair. Use um volume comum do Docker.`
 }
 
 const unique = (items: string[]) => [...new Set(items)].sort()
@@ -127,7 +149,6 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (!input.envIgnored) blockers.push("O .env não está no .gitignore do projeto: adicione-o antes de publicar, para as variáveis não irem para o Git.")
 
     const root = posix.normalize(input.worktreePath)
-    const owns = (path: string) => inside(path, root) && !input.outsideLinks.some((link) => inside(path, posix.join(root, link)))
 
     for (const [name, service] of services) {
         if (service.container_name) blockers.push(`O serviço ${name} usa container_name fixo: remova-o do Compose para o ambiente não disputar o container com outro.`)
@@ -136,12 +157,12 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
             if (port.published !== undefined && String(port.published) !== "" && String(port.published) !== String(input.port)) blockers.push(`O serviço ${name} publica a porta ${port.published}, diferente da reservada (${input.port}). Use a variável de porta da central.`)
         }
         for (const volume of service.volumes ?? []) {
-            if (volume.type === "bind" && !owns(volume.source ?? "")) blockers.push(`O serviço ${name} monta uma pasta do servidor fora do ambiente de teste.`)
+            if (volume.type === "bind" && !staysInside(volume.source ?? "", root, input.links)) blockers.push(`O serviço ${name} monta uma pasta do servidor fora do ambiente de teste.`)
         }
         if (service.volumes_from?.some((from) => from.startsWith("container:"))) blockers.push(`O serviço ${name} usa os volumes de um container de fora do ambiente de teste.`)
     }
     for (const [key, volume] of Object.entries(config.volumes ?? {})) {
-        const problem = volume && volumeProblem(key, volume, input.composeProject, owns)
+        const problem = volume && volumeProblem(key, volume, input.composeProject)
         if (problem) blockers.push(problem)
     }
 

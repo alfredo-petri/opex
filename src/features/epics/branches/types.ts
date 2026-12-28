@@ -135,7 +135,8 @@ export interface PublishReviewRepoDto {
     projectId: string
     projectName: string
     repo: string
-    branch: string
+    /** `null` = nem o cadastro do repositório pôde ser lido (o motivo está em `blockers`). */
+    branch: string | null
     /** `null` = a ponta da branch não pôde ser lida (o motivo está em `blockers`). */
     sha: string | null
     /** Versão que será substituída. */

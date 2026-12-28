@@ -36,7 +36,7 @@ export function StopEnvironmentDialog({ epicId, projectId, projectName, environm
             open
             onOpenChange={(open) => !open && onClose()}
             title={`Encerrar o ambiente de teste de ${projectName}`}
-            description="Derruba os containers, remove os arquivos do servidor e libera a porta. Uma publicação em andamento é cancelada. A branch do épico, as variáveis e o banco de teste externo ficam como estão."
+            description="Derruba os containers, remove a pasta do ambiente no servidor, com o que o teste gravou nela, e libera a porta. Uma publicação em andamento é cancelada. A branch do épico, as variáveis e o banco de teste externo ficam como estão."
             items={stopTargets(seen, formatDateTime)}
             confirmLabel="Encerrar ambiente"
             variant="destructive"

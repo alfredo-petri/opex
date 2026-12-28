@@ -164,6 +164,10 @@ ambiente de teste), sem mesa para a raiz e sem o épico concluído. Regras puras
   decide onde o Opex grava, então trocá-la no GitHub não leva nada ao destino final. Branch do épico protegida se conclui pelo PR, no GitHub.
   **Cancelar** fecha o PR. A auxiliar só é apagada quando não há resolução que se perderia. Nome, título e texto não
   levam código de tarefa: o PR não pode virar prova de entrega.
+- **Concluir ou cancelar, nunca os dois** (`claim.ts`): quem decide reserva a operação (`holder`, 90 s sem notícia) antes de ler ou gravar no
+  GitHub, e o outro pedido recebe 409 `EPIC_BRANCHES_BUSY`. Se a conclusão parou além do prazo, o cancelamento assume e apaga a auxiliar
+  do merge: ela faz parte da mesma troca condicionada, então uma gravação atrasada é recusada pelo GitHub. Se o conteúdo já tinha chegado,
+  a operação é registrada como concluída e o cancelamento é recusado.
 - PR concluído por squash ou rebase não traz o histórico: a operação falha com o motivo (`EPIC_SYNC_SQUASHED`).
 - **Arquivos em conflito** (`conflicts.ts`): a API do GitHub não os informa, então o servidor calcula com `git merge-tree`, sem tocar em
   worktree nem branch. Sem resposta dele, a tela diz que a lista está indisponível.
@@ -179,18 +183,19 @@ ambiente de teste), sem mesa para a raiz e sem o épico concluído. Regras puras
   → verificando o isolamento → construindo → testando a resposta → no ar.
 - **Método** Local ou GitHub Action, o da central. O Local entra na fila global de builds; o GitHub Action usa o
   `scripts/preview-github.ts` do projeto. Roda sempre no Servidor do Opex, nunca no PC. Pasta, projeto do Compose, porta e branch auxiliar
-  (`epic-env/…`) são próprios: os ambientes das mesas não são tocados. A porta sai da faixa da central, do fim para o começo.
+  (`epic-env/…`) são próprios: os ambientes das mesas não são tocados. A porta sai da faixa da central, do fim para o começo, e só é gravada
+  por quem ainda tem a posse da tentativa: um processo atrasado não reserva porta num ambiente já encerrado.
 - **Servidor** (`host.ts`): o destino SSH é gravado na publicação, e preparar, construir, conferir, retomar, limpar o job e encerrar usam
   só ele. Se o Servidor do Opex passar a ser outro, publicar e encerrar recusam com o motivo, em vez de agir na máquina errada.
 - **Pasta por tentativa**: a versão nova é preparada, conferida e construída em outra pasta (`candidatePath`). Nenhum arquivo nem o `.env` da
   versão no ar muda até os containers trocarem. A pasta sem uso (`retiredPaths`) sai depois, só se nenhum container a monta.
 - **Versão exibida** é sempre a publicada. Se a branch avança, o ambiente fica **Desatualizado** até alguém clicar em **Atualizar**, que
   mostra a versão atual e a nova. Falha antes da troca do container mantém a anterior no ar; depois dela, o ambiente aparece fora do ar.
-- **Uma falha não esconde os outros**: branch apagada, GitHub ou servidor sem resposta viram impedimento daquele repositório na revisão.
+- **Uma falha não esconde os outros**: central removida, branch apagada, GitHub ou servidor sem resposta viram impedimento daquele repositório na revisão.
 - **Encerrar** cancela a publicação em curso, derruba os containers, apaga pastas e branch auxiliar e só então libera a porta. Containers,
   redes e volumes são achados pela etiqueta do projeto do Compose, sem depender da pasta nem do arquivo: repetir depois de uma limpeza parcial
   termina o que faltou. A confirmação leva a `revision` do que a pessoa viu (versão no ar e tentativa); se outra publicação entrou, 409
-  `EPIC_BRANCHES_CHANGED` e nada é derrubado. Apagar os volumes de teste é opção à parte, desligada. O banco externo nunca é apagado. Funciona também com o épico concluído ou arquivado.
+  `EPIC_BRANCHES_CHANGED` e nada é derrubado. Apagar os volumes de teste é opção à parte, desligada; o que o teste gravou direto numa pasta do projeto sai com ela. O banco externo nunca é apagado. Funciona também com o épico concluído ou arquivado.
 - **Retomada**: quem conduz renova uma reserva de 60 s. Vencida, a rotina `agentic-queue-pump` assume e reencontra o mesmo job do build,
   sem iniciar outro. Antes de o build ser enviado, recomeça com tentativa e pasta novas. Cada retomada cria uma posse nova (`holder`), exigida em
   toda gravação e conferida antes de cada comando no servidor: quem a perdeu para sem gravar, sem comandar e sem cancelar o job.
@@ -204,9 +209,10 @@ padrão do SSH do Servidor do Opex. Sem esse SSH configurado em Ambientes › Se
 produção (o `.env` da central e os Ambientes implantados do projeto):
 
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (Redis: endereço e índice); banco ou produção não reconhecidos,
-  sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; volume cujo `driver` ou `driver_opts` guarda os
-  dados fora do ambiente (só passam o local comum, o em memória e o apoiado em pasta do ambiente); volumes de um container de fora; pasta do
-  servidor fora do ambiente, inclusive por link simbólico do repositório;
+  sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; volume com `driver`
+  próprio ou `driver_opts` que aponte para pasta ou servidor (só passam o local comum e o em memória; nem a pasta do ambiente serve, porque
+  ela sai ao atualizar e ao encerrar, e o volume perderia os dados); volumes de um container de fora; pasta do
+  servidor fora do ambiente, inclusive por link simbólico do repositório, seguido até o destino final mesmo quando passa por outro link;
   `container_name` fixo; rede do host; porta diferente da reservada; `.env` fora do `.gitignore`.
 - **Avisa e pede aceite**: S3, SMTP, Pusher, webhooks, tokens e afins com o mesmo valor da produção, pelo nome da variável. O teste pode
   então enviar e-mail ou gravar arquivo de verdade (decisão do dono: só o banco bloqueia).

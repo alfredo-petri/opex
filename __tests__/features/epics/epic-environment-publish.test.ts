@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(async () => true),
   jobExists: vi.fn(async () => false as boolean | null),
   wait: vi.fn(async () => true),
+  probe: vi.fn(async () => false),
   server: vi.fn(async () => ({ available: true, reason: null as string | null })),
   settled: vi.fn(),
   hold: vi.fn(async () => undefined),
@@ -47,7 +48,7 @@ vi.mock('@/features/agentic/server/github-run-follow', () => ({ createRunFollowe
 vi.mock('@/features/agentic/server/build-logs', () => ({ startBuild: vi.fn(), resumeBuild: vi.fn(), beginBuildSection: vi.fn(), restartBuildSection: vi.fn(), appendBuildOutput: vi.fn(), setBuildRun: vi.fn(), settleBuild: mocks.settled }))
 vi.mock('@/features/agentic/server/ports', async (original) => {
   const actual = await original<typeof import('@/features/agentic/server/ports')>()
-  return { ...actual, waitForPreview: mocks.wait, allocateEnvironmentPort: (id: string, host: string, range: { min: number; max: number }) => actual.allocateEnvironmentPort(id, host, range, async () => false) }
+  return { ...actual, waitForPreview: mocks.wait, allocateEnvironmentPort: (...[id, owned, host, range]: Parameters<typeof actual.allocateEnvironmentPort>) => actual.allocateEnvironmentPort(id, owned, host, range, mocks.probe) }
 })
 // A tarefa já vem pelo id: achar pelo código é das outras ferramentas.
 vi.mock('@/features/opex-agent/server/tools/helpers', async () => ({ resolveTask: async (id: string) => ({ id }), taskRefSchema: (await import('zod')).z.string() }))
@@ -124,6 +125,7 @@ beforeEach(async () => {
   mocks.release.mockResolvedValue(true)
   mocks.jobExists.mockResolvedValue(false)
   mocks.wait.mockResolvedValue(true)
+  mocks.probe.mockResolvedValue(false)
   mocks.server.mockResolvedValue({ available: true, reason: null })
   mocks.destination.current = 'opex@servidor (senha)'
   created = '2026-01-01T00:00:00Z'
@@ -234,6 +236,33 @@ describe('publicar', () => {
     mocks.preview.mockReturnValue(true)
     await expect(publish()).rejects.toMatchObject({ status: 409 })
   })
+})
+
+describe('impedimento de um repositório', () => {
+  it('central removida de um projeto não esconde a revisão dos outros', async () => {
+    const other = await scene.project('site', 'o/site')
+    await scene.task('OPE-5', other, { epicId })
+    mocks.models.central!.docs.splice(mocks.models.central!.docs.findIndex((doc) => doc.projectId === other), 1)
+    const { repos } = await reviewPublish(epicId, [projectId, other])
+    expect(repos.find((repo) => repo.projectId === projectId)).toMatchObject({ sha: X1, blockers: [] })
+    expect(repos.find((repo) => repo.projectId === other)).toMatchObject({ projectName: 'site', branch: null, sha: null, blockers: [expect.stringContaining('não tem central')] })
+    // O impedimento vale: publicar os dois é recusado, e só o que está pronto passa.
+    await expect(publish([projectId, other])).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+    await publish()
+    await settle()
+    expect(env().status).toBe('running')
+  })
+})
+
+it('encerrado durante a sondagem da porta: a publicação atrasada não reserva nada', async () => {
+  mocks.probe.mockImplementationOnce(async () => {
+    await stop()
+    return false
+  })
+  await publish()
+  await settle()
+  expect(env()).toMatchObject({ status: 'stopped', port: null, holder: null })
+  expect(mocks.build).not.toHaveBeenCalled()
 })
 
 describe('atualizar e falhar', () => {

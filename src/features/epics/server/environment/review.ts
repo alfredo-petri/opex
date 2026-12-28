@@ -64,8 +64,11 @@ async function reviewIsolation(env: IEpicEnvironment | null, epicCode: string, p
     return inspectIsolation({ ...NO_VARIABLES, variables: [], databaseKeys: [], ...(env ?? {}), projectId }, plan, context, sha, run)
 }
 
-async function reviewRepo(epicId: string, epicCode: string, projectId: string): Promise<ReviewedRepo | { projectId: string; projectName: string; reason: string }> {
-    const { epic, projectName, repo } = await loadRepo(epicId, projectId)
+async function reviewRepo(epicId: string, epicCode: string, projectId: string, known: { projectName: string; repo: string } | undefined): Promise<ReviewedRepo | { projectId: string; projectName: string; reason: string }> {
+    const failures: string[] = []
+    const loaded = await readPart(failures, "Não foi possível ler este repositório.", () => loadRepo(epicId, projectId))
+    if (!loaded) return { projectId, projectName: known?.projectName ?? "Repositório desconhecido", repo: known?.repo ?? "", branch: null, sha: null, current: null, deliveries: [], pending: [], blockers: failures, sharedVariables: [], env: null }
+    const { epic, projectName, repo } = loaded
     const integration = activeIntegration(epic.integrations, projectId)
     if (!integration) return { projectId, projectName, reason: "Sem branch do épico neste repositório" }
     const { branch } = integration
@@ -90,10 +93,11 @@ const tokenOf = (epicId: string, repos: readonly ReviewedRepo[]) =>
 export async function reviewEnvironments(epicId: string, projectIds: readonly string[]): Promise<{ code: string; token: string; repos: ReviewedRepo[]; excluded: PublishReviewDto["excluded"] }> {
     const { root } = await loadActiveEpic(epicId)
     const chosen = [...new Set(projectIds)].sort()
-    const reviewed = await Promise.all(chosen.map((projectId) => reviewRepo(epicId, root.code, projectId)))
+    const known = (await getEpicIntegrations(epicId)).repos
+    const reviewed = await Promise.all(chosen.map((projectId) => reviewRepo(epicId, root.code, projectId, known.find((repo) => repo.projectId === projectId))))
     const locked = isolationBlocker()
     const repos = reviewed.filter((item): item is ReviewedRepo => "sha" in item).map((item) => (locked ? { ...item, blockers: [locked, ...item.blockers] } : item))
-    const others = (await getEpicIntegrations(epicId)).repos.filter((repo) => !chosen.includes(repo.projectId))
+    const others = known.filter((repo) => !chosen.includes(repo.projectId))
     const excluded = [
         ...reviewed.filter((item): item is { projectId: string; projectName: string; reason: string } => "reason" in item),
         ...others.map(({ projectId, projectName, integration }) => ({ projectId, projectName, reason: integration ? "Não selecionado" : "Sem branch do épico neste repositório" })),
