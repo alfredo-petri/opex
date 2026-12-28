@@ -249,6 +249,35 @@ describe('publicar', () => {
     expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain('REDIS_URL depende do cliente')
   })
 
+  describe('conexão entregue por secret do Compose, com a variável de teste certa', () => {
+    const own = (file: string) => ({ services: { app: { environment: { MONGODB_URI: SECRET }, secrets: [{ source: 'uri', target: '/run/secrets/uri' }] } }, secrets: { uri: { name: 'x_uri', file } } })
+    const OUTSIDE = expect.stringContaining('O secret uri do serviço app vem de um arquivo do servidor fora do ambiente de teste')
+
+    beforeEach(() => saveVariables({ MONGODB_URI: SECRET }))
+
+    it('arquivo do servidor bloqueia a revisão', async () => {
+      compose = own('/srv/segredos/uri')
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([OUTSIDE])
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('se aparecer depois da revisão, bloqueia a tentativa antes do build', async () => {
+      await publish()
+      compose = own('/srv/segredos/uri')
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: OUTSIDE })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('arquivo do próprio ambiente publica', async () => {
+      compose = own('/srv/env/teste/uri')
+      await publish()
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'running' })
+    })
+  })
+
   describe('banco da produção só no build.args do Ambiente implantado', () => {
     const MIGRATION = 'mongodb://mongodb:27017/migracao'
     const own = { services: { app: { environment: { DATABASE_URL: SECRET }, build: { args: { DATABASE_URL: MIGRATION } } } } }
@@ -364,10 +393,11 @@ describe('publicar', () => {
     })
 
     it.each([
+      ['outro serviço do mesmo stack', {}],
       ['outro projeto do Compose', { project: 'monitoramento', dir: '/srv/app/deploy/monitoramento' }],
       ['outro projeto na mesma pasta', { project: 'metricas' }],
       ['mesmo nome de projeto em outra pasta', { dir: '/srv/app/deploy/app' }],
-    ])('produção sem banco visível: o de outro stack do checkout não a confirma (%s)', async (_, stack) => {
+    ])('produção sem banco visível: o de outro container do checkout não a confirma (%s)', async (_, stack) => {
       // A produção lê `producao` de um arquivo montado; o `.env` da central já aponta para outro banco.
       const hidden = [...app({ PATH: '/bin' }), { service: 'metricas', env: { MONGODB_URI: 'mongodb://mongodb:27017/metricas' }, ...stack }]
       checkout = app({ MONGODB_URI: 'mongodb://mongodb:27017/outro' })
@@ -375,17 +405,25 @@ describe('publicar', () => {
       await publish()
       checkout = hidden
       await settle()
-      expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('não foi reconhecido em app (/srv/app)') })
-      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('não foi reconhecido em app (/srv/app)')])
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('não foi reconhecido em app de app (/srv/app),') })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('não foi reconhecido em app de app (/srv/app),')])
       await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
       expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('proxy da produção que declara não usar banco não impede a publicação', async () => {
+      checkout = [...app({ MONGODB_URI: 'mongodb://mongodb:27017/app' }), { service: 'proxy', env: { DATABASE_NAME: 'nenhum' } }]
+      await saveVariables({ MONGODB_URI: SECRET })
+      await publish()
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'running' })
     })
 
     it('Ambiente sem banco visível não é confirmado pelo banco dos containers do checkout', async () => {
       await saveVariables({ DATABASE_URL: uri('producao') })
       await deploy({})
       checkout = app({ MONGODB_URI: 'mongodb://mongodb:27017/app' })
-      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('não foi reconhecido em Produção,')])
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('não foi reconhecido em app de Produção,')])
     })
 
     it('sem container nem Ambiente, o .env da central não vale como produção', async () => {

@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { checkIsolation, databasesOf, type IsolationConfig, type IsolationInput, type ProductionStack } from '@/features/epics/branches/isolation'
+import { checkIsolation, databasesOf, type IsolationConfig, type IsolationInput } from '@/features/epics/branches/isolation'
 
 /** Isolamento do ambiente de teste do épico (OPE-290): o que bloqueia e o que só avisa. */
 
 const PROD = { MONGODB_URI: 'mongodb://u:segredo@mongodb:27017/app?authSource=admin', S3_BUCKET: 'arquivos', PORT: '3000' }
 const config = (service: NonNullable<IsolationConfig['services']>[string] = {}, volumes?: IsolationConfig['volumes']): IsolationConfig => ({ services: { app: { ports: [{ published: '3170' }], ...service } }, volumes })
-/** `production`: os containers de um stack só. `stacks`: mais de um. */
-const check = ({ production = [PROD], stacks, ...fields }: Partial<Omit<IsolationInput, 'production'>> & { production?: ProductionStack['envs']; stacks?: ProductionStack[] } = {}) =>
+type Fields = Partial<Omit<IsolationInput, 'production'>> & { production?: Record<string, string>[] }
+/** `production`: as variáveis de cada container. */
+const check = ({ production = [PROD], ...fields }: Fields = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: stacks ?? (production.length ? [{ name: 'app', envs: production }] : []), productionFiles: [],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: production.map((env, index) => ({ name: `servico-${index} de app`, env })), productionFiles: [],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -34,7 +35,7 @@ describe('banco', () => {
   })
 
   it('banco da produção no build bloqueia, mesmo com o de teste no serviço', () => {
-    const build = (args: Record<string, unknown>, fields: Partial<IsolationInput> = {}) => check({ config: config({ environment: { DATABASE_URL: 'mongodb://h/teste' }, build: { args } }), ...fields })
+    const build = (args: Record<string, unknown>, fields: Fields = {}) => check({ config: config({ environment: { DATABASE_URL: 'mongodb://h/teste' }, build: { args } }), ...fields })
     const { blockers } = build({ DATABASE_URL: PROD.MONGODB_URI })
     expect(blockers).toHaveLength(1)
     expect(blockers[0]).toContain('DATABASE_URL (build.args')
@@ -171,17 +172,21 @@ describe('banco', () => {
     expect(check({ fileEnv: { MONGODB_URI: PROD.MONGODB_URI }, noDatabase: true }).blockers).toHaveLength(1)
   })
 
-  it('o banco reconhecido num stack não vale pelo que outro usa', () => {
-    const other = { name: 'monitoramento', envs: [{ MONGODB_URI: 'mongodb://h/metricas' }] }
-    const blockers = (envs: ProductionStack['envs']) => check({ stacks: [{ name: 'app (/srv/app)', envs }, other] }).blockers
-    expect(blockers([{ PATH: '/bin' }])).toEqual([expect.stringContaining('não foi reconhecido em app (/srv/app), e não dá')])
-    // No mesmo stack, basta um container mostrar o banco: o proxy ao lado não tem nenhum.
-    expect(blockers([{ PATH: '/bin' }, PROD])).toEqual([])
-    // A saída que a mensagem indica, com e sem banco.
-    expect(blockers([{ DATABASE_NAME: 'app_teste' }])[0]).toContain('Banco igual')
-    expect(blockers([{ DATABASE_NAME: 'nenhum' }])).toEqual([])
-    // Os bancos de todos os stacks continuam proibidos.
-    expect(check({ stacks: [{ name: 'app', envs: [PROD] }, { ...other, envs: [{ X: 'mongodb://h/app_teste' }] }] }).blockers[0]).toContain('Banco igual')
+  it('o banco de um serviço não vale pelo de outro, nem no mesmo stack', () => {
+    const web = (env: Record<string, string>) => check({ production: [env, { MONGODB_URI: 'mongodb://h/metricas' }] }).blockers
+    expect(web({ PATH: '/bin' })).toEqual([expect.stringContaining('não foi reconhecido em servico-0 de app, e não dá')])
+    expect(web({ DATABASE_NAME: 'app_teste' })[0]).toContain('Banco igual')
+    expect(web({ DATABASE_NAME: 'app' })).toEqual([])
+    expect(check({ production: [PROD, { X: 'mongodb://h/app_teste' }] }).blockers[0]).toContain('Banco igual')
+  })
+
+  it('proxy que declara não usar banco passa, inclusive com o mesmo Compose no teste', () => {
+    const proxy = { DATABASE_NAME: 'nenhum' }
+    const own = { services: { ...config().services, proxy: { environment: proxy } } }
+    expect(check({ production: [PROD, proxy], config: own }).blockers).toEqual([])
+    // A declaração não é um banco: não serve como o do teste nem esconde o que a mesma produção mostra.
+    expect(check({ production: [PROD, proxy], config: own, fileEnv: {} }).blockers[0]).toContain('Nenhuma variável de banco')
+    expect(check({ production: [{ ...proxy, URL: 'mongodb://h/app_teste' }] }).blockers[0]).toContain('Banco igual')
   })
 
   it('produção não encontrada ou sem banco reconhecido bloqueia', () => {
@@ -244,4 +249,43 @@ describe('Compose', () => {
 it('serviço igual ao da produção só avisa, pelo nome da variável', () => {
   const report = check({ fileEnv: { MONGODB_URI: 'mongodb://h/teste', S3_BUCKET: 'arquivos', PORT: '3000', SMTP_HOST: 'outro' } })
   expect(report).toEqual({ blockers: [], shared: ['S3_BUCKET'] })
+})
+
+describe('secrets e configs', () => {
+  const FORA = '/srv/segredos/uri'
+  const secret = (origin: NonNullable<IsolationConfig['secrets']>[string] | undefined, fields: Fields = {}) =>
+    check({ config: { ...config({ secrets: [{ source: 'uri' }] }), secrets: origin === undefined ? {} : { uri: origin } }, ...fields }).blockers
+
+  it.each([
+    ['arquivo de fora', { file: FORA }, 'fora do ambiente de teste'],
+    ['arquivo com o mesmo prefixo', { file: '/srv/env-producao/uri' }, 'fora do ambiente de teste'],
+    ['link do repositório que sai dele', { file: '/srv/env/link/uri' }, 'fora do ambiente de teste'],
+    ['externo', { external: true } as object, 'não confere'],
+    ['driver', { file: '/srv/env/uri', driver: 'cofre' }, 'não confere'],
+    ['template_driver', { file: '/srv/env/uri', template_driver: 'golang' }, 'não confere'],
+    ['sem origem', undefined, 'não confere'],
+    ['variável que não é do teste', { environment: 'URI_REAL' }, 'URI_REAL'],
+  ])('bloqueia, mesmo com o banco de teste na variável: %s', (_, origin, text) => {
+    const blockers = secret(origin, { links: { link: null } })
+    expect(blockers).toEqual([expect.stringContaining(text)])
+    expect(blockers[0]).toContain('O secret uri do serviço app')
+    expect(blockers[0]).not.toContain('/srv/')
+  })
+
+  it('arquivo do repositório e variável do teste passam; o que nenhum serviço usa não conta', () => {
+    expect(secret({ file: '/srv/env/teste/uri' })).toEqual([])
+    expect(secret({ environment: 'MONGODB_URI' })).toEqual([])
+    expect(check({ config: { ...config(), secrets: { sobra: { file: FORA } } } }).blockers).toEqual([])
+  })
+
+  it('vale para o build e para configs', () => {
+    expect(check({ config: { ...config({ build: { secrets: [{ source: 'uri' }] } }), secrets: { uri: { file: FORA } } } }).blockers).toEqual([expect.stringContaining('secret uri')])
+    expect(check({ config: { ...config({ configs: [{ source: 'uri' }] }), configs: { uri: { file: FORA } } } }).blockers).toEqual([expect.stringContaining('config uri')])
+  })
+
+  it('conexão escrita no conteúdo de um config entra na comparação', () => {
+    const inline = (content: string) => check({ config: { ...config({ configs: [{ source: 'conf' }] }), configs: { conf: { content } } } }).blockers
+    expect(inline('tema=escuro\nurl="mongodb://u:segredo@h/app"\n')).toEqual([expect.stringContaining('Banco igual ao da produção em config conf')])
+    expect(inline('tema=escuro\nurl="mongodb://h/app_teste"\n')).toEqual([])
+  })
 })

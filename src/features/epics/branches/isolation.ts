@@ -12,19 +12,34 @@ interface ComposeVolume {
     source?: string
 }
 
+/** Referência de um serviço a um `secrets` ou `configs` do Compose. */
+interface ComposeFileRef {
+    source?: string
+}
+
+/** De onde vem o que o Compose entrega como arquivo dentro do container. O externo não traz `file`, `environment` nem `content`. */
+interface ComposeFile {
+    file?: string
+    environment?: string
+    content?: string
+    driver?: string
+    template_driver?: string
+}
+
 export interface IsolationConfig {
-    services?: Record<string, { container_name?: string; network_mode?: string; environment?: Record<string, unknown> | null; build?: { args?: Record<string, unknown> | null } | null; ports?: { published?: string | number }[]; volumes?: ComposeVolume[]; volumes_from?: string[] }>
+    services?: Record<string, { secrets?: ComposeFileRef[] | null; configs?: ComposeFileRef[] | null; container_name?: string; network_mode?: string; environment?: Record<string, unknown> | null; build?: { args?: Record<string, unknown> | null; secrets?: ComposeFileRef[] | null } | null; ports?: { published?: string | number }[]; volumes?: ComposeVolume[]; volumes_from?: string[] }>
     volumes?: Record<string, { name?: string; external?: unknown; driver?: string; driver_opts?: Record<string, unknown> | null } | null>
+    secrets?: Record<string, ComposeFile | null>
+    configs?: Record<string, ComposeFile | null>
 }
 
 /** Link simbólico do commit: caminho no worktree → destino final, também relativo a ele. `null` = sai do worktree. */
 export type WorktreeLinks = Readonly<Record<string, string | null>>
 
-/** Containers que sobem juntos: um projeto do Compose no checkout ou um Ambiente. */
-export interface ProductionStack {
+export interface ProductionContainer {
+    /** Serviço e stack (projeto do Compose no checkout, ou Ambiente), como aparece na mensagem. */
     name: string
-    /** Variáveis de cada container. */
-    envs: readonly Env[]
+    env: Env
 }
 
 export interface IsolationInput {
@@ -35,8 +50,8 @@ export interface IsolationInput {
     worktreePath: string
     links: WorktreeLinks
     port: number
-    /** Containers da produção. Cada stack precisa mostrar o próprio banco: o de um não vale pelo outro. Vazio = produção não encontrada. */
-    production: readonly ProductionStack[]
+    /** Containers da produção. Cada um mostra o próprio banco ou declara que não usa: o de um não vale pelo outro. Vazio = produção não encontrada. */
+    production: readonly ProductionContainer[]
     /** O que os arquivos da produção declaram, inclusive `build.args`: entra na comparação, mas não diz qual banco ela usa em execução. */
     productionFiles: readonly Env[]
     databaseKeys: readonly string[]
@@ -128,12 +143,16 @@ function libpqDefault(env: Env): Database[] {
     return (value("PGHOST") || value("PGHOSTADDR")) && value("PGUSER") && !value("PGDATABASE") ? [{ key: "PGUSER", kind: "other", name: value("PGUSER").toLowerCase() }] : []
 }
 
+/** `DATABASE_NAME=nenhum`: o serviço declara que não usa banco. Não é o nome de um, nem quando o teste reaproveita o Compose. */
+const declaresNoDatabase = (env: Env) => env.DATABASE_NAME?.trim().toLowerCase() === "nenhum"
+
 export function databasesOf(env: Env, marked: readonly string[]): Database[] {
     const named = Object.entries(env).flatMap(([key, raw]): Database[] => {
         const value = raw.trim()
         if (!value) return []
         const uri = fromUri(key, value)
         if (uri) return uri
+        if (declaresNoDatabase({ [key]: value })) return []
         return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "other", name: value.toLowerCase() }] : []
     })
     return [...named, ...libpqDefault(env)]
@@ -180,6 +199,31 @@ function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationCon
     return `O volume ${key} tem opções de montagem (driver_opts), que podem levar a uma pasta ou servidor: ele poderia usar os dados da produção, ou perder os do teste quando a pasta da versão sair. Use um volume comum do Docker ou, para dados em memória, o tmpfs do serviço.`
 }
 
+const CONTENT_URI = /[a-z][a-z+]*:\/\/[^\s"'`<>]+/gi
+
+/** `secrets` e `configs` dos serviços: a conexão pode vir do arquivo, com a variável de banco apontando para o teste. */
+function composeFiles({ config, fileEnv, links }: IsolationInput, root: string): { blockers: string[]; envs: Env[] } {
+    const refs = Object.entries(config.services ?? {}).flatMap(([service, value]) => [
+        ...[...(value.secrets ?? []), ...(value.build?.secrets ?? [])].map(({ source = "" }) => ({ service, label: `secret ${source}`, origin: config.secrets?.[source] })),
+        ...(value.configs ?? []).map(({ source = "" }) => ({ service, label: `config ${source}`, origin: config.configs?.[source] })),
+    ])
+    const problemOf = (origin: ComposeFile | null | undefined) => {
+        if (origin && !origin.driver && !origin.template_driver) {
+            if (origin.file) return staysInside(origin.file, root, links) ? null : "vem de um arquivo do servidor fora do ambiente de teste e pode ter a conexão da produção: use um arquivo do repositório ou uma variável do ambiente de teste"
+            if (origin.environment) return fileEnv[origin.environment] === undefined ? `vem da variável ${origin.environment}, que não está nas variáveis do ambiente de teste: adicione-a` : null
+            if (origin.content !== undefined) return null
+        }
+        return "tem uma origem que o Opex não confere (externo ou com driver) e pode ter a conexão da produção: use um arquivo do repositório ou uma variável do ambiente de teste"
+    }
+    return {
+        blockers: refs.flatMap(({ service, label, origin }) => {
+            const problem = problemOf(origin)
+            return problem ? [`O ${label} do serviço ${service} ${problem}.`] : []
+        }),
+        envs: refs.flatMap(({ label, origin }) => (origin?.content?.match(CONTENT_URI) ?? []).map((uri) => ({ [label]: uri }))),
+    }
+}
+
 /** Variáveis de cada serviço ao rodar e ao construir: o Dockerfile pode usar o banco já no build, como numa migração. */
 export const composeEnvs = (config: IsolationConfig) => {
     const services = Object.values(config.services ?? {})
@@ -212,13 +256,16 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
         if (problem) blockers.push(problem)
     }
 
+    const files = composeFiles(input, root)
+    blockers.push(...files.blockers)
+
     const { runtime, build: buildArgs } = composeEnvs(config)
-    const environments = [input.fileEnv, ...runtime]
+    const environments = [input.fileEnv, ...runtime, ...files.envs]
     const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
-    const productionEnvs = [...production.flatMap((stack) => stack.envs), ...productionFiles]
+    const productionEnvs = [...production.map((container) => container.env), ...productionFiles]
     const known = productionEnvs.flatMap((env) => databasesOf(env, databaseKeys))
-    const unconfirmed = production.filter((stack) => !stack.envs.some((env) => databasesOf(env, databaseKeys).length))
+    const unconfirmed = unique(production.filter(({ env }) => !declaresNoDatabase(env) && !databasesOf(env, databaseKeys).length).map((container) => container.name))
     const isLive = (item: Database) => !item.service && known.some((other) => !other.service && sameDatabase(item, other))
     const keysWhere = (test: (item: Database) => boolean) => unique([...databases.filter(test).map((item) => item.key), ...buildDatabases.filter(test).map((item) => `${item.key} (build.args do Compose)`)])
     const service = keysWhere((item) => item.service === true)
@@ -235,7 +282,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (!production.length) {
         // Os arquivos não bastam: podem ter mudado depois que a produção subiu.
         if (!input.noProduction) blockers.push('Nenhum container da produção foi encontrado, e não dá para confirmar o banco que ela usa: vincule a produção em Ambientes ou marque "Este projeto não tem produção".')
-    } else if ((databases.length || buildDatabases.length) && unconfirmed.length) blockers.push(`O banco que a produção usa em execução não foi reconhecido em ${unconfirmed.map((stack) => stack.name).join(", ")}, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco ou declare o nome dele em DATABASE_NAME no Compose de lá e recrie os containers (sem banco, use DATABASE_NAME=nenhum).`)
+    } else if ((databases.length || buildDatabases.length) && unconfirmed.length) blockers.push(`O banco que a produção usa em execução não foi reconhecido em ${unconfirmed.join(", ")}, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco ou, no Compose de lá, declare em cada um desses serviços o nome do banco em DATABASE_NAME (DATABASE_NAME=nenhum nos que não usam banco, como um proxy) e recrie os containers.`)
 
     const databaseNames = new Set([...databases, ...buildDatabases].map((item) => item.key))
     const shared = unique(
