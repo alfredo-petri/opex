@@ -1,6 +1,6 @@
 import { posix } from "node:path"
 import { parseEnvText } from "@/features/environments/env-import"
-import { selectsProduction, type ProductionNames } from "./file-connection"
+import { fileProblem, type FileProblem, type ProductionNames } from "./file-connection"
 
 /**
  * Isolamento do ambiente de teste do épico (OPE-290): compara a configuração final do Compose com a produção. Módulo
@@ -301,8 +301,14 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     const ofRedis = (item: Database) => item.kind === "redis" || /redis|valkey/i.test(item.key)
     const names: ProductionNames = { databases: new Set(known.filter((item) => item.name && !ofRedis(item)).map((item) => item.name)), redisIndexes: new Set(known.filter(ofRedis).map((item) => item.name)), marked: databaseKeys }
-    const cited = unique(files.texts.filter(({ label, text }) => !same.includes(label) && selectsProduction(text, names)).map((item) => item.label))
+    const found = files.texts.filter(({ label }) => !same.includes(label)).map(({ label, text }) => ({ label, problem: fileProblem(text, names) }))
+    const filesWith = (problem: FileProblem) => unique(found.filter((item) => item.problem === problem).map((item) => item.label))
+    const cited = filesWith("name")
     if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, use um arquivo em JSON, YAML ou CHAVE=valor, em que o Opex distingue o campo do banco, ou uma variável do ambiente de teste.`)
+    const byUser = filesWith("user")
+    if (byUser.length) blockers.push(`O conteúdo de ${byUser.join(", ")} tem uma conexão sem o nome do banco, e nela o Postgres usa o nome do usuário, que é igual ao do banco da produção: informe o banco de teste no arquivo, em database (ou PGDATABASE).`)
+    const open = filesWith("reference")
+    if (open.length) blockers.push(`O banco em ${open.join(", ")} depende de uma referência (como \${VARIAVEL}), que o Opex não resolve e pode levar ao da produção: escreva no arquivo o nome do banco de teste, em database (ou PGDATABASE) ou na URL.`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
     if (!production.length) {
         // Os arquivos não bastam: podem ter mudado depois que a produção subiu.

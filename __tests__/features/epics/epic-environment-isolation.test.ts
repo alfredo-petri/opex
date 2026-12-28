@@ -353,11 +353,9 @@ describe('secrets e configs', () => {
       ['Lua no Nginx', 'server { server_name site; content_by_lua_block { db:connect{host="h",database="app"} } }'],
       ['argumento', '{"command":["migrar","--database","app"]}'],
       ['serviço com usuário e senha', '{"services":[{"host":"h","user":"u","password":"p","name":"app"}]}'],
-      ['usuário numa conexão do libpq', 'host=h user=app'],
       ['tabela do TOML', 'db = { host = "h", name = "app" }'],
       ['XML com dois-pontos', '<conexao nome="app" obs="a: b">\n'],
       ['chave dentro de databases', '{"databases":{"app":{"host":"h"}}}'],
-      ['usuário do Postgres sem o nome do banco', '{"postgres":{"host":"h","user":"app"}}'],
       ['driver do Go', 'DSN_LEITURA=u:p@tcp(h:3306)/app'],
       ['esquema desconhecido num campo comum', '{"endereco":"postgresql+psycopg2://u:p@h/app"}'],
       ['query de um endereço da web', '{"consulta":"http://clickhouse:8123/?database=app"}'],
@@ -365,6 +363,99 @@ describe('secrets e configs', () => {
       ['formato que o Opex não conhece', 'USE app;\nSELECT 1;\n'],
     ])('campo que escolhe o banco da produção bloqueia: %s', (_, text) => {
       expect(content(text)).toEqual([expect.stringContaining('cita o nome do banco da produção')])
+    })
+
+    it.each([
+      ['usuário numa conexão do libpq', 'host=h user=app'],
+      ['seção do Postgres', '{"postgres":{"host":"h","user":"app"}}'],
+      ['seção sem nome de banco', '{"connection":{"host":"postgres","user":"app"}}'],
+      ['objeto solto', '{"host":"postgres","username":"app","password":"p"}'],
+      ['só usuário e senha', '{"connection":{"user":"app","password":"p"}}'],
+      ['credenciais num objeto próprio', 'conexao:\n  host: postgres\n  credentials:\n    username: app\n'],
+      ['nome do banco vazio', '{"connection":{"host":"postgres","user":"app","database":""}}'],
+      ['nome do banco nulo em YAML', 'connection:\n  host: postgres\n  user: app\n  database: ~\n'],
+      ['name, que pode ser só um rótulo', '{"connection":{"name":"principal","host":"postgres","user":"app"}}'],
+      ['banco de outra conexão', 'REPORTS_DB_HOST=h\nREPORTS_DB_USER=app\nDB_NAME=app_teste\n'],
+      ['URL sem o banco', '{"url":"jdbc:postgresql://h:5432/","user":"app"}'],
+      ['lista de variáveis', 'env:\n  - name: PGHOST\n    value: h\n  - name: PGUSER\n    value: app\n'],
+    ])('conexão sem o nome do banco usa o do usuário e bloqueia: %s', (_, text) => {
+      expect(content(text)).toEqual([expect.stringContaining('tem uma conexão sem o nome do banco')])
+      expect(content(text.replace('app', 'outro'))).toEqual([])
+    })
+
+    it.each([
+      ['banco de teste ao lado', '{"connection":{"host":"app","user":"app","database":"app_teste"}}'],
+      ['banco fora das credenciais', '{"host":"h","database":"app_teste","credentials":{"user":"app","password":"p"}}'],
+      ['banco na URL', '{"url":"jdbc:postgresql://h:5432/app_teste","user":"app","password":"p"}'],
+      ['lista de variáveis', 'env:\n  - name: DB_USER\n    value: app\n  - name: DB_NAME\n    value: app_teste\n'],
+      ['e-mail', '{"smtp":{"host":"h","port":587,"user":"app","password":"p"}}'],
+      ['e-mail em .env', 'MAIL_HOST=h\nMAIL_USERNAME=app\nMAIL_PASSWORD=p\n'],
+      ['login da aplicação', 'ADMIN_USER=app\nADMIN_PASSWORD=p\n'],
+      ['MySQL', '{"mysql":{"host":"h","user":"app"}}'],
+      ['usuário do Nginx', 'user app;\nhttp { server { server_name site; location / { proxy_pass http://b; } } }'],
+    ])('usuário igual ao banco da produção passa: %s', (_, text) => {
+      expect(content(text)).toEqual([])
+    })
+
+    it.each([
+      ['.env', 'APP_NAME=app\nPGDATABASE=${APP_NAME}\n'],
+      ['.env sem chaves', 'APP_NAME=app\nPGDATABASE=$APP_NAME\n'],
+      ['valor padrão', 'DB_NAME=${NOME:-teste}\n'],
+      ['JSON', '{"connection":{"host":"h","database":"${APP_NAME}"}}'],
+      ['JSON dentro de JSON', '{"config":"{\\"database\\":\\"${APP_NAME}\\"}"}'],
+      ['YAML', 'mongo:\n  name: "{{ nome }}"\n'],
+      ['etiqueta do YAML', 'mongo:\n  name: !env APP_NAME\n'],
+      ['INI', '[database]\nname = %(nome)s\n'],
+      ['Windows', 'DB_NAME=%APP_NAME%'],
+      ['comando', 'DB_NAME=$(cat /run/nome)'],
+      ['caminho da URI', 'URL=mongodb://h/${APP_NAME}'],
+      ['URI inteira', 'DATABASE_URL=${OUTRA}'],
+      ['servidor sem o banco', 'URL=mongodb://${SERVIDOR}'],
+      ['usuário no lugar do banco', '{"connection":{"host":"h","user":"${APP_NAME}"}}'],
+      ['conexão do libpq', 'host=h dbname=${APP_NAME}'],
+      ['driver do Go', 'DSN=u:p@tcp(h:3306)/${APP_NAME}'],
+      ['esquema desconhecido', '{"endereco":"postgresql+psycopg2://u:p@h/${APP_NAME}"}'],
+      ['Nginx', 'server { server_name site; fastcgi_param DB_NAME ${NOME}; proxy_pass http://b; }'],
+      ['script', 'set -e\nexport PGDATABASE="${NOME}"\nmigrar\n'],
+      ['módulo JavaScript', 'module.exports = {\n  database: process.env.NOME,\n}\n'],
+    ])('referência no campo que escolhe o banco bloqueia: %s', (_, text) => {
+      const blockers = content(text)
+      expect(blockers).toEqual([expect.stringContaining('O banco em secret uri depende de uma referência (como ${VARIAVEL})')])
+      expect(blockers[0]).not.toContain('NOME')
+    })
+
+    it.each([
+      ['usuário, senha e servidor da URI', 'DATABASE_URL=postgres://${USUARIO}:${SENHA}@${SERVIDOR}/app_teste'],
+      ['modelo na URI', 'DATABASE_URL=postgres://{{ usuario }}:{{ senha }}@h/app_teste'],
+      ['conexão do libpq', 'DATABASE_DSN=host=${H} user=${U} password=${P} dbname=app_teste'],
+      ['driver do Go', 'DATABASE_DSN=${U}:${P}@tcp(h:3306)/app_teste'],
+      ['campos ao lado do banco', '{"database":{"host":"${H}","user":"${U}","password":"${P}","name":"app_teste"}}'],
+      ['campo que não escolhe banco', 'TEMA=${TEMA}\nSITE=https://${DOMINIO}/app\n'],
+      ['log do Nginx', 'log_format j \'{"user":"$remote_user","host":"$host"}\';\nserver { server_name $host; location / { proxy_pass http://b; } }'],
+    ])('referência fora do nome do banco passa: %s', (_, text) => {
+      expect(content(text)).toEqual([])
+    })
+
+    it('referência na query da URI bloqueia, junto com o aviso de nome fora do caminho', () => {
+      expect(content('URL=postgres://h/teste?dbname=${APP_NAME}')).toEqual([expect.stringContaining('depende do cliente que lê a URL'), expect.stringContaining('depende de uma referência')])
+    })
+
+    it('base por referência com o banco da produção no fim bloqueia', () => {
+      expect(content('{"url":"${BASE}/app"}')).toEqual([expect.stringContaining('cita o nome do banco da produção')])
+      expect(content('{"url":"${BASE}/app_teste"}')).toEqual([])
+    })
+
+    it('índice do Redis por referência bloqueia só quando a produção usa Redis', () => {
+      const text = '{"redis":{"host":"h","db":"${INDICE}"}}'
+      expect(content(text, { production: [{ REDIS_URL: 'redis://h/0', DATABASE_NAME: 'app' }] })).toEqual([expect.stringContaining('depende de uma referência')])
+      expect(content(text)).toEqual([])
+      expect(content('FILA=redis://:${SENHA}@h:6379/1', { production: [{ REDIS_URL: 'redis://h/0', DATABASE_NAME: 'app' }] })).toEqual([])
+    })
+
+    it.each(['aB+9', '${', '{{', '$(', 'a=', 'a@', '${a}'])('arquivo grande com %s repetido é lido sem travar', (piece) => {
+      const started = performance.now()
+      content(`CERTIFICADO=${piece.repeat(64_000 / piece.length)}`)
+      expect(performance.now() - started).toBeLessThan(2_000)
     })
 
     it('arquivo grande sem espaços é lido sem travar', () => {

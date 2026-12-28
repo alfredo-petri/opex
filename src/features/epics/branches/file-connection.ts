@@ -1,9 +1,10 @@
-import { parseAllDocuments } from "yaml"
+import { isNode, parseAllDocuments, Scalar, visit } from "yaml"
 
 /**
  * O arquivo que o Compose entrega por `secrets` ou `configs` escolhe um banco da produção (OPE-290)? Módulo puro. As URIs
  * conhecidas são lidas em `isolation.ts`; aqui entram os campos dos formatos reconhecidos (JSON, YAML, `CHAVE=valor`, INI,
- * TOML e configuração de proxy). Nos demais, não dá para saber o que o nome significa, e basta ele aparecer.
+ * TOML e configuração de proxy). Nos demais, não dá para saber o que o nome significa, e basta ele aparecer. Referência a
+ * outro valor não é resolvida: num campo que escolhe banco, ela também impede a publicação.
  */
 
 export interface ProductionNames {
@@ -23,6 +24,10 @@ interface Field {
 interface Group {
     path: readonly string[]
     fields: readonly Field[]
+    /** Os do grupo e, em `credentials` e afins, os do objeto de fora, que completam a conexão. */
+    near?: readonly Field[]
+    /** Diretivas de um proxy: `user` ali é o do processo. */
+    proxy?: boolean
 }
 
 const DATABASE_WORD = /^(?:bd|pg|dsn)$|^db|db$|database|banco|mongo|postgres|sql|datasource|catalog/
@@ -37,12 +42,30 @@ const SERVICES = /^(?:http|services|routers|routes|upstreams|backends|proxies)$/
 /** Sem estes, a conexão sem nome de banco usa o que tem o nome do usuário (libpq). */
 const NOT_LIBPQ = /mongo|mysql|maria|sqlserver|mssql/
 
+const DATABASE_NAME = /^(?:bd|banco)$|db(?:name)?$|database(?:name)?$|catalog$/
+const POSTGRES_WITH_NAME = /(?:postgres|cockroach)[\w+.-]*:\/\/[^/\s?]*\/[^?\s]/i
+const POSTGRES_ADDRESS = /(?:postgres|cockroach)[\w+.-]*:\/\//i
+const EMPTY = /^\s*(?:~|null|nil|none|undefined|""|''|#.*)?\s*$/i
+const SECRET_WORD = /^(?:pg|db)?(?:pass|passwd|password|pwd|senha)$/
+const CREDENTIALS = /^(?:auth|authentication|credentials?|credenciais|login)$/i
+/** Serviços com servidor e usuário que não são banco. */
+const OTHER_SERVICE = /^(?:e?mail|mailer|smtp|imap|pop3?|s?ftp|ssh|ldap|amqp|rabbit|rabbitmq|mqtt|kafka|nats|proxy|s3|minio|elastic|elasticsearch)$/
+const ADDRESS_WORD = /^(?:url|uri|dsn|connection|conexao)$/
+
+/** Valor que só se conhece ao executar: variável, modelo, comando ou leitura do ambiente. */
+const REFERENCE_BLOCK = /\$\{[^{}\n]{0,200}\}|\$\([^()\n]{0,200}\)|\{\{[^{}\n]{0,200}\}\}|<%[^%\n]{0,200}%>|#\{[^{}\n]{0,200}\}|%\([^()\n]{0,200}\)s?|\{\$[^{}\n]{0,200}\}|\{env\.[^{}\n]{0,200}\}/g
+const REFERENCE = /\$[\w{(]|\{\{|<%|#\{|%[a-z_]\w{0,100}%|`[\w./-]{1,100}\s|process\.env|os\.environ|getenv|^\s*@\w+@\s*$/i
+const BASED_ADDRESS = /^\s*\$\w+\/([^\s/?;]+)\/?(?:[?;]|\s*$)/
+
 /** O que não diz o banco: usuário e servidor da conexão e endereços da web. */
 const NOT_A_NAME = /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\/[^\s"'`<>/?;]*|(?:https?|wss?):\/\/[^\s"'`<>,;]+|(?<![^\s"'`])[^\s"'`]*@(?:tcp|unix)\([^)\s]*\)/gi
 /** As que `isolation.ts` já compara. */
 const KNOWN_URI = /(?<![\w+.-])(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\/[^\s"'`<>]*/gi
 /** Conexão de esquema que o Opex não lê (menos os que não são de banco), do JDBC ou do driver de MySQL do Go. */
 const CONNECTION = /(?<![\w+.-])(?!(?:https?|wss?|amqps?|smtps?|tcp|udp|unix|file|s3|s?ftp|ssh|git|ldaps?|kafka|nats|fastcgi|h2c):)[a-z][\w+.-]*:\/\/|\bjdbc:|@(?:tcp|unix)\(/i
+const DATABASE_URI = new RegExp(`${CONNECTION.source.split("|\\bjdbc:")[0]}[^\\s"'\`<>]*`, "gi")
+/** Endereço do driver de MySQL do Go, com o banco no fim. */
+const GO_ADDRESS = /(?<![^\s"'`=])[^\s"'`=]*@(?:tcp|unix)\([^)\s]*\)\/?([^\s"'`?]*)/gi
 const AUTHORITY = /(?<![\w+.-])[a-z][\w+.-]*:\/\/[^\s"'`<>/?;]*/gi
 /** Igual, menos o do Postgres: lá o usuário pode ser o banco. */
 const OTHER_AUTHORITY = /(?<![\w+.-])(?!postgres|cockroach)[a-z][\w+.-]*:\/\/[^\s"'`<>/?;]*/gi
@@ -74,62 +97,157 @@ function partOf(key: string): "user" | "other" | null {
     return PART_WORD.test(last) ? "other" : null
 }
 
-/** Nomes da produção com que o valor deste campo se compara; `null` se o campo não escolhe banco. */
-function comparedWith({ path, fields }: Group, key: string, names: ProductionNames): ReadonlySet<string> | null {
-    const isDatabase = (item: string) => names.marked.includes(item) || wordsOf(item).some((word) => DATABASE_WORD.test(word))
+/** De quem é o campo quando o objeto mistura conexões: `REPORTS_DB_USER` é de `reports`; `DB_USER` e `PGDATABASE`, da principal. */
+function ownerOf(key: string): string {
+    const words = wordsOf(key)
+    const rest = words.slice(0, words.at(-1) === "name" && USER_WORD.test(words.at(-2) ?? "") ? -2 : -1)
+    return rest.filter((word) => !DATABASE_WORD.test(word)).join(" ")
+}
+
+const mentionsDatabase = (items: readonly string[], names: ProductionNames) => items.some((item) => names.marked.includes(item) || wordsOf(item).some((word) => DATABASE_WORD.test(word)))
+
+/** Sem o nome do banco, os clientes do Postgres usam o do usuário, e a seção pode não dizer que é um Postgres. */
+function defaultsToUser(group: Group, key: string, names: ProductionNames): boolean {
+    const { path, proxy } = group
+    const trail = [...path, key]
+    if (trail.some((item) => NOT_LIBPQ.test(item.toLowerCase()))) return false
+    const owner = ownerOf(key)
+    const fields = (group.near ?? group.fields).filter((field) => ownerOf(field.key) === owner)
+    const named = fields.some(({ key: other, value }) => {
+        if (EMPTY.test(value) || partOf(other)) return false
+        const last = wordsOf(other).at(-1) ?? ""
+        return names.marked.includes(other) || DATABASE_NAME.test(last) || POSTGRES_WITH_NAME.test(value) || (/^(?:name|nome)$/.test(last) && mentionsDatabase([...path, other], names))
+    })
+    if (named) return false
+    if (mentionsDatabase(trail, names)) return true
+    if (proxy) return false
+    const section = path.filter((item) => !CREDENTIALS.test(item)).at(-1) ?? ""
+    if ([...wordsOf(section), ...owner.split(" ")].some((word) => OTHER_SERVICE.test(word)) && !fields.some((field) => /postgres|^5432$/i.test(field.value))) return false
+    // `APP_USER` e `APP_PASSWORD` são um login qualquer; só com o servidor é que formam uma conexão.
+    return fields.some((field) => POSTGRES_ADDRESS.test(field.value) || (partOf(field.key) === "other" && !OPTION.test(wordsOf(field.key).join("")) && (!owner || !SECRET_WORD.test(wordsOf(field.key).at(-1) ?? ""))))
+}
+
+interface Target {
+    /** Nomes da produção com que o valor se compara. */
+    names: ReadonlySet<string>
+    /** O campo é o usuário de uma conexão sem o nome do banco. */
+    user?: boolean
+}
+
+/** Com o que o valor deste campo se compara; `null` se ele não escolhe banco. */
+function targetOf(group: Group, key: string, names: ProductionNames): Target | null {
+    const { path, fields } = group
     const words = wordsOf(key)
     const last = words.at(-1) ?? ""
-    if ([...path, key].some((item) => REDIS_WORD.test(item.toLowerCase()))) return /^(?:db|database|index|indice)$/.test(last) ? names.redisIndexes : null
+    const ofDatabases = { names: names.databases }
+    if ([...path, key].some((item) => REDIS_WORD.test(item.toLowerCase()))) return /^(?:db|database|index|indice)$/.test(last) ? { names: names.redisIndexes } : null
 
-    const ofDatabase = [...path, key].some(isDatabase)
     const part = partOf(key)
-    if (part === "user" && ofDatabase && ![...path, key].some((item) => NOT_LIBPQ.test(item.toLowerCase()))) {
-        const named = fields.some((field) => CONNECTION.test(field.value) || (!partOf(field.key) && (DATABASE_WORD.test(wordsOf(field.key).at(-1) ?? "") || (/^(?:name|nome)$/.test(wordsOf(field.key).at(-1) ?? "") && [...path, field.key].some(isDatabase)))))
-        return named ? null : names.databases
-    }
+    if (part === "user" && defaultsToUser(group, key, names)) return { names: names.databases, user: true }
     if (part) return null
-    if (DATABASE_WORD.test(last)) return names.databases
+    if (DATABASE_WORD.test(last)) return ofDatabases
     if (words.some((word) => TUNING_WORD.test(word))) return null
-    if (ofDatabase) return names.databases
+    if (mentionsDatabase([...path, key], names)) return ofDatabases
     // `{ host, name }`: pode ser a conexão de um banco, e nada diz que não é.
     if (!/^(?:name|nome)$/.test(last)) return null
     const prefix = words.slice(0, -1).join(" ")
     const beside = fields.filter((field) => partOf(field.key) && wordsOf(field.key).slice(0, -1).join(" ") === prefix).map((field) => wordsOf(field.key).at(-1) ?? "")
-    const signed = beside.some((word) => USER_WORD.test(word) || /^(?:pass|senha|pwd)/.test(word))
-    return signed || (beside.some((word) => !/^(?:port|porta)$/.test(word)) && !path.some((item) => SERVICES.test(item))) ? names.databases : null
+    const signed = beside.some((word) => USER_WORD.test(word) || SECRET_WORD.test(word))
+    return signed || (beside.some((word) => !/^(?:port|porta)$/.test(word)) && !path.some((item) => SERVICES.test(item))) ? ofDatabases : null
 }
 
-function fieldSelects(group: Group, { key, value }: Field, names: ProductionNames): boolean {
-    const selects = (compared: ReadonlySet<string> | null, text: string) => compared !== null && cites(text, compared)
-    if (selects(comparedWith(group, key, names), value)) return true
+/** Toda referência vira `$x`: o que há dentro dela (espaços, `/`, `}`) não atrapalha a leitura do resto. */
+const markReferences = (text: string) => text.replace(REFERENCE_BLOCK, "$$x").replace(REFERENCE_BLOCK, "$$x")
+
+/** O banco do endereço vem de uma referência? Usuário, senha e servidor podem vir. */
+function addressIsOpen(text: string, names: ProductionNames): boolean {
+    const uris = text.match(DATABASE_URI) ?? []
+    const open = uris.some((uri) => {
+        const known = /^(?:redis|valkey)/i.test(uri) ? names.redisIndexes : names.databases
+        const [location = ""] = uri.slice(uri.indexOf("://") + 3).split(/[?;]/, 1)
+        const at = location.lastIndexOf("@")
+        const slash = location.indexOf("/", at + 1)
+        const path = slash < 0 ? "" : location.slice(slash + 1)
+        const user = /^(?:postgres|cockroach)/i.test(uri) && at > 0 ? location.slice(0, at).split(":")[0]! : ""
+        return known.size > 0 && REFERENCE.test(path || `${user} ${location.slice(at + 1)}`)
+    })
+    return open || (names.databases.size > 0 && [...text.matchAll(GO_ADDRESS)].some((match) => REFERENCE.test(match[1] ?? "")))
+}
+
+const pairsOf = (text: string): Field[] => [...text.replace(AUTHORITY, " ").replace(FLAG, "$1=").matchAll(PAIR)].map((match) => ({ key: match[1]!, value: match[2]! }))
+
+/** Os campos `chave=valor` dentro de um texto. */
+function inlineGroup(group: Group, key: string, text: string): Group {
+    const fields = pairsOf(text)
+    // `host=h user=app`, sem mais nada, é uma conexão do libpq.
+    const parts = fields.length ? pairsOf(`${key}=${text}`).map((pair) => partOf(pair.key)) : []
+    return { path: [...group.path, key, ...(parts.includes("user") && parts.includes("other") ? ["dsn"] : [])], fields, proxy: group.proxy }
+}
+
+/** Por que o conteúdo pode levar ao banco da produção: o nome dele, o usuário no lugar do nome ou um valor que o Opex não conhece. */
+export type FileProblem = "name" | "user" | "reference"
+
+function pairProblems(group: Group, key: string, value: string, marked: string, names: ProductionNames): FileProblem[] {
+    const inline = inlineGroup(group, key, value)
+    const open = inlineGroup(group, key, marked)
+    return [...inline.fields.flatMap((pair) => citedBy(inline, pair, names)), ...open.fields.flatMap((pair) => (isOpen(open, pair, names) ? (["reference"] as const) : []))]
+}
+
+function citedBy(group: Group, { key, value }: Field, names: ProductionNames): FileProblem[] {
+    const target = targetOf(group, key, names)
+    return target && cites(value, target.names) ? [target.user ? "user" : "name"] : []
+}
+
+/** O valor (com as referências marcadas) deixa em aberto o banco que o campo escolhe. */
+function isOpen(group: Group, { key, value }: Field, names: ProductionNames): boolean {
+    const target = targetOf(group, key, names)
+    // `$remote_user` num log do proxy não é a conexão de um banco.
+    if (!target?.names.size || (target.user && group.proxy)) return false
+    // Endereços e campos dentro do valor têm conferência própria: neles, senha e servidor podem ser referências.
+    const rest = value.replace(DATABASE_URI, " ").replace(GO_ADDRESS, " ").replace(NOT_A_NAME, " ").replace(PAIR, " ")
+    return REFERENCE.test(rest)
+}
+
+function fieldProblems(group: Group, field: Field, names: ProductionNames): FileProblem[] {
+    const { key, value } = field
+    const marked = markReferences(value)
+    const problems = citedBy(group, field, names)
     const unread = value.replace(KNOWN_URI, " ")
-    if (CONNECTION.test(unread) && cites(unread.replace(OTHER_AUTHORITY, " "), names.databases)) return true
+    if (CONNECTION.test(unread) && cites(unread.replace(OTHER_AUTHORITY, " "), names.databases)) problems.push("name")
+    // `url=${BASE}/producao`: a base pode ser o servidor do banco.
+    const tail = ADDRESS_WORD.test(wordsOf(key).at(-1) ?? "") ? BASED_ADDRESS.exec(marked)?.[1]?.toLowerCase() : undefined
+    if (tail !== undefined && ([...group.path, key].some((item) => REDIS_WORD.test(item.toLowerCase())) ? names.redisIndexes : names.databases).has(tail)) problems.push("name")
     // O nome também pode ser a chave: `databases: { producao: { … } }`.
     const trail = [...group.path, key]
-    if (trail.some((item, index) => names.databases.has(item.toLowerCase()) && trail.slice(0, index).some((before) => wordsOf(before).some((word) => DATABASE_WORD.test(word))))) return true
-
-    const pairsOf = (text: string) => [...text.replace(AUTHORITY, " ").replace(FLAG, "$1=").matchAll(PAIR)].map((match) => ({ key: match[1]!, value: match[2]! }))
-    const pairs = pairsOf(value)
-    // `host=h user=app`, sem mais nada, é uma conexão do libpq.
-    const parts = pairs.length ? pairsOf(`${key}=${value}`).map((pair) => partOf(pair.key)) : []
-    const inline = { path: [...trail, ...(parts.includes("user") && parts.includes("other") ? ["dsn"] : [])], fields: pairs }
-    if (pairs.some((pair) => selects(comparedWith(inline, pair.key, names), pair.value))) return true
+    if (trail.some((item, index) => names.databases.has(item.toLowerCase()) && trail.slice(0, index).some((before) => wordsOf(before).some((word) => DATABASE_WORD.test(word))))) problems.push("name")
+    if (isOpen(group, { key, value: marked }, names) || addressIsOpen(marked, names)) problems.push("reference")
+    problems.push(...pairProblems(group, key, value, marked, names))
     // Arquivo dentro do arquivo, como num ConfigMap.
     const inner = value.trim()
-    return inner.includes("\n") ? selectsProduction(inner, names) : /^[{[]/.test(inner) && groupsSelect(jsonGroups(inner) ?? [], names)
+    if (inner.includes("\n")) problems.push(...contentProblems(inner, names))
+    else if (/^[{[]/.test(inner)) problems.push(...groupProblems(jsonGroups(inner) ?? [], names))
+    return problems
 }
 
-function groupsOf(value: object, path: readonly string[]): Group[] {
+/** `{ name: "PGDATABASE", value: "x" }` */
+function assignmentOf(value: unknown): Field[] {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return []
+    const item = value as Record<string, unknown>
+    const key = item.name ?? item.key
+    return typeof key === "string" && item.value !== undefined && item.value !== null && typeof item.value !== "object" ? [{ key, value: String(item.value) }] : []
+}
+
+function groupsOf(value: object, path: readonly string[], outer: readonly Field[] = [], listed = false): Group[] {
     // A posição na lista não é nome de campo.
     const entries: [string, unknown][] = Array.isArray(value) ? value.map((item) => ["", item]) : Object.entries(value)
     const fields = entries.flatMap(([key, item]) => (item === null || typeof item === "object" ? [] : [{ key, value: String(item) }]))
     // `["--database", "app"]`: o valor está no item seguinte.
     if (Array.isArray(value) && fields.length > 1) fields.push({ key: "", value: fields.map((field) => field.value).join(" ") })
-    const at = (name: string) => fields.find((field) => field.key === name)?.value
-    const named = at("name") ?? at("key")
-    const assigned = at("value")
-    if (named !== undefined && assigned !== undefined) fields.push({ key: named, value: assigned })
-    return [{ path, fields }, ...entries.flatMap(([key, item]) => (item !== null && typeof item === "object" ? groupsOf(item, key ? [...path, key] : path) : []))]
+    // Numa lista de variáveis, uma explica a outra (`PGHOST` ao lado de `PGUSER`).
+    if (Array.isArray(value)) fields.push(...value.flatMap(assignmentOf))
+    else if (!listed) fields.push(...assignmentOf(value))
+    const near = CREDENTIALS.test(path.at(-1) ?? "") ? [...fields, ...outer] : fields
+    return [{ path, fields, near }, ...entries.flatMap(([key, item]) => (item !== null && typeof item === "object" ? groupsOf(item, key ? [...path, key] : path, fields, Array.isArray(value)) : []))]
 }
 
 function jsonGroups(text: string): Group[] | null {
@@ -148,6 +266,8 @@ function yamlGroups(text: string): Group[] | null {
         // Só texto: `0123` e `1e3` são nomes, não números.
         const documents = parseAllDocuments(text, { schema: "failsafe", logLevel: "silent" })
         if (!Array.isArray(documents) || documents.some((item) => item.errors.length)) return null
+        // `!env NOME`: a etiqueta própria diz de onde ler o valor, e o texto é só o endereço dele.
+        for (const item of documents) visit(item, { Node: (_, node) => (isNode(node) && node.tag && !node.tag.startsWith("tag:") && node.tag !== "!" ? new Scalar("$x") : undefined) })
         const values = documents.map((item): unknown => item.toJS())
         if (!values.length || !values.every((item) => item !== null && typeof item === "object")) return null
         const groups = values.flatMap((item) => groupsOf(item as object, []))
@@ -182,7 +302,8 @@ const SETTER = /^(?:set|env|setenv|\w+_param)$/i
 
 /** Nginx, Caddy, Apache e HAProxy: `diretiva argumentos`. */
 function proxyGroups(text: string): Group[] | null {
-    const lines = text.replace(/(^|\s)#.*$/gm, "$1")
+    // As chaves das referências não são blocos.
+    const lines = markReferences(text.replace(/(^|\s)#.*$/gm, "$1"))
     if (!PROXY.test(lines)) return null
     const fields = lines.split(/[;{}\r\n]+/).flatMap((statement): Field[] => {
         const [directive = "", ...args] = statement.trim().split(/\s+/)
@@ -190,13 +311,22 @@ function proxyGroups(text: string): Group[] | null {
         const fields = [{ key: "", value: statement.trim() }, { key: directive, value: args.join(" ") }]
         return SETTER.test(directive) && args.length > 1 ? [...fields, { key: args[0]!, value: args.slice(1).join(" ") }] : fields
     })
-    return [{ path: [], fields }]
+    return [{ path: [], fields, proxy: true }]
 }
 
-const groupsSelect = (groups: readonly Group[], names: ProductionNames): boolean => groups.some((group) => group.fields.some((field) => fieldSelects(group, field, names)))
+const groupProblems = (groups: readonly Group[], names: ProductionNames): FileProblem[] => groups.flatMap((group) => group.fields.flatMap((field) => fieldProblems(group, field, names)))
 
-export function selectsProduction(text: string, names: ProductionNames): boolean {
+function contentProblems(text: string, names: ProductionNames): FileProblem[] {
     const content = text.replace(/^\uFEFF/, "")
     const groups = jsonGroups(content) ?? assignmentGroups(content) ?? yamlGroups(content) ?? proxyGroups(content)
-    return groups ? groupsSelect(groups, names) : cites(content, names.databases)
+    if (groups) return groupProblems(groups, names)
+    const marked = markReferences(content)
+    const open = addressIsOpen(marked, names) || pairProblems({ path: [], fields: [] }, "", content, marked, names).includes("reference")
+    return [...(cites(content, names.databases) ? (["name"] as const) : []), ...(open ? (["reference"] as const) : [])]
+}
+
+/** O problema mais concreto do conteúdo, ou `null`. */
+export function fileProblem(text: string, names: ProductionNames): FileProblem | null {
+    const found = contentProblems(text, names)
+    return (["name", "user", "reference"] as const).find((problem) => found.includes(problem)) ?? null
 }

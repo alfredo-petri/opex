@@ -301,6 +301,23 @@ describe('publicar', () => {
       expect(mocks.build).not.toHaveBeenCalled()
     })
 
+    it.each([
+      ['usuário no lugar do banco', '{"connection":{"host":"postgres","user":"app"}}', 'tem uma conexão sem o nome do banco'],
+      ['referência', 'APP_NAME=app\nPGDATABASE=${APP_NAME}\n', 'depende de uma referência'],
+    ])('%s num secret bloqueia a revisão e, se mudar depois dela, o build', async (_, text, reason) => {
+      const BLOCKED = expect.stringContaining(reason)
+      deploy({ environment: { DATABASE_NAME: 'app' } })
+      compose = own('/srv/env/teste/uri')
+      files = { '/srv/env/teste/uri': '{"connection":{"host":"postgres","user":"app","database":"app_teste"}}' }
+      await publish()
+      files = { '/srv/env/teste/uri': text }
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: BLOCKED })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([BLOCKED])
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
     it('config de proxy que só repete o nome do banco da produção publica', async () => {
       deploy({ environment: { DATABASE_NAME: 'app' } })
       compose = { services: { app: { environment: { MONGODB_URI: SECRET }, configs: [{ source: 'proxy' }] } }, configs: { proxy: { file: '/srv/env/nginx.conf' } } }
