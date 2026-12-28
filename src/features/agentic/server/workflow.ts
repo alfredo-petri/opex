@@ -96,7 +96,7 @@ import { registerDeveloperMemoryMcpAt, syncDeveloperMemories, withDeveloperMemor
 import { holdTurnAgent, releaseTurnAgent } from "./turn-agent"
 import { describeModel, refinerAgent, toModelChoice, validatedModelOverride, validatedStartOverrides, workbenchModels, workbenchOverrides, workbenchTurnAgent } from "./models"
 import { agenticAvailability, loadAgenticSettings } from "./settings"
-import { fallbackNotice, runWithFallback } from "./model-fallback"
+import { fallbackNotice, nextAttemptStart, runWithFallback } from "./model-fallback"
 import { syncWorkbenchTimer } from "./timer-sync"
 import { needsSlotToRun, occupiedSlots, runInCentral, slotQueuePosition, slotQueuePositions } from "./slots"
 import { readBuiltVersion, type BuiltFrom } from "./preview-version"
@@ -1348,8 +1348,8 @@ async function holdStageAgent({ doc, config, epicModels }: Loaded, stage: Workbe
 }
 
 /** Grava o modelo solicitado no turno (ou limpa, `null`): a tela o separa da configuração que vale no próximo turno. */
-async function saveTurnModel(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, turnModel: TurnModel | null): Promise<void> {
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { turnModel } })
+async function saveTurnModel(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, turnModel: TurnModel | null, stepStartedAt?: Date): Promise<void> {
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { turnModel, ...(stepStartedAt ? { stepStartedAt } : {}) } })
     await publishAgentic({ centralId: doc.centralId, workbenchId: String(doc._id), taskId: doc.taskId, turnModelChanged: true })
 }
 
@@ -1391,6 +1391,7 @@ async function runStageAgent(
     if(!step.attach && !isPluginDoc(loaded.doc) && client.session?.update)await client.session.update({sessionID:sessionId,permissions:restricted?validationPermissions():[]})
     log.step(`${WORKBENCH_STAGE_LABELS[step.stage]}: turno iniciado`, { workbenchId: id, agent: agent.agent, model: agent.model })
     // Modelo/provedor falhou: segue com os modelos de fallback do papel (só neste turno).
+    let attemptStart = step.attach ? stepStart(loaded.doc) : new Date(loaded.doc.turnStartedAt ?? 0).getTime()
     const result = await measureModelTurn(
         { role, origin },
         () =>
@@ -1411,7 +1412,7 @@ async function runStageAgent(
                             signal: controller.signal,
                             attach: step.attach,
                             // Reconexão: só a execução desta etapa conta, não a da anterior do mesmo turno (OPE-281).
-                            startedAt: step.attach ? stepStart(loaded.doc) : new Date(loaded.doc.turnStartedAt ?? 0).getTime(),
+                            startedAt: attemptStart,
                             files: step.files,
                         },
                         { ...turnHooks(loaded.doc), onAttached: step.onAttached },
@@ -1421,7 +1422,9 @@ async function runStageAgent(
                     attach: step.attach,
                     onSwitch: async (change) => {
                         const { agent, model, variant } = change.to
-                        await saveTurnModel(doc, { stage: step.stage, agent, model, variant, source, fallback: true })
+                        const start = await nextAttemptStart(client, sessionId)
+                        attemptStart = start.getTime()
+                        await saveTurnModel(doc, { stage: step.stage, agent, model, variant, source, fallback: true }, start)
                         publishWorkbenchEvent(id, { type: "notice", level: "warn", message: fallbackNotice(change) })
                         log.warn(`${WORKBENCH_STAGE_LABELS[step.stage]}: modelo de fallback`, { workbenchId: id, from: change.from.model, to: change.to.model, reason: change.reason })
                         await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pendingPermissions: [], pendingForms: [], heartbeatAt: new Date() } })

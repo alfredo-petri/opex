@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  probe: vi.fn(),
+  idle: 0,
   prepareHub: vi.fn(),
   publish: vi.fn(),
   publishAgentic: vi.fn(async () => undefined),
@@ -30,7 +32,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
   runOpencodeShell: mocks.shell,
   getOpencodeClient: vi.fn(async () => ({
     session: {
-      get: async () => ({ id: 'sess-1', location: { directory: '/home/u/app/worktrees/ope-53' } }),
+      get: async () => ({ id: 'sess-1', time: { idle: mocks.idle }, location: { directory: '/home/u/app/worktrees/ope-53' } }),
       create: async () => ({ id: 'sess-1', location: { directory: '/home/u/app' } }),
     },
   })),
@@ -71,12 +73,13 @@ vi.mock('@/features/agentic/server/queue', () => ({ pumpCentralQueue: mocks.pump
 vi.mock('@/features/agentic/server/build-queue', () => ({ buildQueuePosition: vi.fn(async () => null), buildQueuePositions: vi.fn(async () => new Map()), pumpBuildQueue: vi.fn() }))
 vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: mocks.settings, agenticAvailability: mocks.availability, assertAgentConfigs: mocks.assertAgentConfigs }))
 vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn }))
+vi.mock('@/features/agentic/server/reconnect', () => ({ probeReconnect: mocks.probe }))
 vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.getTask, moveTask: mocks.moveTask }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
 import { AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
-import { getWorkbench, implement, setWorkbenchModel, startWorkbench } from '@/features/agentic/server/workflow'
+import { getWorkbench, implement, reconnect, setWorkbenchModel, startWorkbench } from '@/features/agentic/server/workflow'
 import { taskEpicModels } from '@/features/epics/server/model-overrides'
 import * as adversaryHook from '@/features/adversarial-agent/server/workflow-hook'
 
@@ -333,6 +336,32 @@ describe('modelos do épico (OPE-292)', () => {
 
 describe('modelos de fallback na mesa', () => {
   const GPT = { model: 'openai/gpt-5', variant: 'high' }
+
+  it('queda antes do envio do fallback não recupera a falha do principal', async () => {
+    mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [GPT] } } } })
+    const wb = await workbench()
+    const doc = model.docs[0]!
+    mocks.idle = Date.now() + 5000
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' })
+    mocks.publishAgentic.mockImplementation(async () => {
+      if ((doc.turnModel as { fallback?: boolean } | null)?.fallback) await new Promise<void>(() => {})
+    })
+    try {
+      await implement(wb._id)
+      await vi.waitFor(() => expect(doc.turnModel).toMatchObject({ ...GPT, fallback: true }))
+      mocks.publishAgentic.mockResolvedValue(undefined)
+      doc.runState = 'interrupted'
+      mocks.probe.mockImplementationOnce(async (_id, since) => mocks.idle >= since
+        ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
+      await reconnect(wb._id)
+      expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, mocks.idle + 1)
+      expect(doc.reconnect).toMatchObject({ outcome: 'nothing' })
+      expect(mocks.runTurn).toHaveBeenCalledOnce()
+    } finally {
+      mocks.idle = 0
+      mocks.publishAgentic.mockResolvedValue(undefined)
+    }
+  })
 
   it('modelo falhou no provedor: o mesmo turno segue com o fallback (mesmo agente) e avisa; o turno seguinte volta ao principal', async () => {
     mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [GPT] } } } })

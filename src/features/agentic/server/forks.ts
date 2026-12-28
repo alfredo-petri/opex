@@ -73,7 +73,7 @@ import { agenticDownloadDir, withAttachmentsSection } from "../files"
 import { governingPlan, withWorkbenchContext } from "../workbench-context"
 import { syncWorkbenchContext } from "./workbench-context"
 import { describeModel, forkBaseAgent, forkModel, forkModelChoice, toModelChoice, validatedModelOverride } from "./models"
-import { fallbackNotice, runWithFallback } from "./model-fallback"
+import { fallbackNotice, nextAttemptStart, runWithFallback } from "./model-fallback"
 import { deleteWorkbenchSession } from "./session-cleanup"
 import { agenticAvailability, loadAgenticSettings } from "./settings"
 import { getWorkbench, rebuildPreview, reopen, requestCorrection, revisePlan, submitPrFeedback } from "./workflow"
@@ -466,7 +466,8 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
                     resumeText: (reason, original) => `A resposta anterior não terminou (${reason}). Retome de onde parou e responda à mensagem abaixo.\n\n${original}`,
                     onSwitch: async (change) => {
                         const { agent, model, variant } = change.to
-                        await AgenticFork.updateOne({ _id: id }, { $set: { turnModel: { stage: "fork", agent, model, variant, source, fallback: true } } })
+                        const turnStartedAt = await nextAttemptStart(client, sessionId)
+                        await AgenticFork.updateOne({ _id: id }, { $set: { turnStartedAt, turnModel: { stage: "fork", agent, model, variant, source, fallback: true } } })
                         await publishFork(fork, true)
                         publish({ type: "notice", level: "warn", message: fallbackNotice(change) })
                         log.warn({ forkId: id, from: change.from.model, to: change.to.model, reason: change.reason }, `Fork ${fork.number} ${fork.taskCode}: modelo de fallback`)

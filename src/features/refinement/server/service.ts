@@ -22,7 +22,7 @@ import { probeReconnect } from "@/features/agentic/server/reconnect"
 import { requestRestartRecovery, restartRecoveryEnabled, runObserver, shareReconnect } from "@/features/agentic/server/restart-state"
 import { currentRunOwner } from "@/lib/process-id"
 import { deliverLiveMessage, liveChatEnabled } from "@/features/agentic/server/live-chat"
-import { fallbackNotice, runWithFallback } from "@/features/agentic/server/model-fallback"
+import { fallbackNotice, nextAttemptStart, runWithFallback } from "@/features/agentic/server/model-fallback"
 import { holdTurnAgent, releaseTurnAgent } from "@/features/agentic/server/turn-agent"
 import type { FormReplyInput, PermissionReplyInput } from "@/features/agentic/schemas"
 import type { ModelSourceDto, WorkbenchEventPayload } from "@/features/agentic/types"
@@ -490,9 +490,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
         const agent = attachThisTurn && saved ? { ...next.agent, agent: saved.agent, model: saved.model, variant: saved.variant } : next.agent
         const origin = attachThisTurn ? (saved?.source ?? null) : next.origin
         const recordRequest = async ({ agent, model, variant }: AgentConfig, fallback: boolean) => {
-            // A sonda aceita idle >= turnStartedAt. Exclui inclusive uma resposta no mesmo milissegundo.
-            const previous = attempt > 0 || fallback ? await client.session.get({ sessionID: sessionId }) : null
-            const turnStartedAt = new Date(Math.max(Date.now(), (previous?.time?.idle ?? 0) + 1))
+            const turnStartedAt = attempt > 0 || fallback ? await nextAttemptStart(client, sessionId) : new Date()
             const turnModel = { stage: "refining", agent, model, variant, source: next.origin, fallback }
             await TaskRefinement.updateOne({ _id: id }, { $set: { turnStartedAt, turnModel } })
             await publishRefinement(doc.taskId)

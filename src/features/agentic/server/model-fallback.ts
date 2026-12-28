@@ -1,8 +1,17 @@
 import { runModelChain } from "@nandobfer/integracoes/ia/agents"
+import type { OpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
 import type { TurnResult } from "@/lib/ai/opencode-run"
 import { modelChain } from "../logic"
 import type { AgentConfig } from "../schemas"
 import { describeModel } from "./models"
+
+/** A sonda aceita idle >= início. Exclui a resposta anterior mesmo com relógios diferentes.
+ * Repete uma leitura transitória antes de gravar o novo modelo e seu marco juntos. */
+export async function nextAttemptStart(client: OpencodeClient, sessionId: string): Promise<Date> {
+    const read = async () => client.session.get({ sessionID: sessionId })
+    const previous = await read().catch(() => read())
+    return new Date(Math.max(Date.now(), (previous?.time?.idle ?? 0) + 1))
+}
 
 /**
  * Modelos de fallback de um turno da mesa ou do fork: roda o turno com o modelo principal e, se o

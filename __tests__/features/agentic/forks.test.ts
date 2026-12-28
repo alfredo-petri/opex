@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   client: {
     session: {
+      get: vi.fn(),
       fork: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -248,6 +249,32 @@ describe('chat durante a execução no fork', () => {
 })
 
 describe('modelos de fallback no fork', () => {
+  it('queda entre gravar e enviar o fallback exclui a resposta do modelo anterior', async () => {
+    const idle = Date.now() + 5000
+    mocks.client.session.get.mockResolvedValueOnce({ time: { idle } })
+    mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' })
+    mocks.publishAgentic.mockImplementation(async () => {
+      if ((forks.docs[0]?.turnModel as { fallback?: boolean } | null)?.fallback) await new Promise<void>(() => {})
+    })
+    try {
+      const { id } = await openFork(await workbench(), 'Por que X?')
+      const doc = fork(id)!
+      await vi.waitFor(() => expect(doc.turnModel).toMatchObject({ model: 'openai/gpt-5', fallback: true }))
+      mocks.publishAgentic.mockResolvedValue(undefined)
+      mocks.active.delete(id)
+      doc.runOwner = { id: 'processo-antigo', preview: false }
+      await markLostFork(id)
+      mocks.probe.mockImplementationOnce(async (_id, since) => idle >= since
+        ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
+      expect(await recoverFork(id)).toBe('nothing')
+      expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, idle + 1)
+      expect(mocks.runTurn).toHaveBeenCalledOnce()
+    } finally {
+      mocks.publishAgentic.mockResolvedValue(undefined)
+    }
+  })
+
   it('modelo falhou: a mensagem segue com o fallback do papel Fork da conversa (agente do Mode) e avisa', async () => {
     mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
     let active: unknown

@@ -295,6 +295,7 @@ describe('turno e conclusão', () => {
     })
 
     it('OPE-181: limite do provedor no principal: o fallback do Agente Refinador conclui e grava a especificação', async () => {
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura transitória')).mockResolvedValueOnce(null)
         mocks.settings = { fallbacks: [{ model: 'deepseek/flash', variant: null }] }
         mocks.run
             .mockImplementationOnce(async (_client: unknown, _request: unknown, hooks: { onText?: (d: string) => void }) => {
@@ -437,7 +438,7 @@ describe('turno e conclusão', () => {
         vi.mocked(taskEpicModels).mockResolvedValueOnce({}).mockResolvedValueOnce({ refinement: second })
         const seen: unknown[] = []
         const previousIdle = Date.now() + 5000
-        mocks.fakeClient.session.get.mockResolvedValueOnce({ time: { idle: previousIdle } } as never)
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura transitória')).mockResolvedValueOnce({ time: { idle: previousIdle } } as never)
         const { tryMarkWorkbenchActive } = await import('@/features/agentic/server/hub')
         vi.mocked(tryMarkWorkbenchActive).mockImplementationOnce(() => {
             mocks.isActive.mockReturnValue(true)
@@ -472,6 +473,7 @@ describe('turno e conclusão', () => {
     })
 
     it('turno sem a especificação dispara a consolidação automática e conclui sem exigir Continuar', async () => {
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura transitória')).mockResolvedValueOnce(null)
         const first = { model: 'openai/a', variant: 'low' }
         const second = { model: 'openai/b', variant: 'high' }
         vi.mocked(taskEpicModels).mockResolvedValueOnce({ refinement: first }).mockResolvedValueOnce({ refinement: second })
