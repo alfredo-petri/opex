@@ -475,7 +475,7 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
     await assertAgenticReady(config)
     return runInCentral(doc.centralId, async () => {
         const current = await loadWorkbench(id)
-        if (current.deletionRequestedAt || current.pendingTurn || current.stage !== doc.stage || isWorkbenchActive(id)) {
+        if (current.centralDeletionId || current.deletionRequestedAt || current.pendingTurn || current.stage !== doc.stage || isWorkbenchActive(id)) {
             throw new DomainError(409, "A mesa mudou de estado; atualize antes de tentar novamente", "WORKBENCH_BUSY")
         }
         const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ centralId: doc.centralId, pendingTurn: { $ne: null }, _id: { $ne: doc._id } })])
@@ -499,8 +499,8 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
             queuedAt: new Date(),
             ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}),
         }
-        const filter = options.approvalAudit ? {...options.claim,$or:[{turnClaim:null},{'turnClaim.at':{$lt:new Date(Date.now()-TURN_CLAIM_TTL_MS)}}]} : options.claim??{}
-        if(!await update(doc, { pendingTurn },{},filter))throw new DomainError(409,'A versão mudou',options.approvalAudit?'WORKBENCH_BUSY':'VERIFICATION_CHANGED')
+        const filter = flags.reopen ? { stage: "done", centralDeletionId: null, pendingTurn: null } : options.approvalAudit ? {...options.claim,$or:[{turnClaim:null},{'turnClaim.at':{$lt:new Date(Date.now()-TURN_CLAIM_TTL_MS)}}]} : options.claim??{}
+        if(!await update(doc, { pendingTurn },{},filter))throw new DomainError(409,'A versão mudou',options.approvalAudit || flags.reopen?'WORKBENCH_BUSY':'VERIFICATION_CHANGED')
         if (options.approvalAudit) {
             if (available) return (await startPendingTurn(id)) === 'started'
             await deliverApprovalAudit(doc,pendingTurn)
@@ -588,7 +588,7 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
             await update(doc,{pendingTurn:null,error:'A versão mudou. Confira a prévia.'},{},{'pendingTurn.queuedAt':pending.queuedAt})
             return 'dropped'
         }
-    }else await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { pendingTurn: null } })
+    } else if (!reopening) await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { pendingTurn: null } })
     try {
         // Voltar a refinar (OPE-137) não é um turno da mesa: com a vaga, a mesa entra em "Refinando".
         if (pending.action === "continue-refinement" || pending.action === "restart-refinement") {
@@ -618,7 +618,7 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
         // Só esta mesa sai da espera: a branch dela não pode segurar as outras da central (OPE-289).
         if (isRouteRefusal(error)) return dropRoute(error.message)
         // Mantém o lugar na fila (mesmo `queuedAt`): o turno não começou e nada da reabertura foi aplicado.
-        if(!reserved)await AgenticWorkbench.updateOne({ _id: doc._id, pendingTurn: null }, { $set: { pendingTurn: pending } })
+        if(!reserved && !reopening)await AgenticWorkbench.updateOne({ _id: doc._id, pendingTurn: null }, { $set: { pendingTurn: pending } })
         throw error
     }
     centralLogger(doc.centralId, doc.taskCode).info(`Vaga liberada: ${PENDING_TURN_LABELS[pending.action as PendingTurnAction] ?? pending.action}`, { workbenchId: id })
@@ -1186,6 +1186,9 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         else await assertAvailable(loaded.doc.centralId, id, loaded.config)
         // A reabertura escolhe a rota de novo, abaixo; a limpeza não depende dela.
         if (!options.bypassLimit && !options.reopen && !options.routeChecked) await assertTurnRoute(loaded, turn)
+        if (options.reopen && isIsolated(loaded.doc.gitRoute) && loaded.doc.pr) {
+            await (await import("@/features/epics/server/deliveries")).preserveWorkbenchDelivery(loaded.doc)
+        }
         route = options.reopen ? await prepareRoute(loaded.doc.taskId) : null
     } catch (error) {
         if (claimId) await releaseTurnClaim(loaded.doc, claimId)
@@ -1217,7 +1220,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         ...options.extraSet,
         ...(claimId ? { turnClaim: null } : {}),
         // Reabrir dispensa a pergunta sobre os forks em aberto (eles seguem utilizáveis).
-        ...(options.reopen ? { pr: null, completedAt: null, previewBackup: null, forksDonePrompt: null, manualCompletion: null } : {}),
+        ...(options.reopen ? { pr: null, pendingTurn: null, completedAt: null, previewBackup: null, forksDonePrompt: null, manualCompletion: null } : {}),
     }
     const pastPr = options.reopen && loaded.doc.pr ? { $push: { pastPrs: loaded.doc.pr } } : {}
     const begin = async (): Promise<void> => {
@@ -1231,7 +1234,11 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         try {
             // Com reserva, a transição inteira (etapa, estado, SHAs) é uma única gravação condicionada a ela, que também a
             // consome (OPE-266): se falhar, nada mudou e a mesa segue em `merging_pr` + `failed`, elegível à reconferência.
-            started = await update(loaded.doc, set, pastPr, claimId ? { ...(options.claim?.['verification.id']?options.claim:{}),"turnClaim.id": claimId } : {},
+            const reopenFilter = options.reopen ? {
+                stage: "done", centralDeletionId: null, completedAt: loaded.doc.completedAt ?? null,
+                ...(loaded.doc.pendingTurn ? { "pendingTurn.queuedAt": loaded.doc.pendingTurn.queuedAt } : { pendingTurn: null }),
+            } : {}
+            started = await update(loaded.doc, set, pastPr, claimId ? { ...(options.claim?.['verification.id']?options.claim:{}),"turnClaim.id": claimId } : reopenFilter,
                 route ? (write) => withStartableTask(loaded.doc.taskId, async () => write({ gitRoute: await route!.confirm() })) : undefined)
         } catch (error) {
             clearWorkbenchActive(id, controller)

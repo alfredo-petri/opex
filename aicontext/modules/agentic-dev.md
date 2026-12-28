@@ -1972,6 +1972,9 @@ subagentes: o turno **espera**.
   assinada); a mensagem mostra as miniaturas (ampliam) e os demais para baixar. A auditoria do chat
   ao vivo registra `anexos` (nomes).
 - **Limpeza**: excluir a mesa (ou a central) apaga os anexos dela; descartar o fork apaga os do fork;
+  antes de apagar forks, eventos ou arquivos, a exclusão da central reserva no banco todas as mesas concluídas.
+  Uma reabertura em espera ou já iniciada impede a reserva e mantém o material intacto. Durante a reserva,
+  a mesa não aceita reabertura.
   sem uso, a limpeza oportunista (`cleanupPendingAgenticFilesThrottled`, no máximo 1×/hora, disparada
   pelas reservas) remove os sem dono há mais de 24 h (objeto primeiro, depois o registro).
 

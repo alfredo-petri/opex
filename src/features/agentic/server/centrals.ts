@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
@@ -105,16 +106,30 @@ export async function deleteCentral(id: string, actorId: string): Promise<void> 
     const { doc } = await loadCentral(id)
     const active = await AgenticWorkbench.countDocuments({ centralId: id, stage: { $ne: "done" } })
     if (active > 0) throw new DomainError(409, `A central tem ${active} mesa(s) em andamento: conclua ou exclua as mesas antes`, "CENTRAL_IN_USE")
-    const finished = await AgenticWorkbench.find({ centralId: id, stage: "done" }).select({ _id: 1, taskId: 1, gitRoute: 1, pr: 1 }).lean()
+    const finished = await AgenticWorkbench.find({ centralId: id, stage: "done" }).select({ _id: 1, taskId: 1, gitRoute: 1, pr: 1, completedAt: 1 }).lean()
     for (const item of finished) {
         if (item.gitRoute?.mode === "isolated" && item.pr) await (await import("@/features/epics/server/deliveries")).preserveWorkbenchDelivery(item)
     }
-    // Forks das mesas concluídas (sessões e saída); import dinâmico evita o ciclo com `forks.ts`.
-    await (await import("./forks")).deleteCentralForks(id)
-    await AgenticEvent.deleteMany({ workbenchId: { $in: finished.map((item) => String(item._id)) } })
-    const { deleteWorkbenchFiles } = await import("./files")
-    for (const item of finished) await deleteWorkbenchFiles(String(item._id)).catch(() => undefined)
-    await AgenticWorkbench.deleteMany({ centralId: id, stage: "done", _id: { $in: finished.map((item) => item._id) } })
+    // A reabertura disputa a mesma gravação no banco, inclusive em outra instância.
+    const centralDeletionId = randomUUID()
+    const changed = () => new DomainError(409, "As mesas da central mudaram. Confira as mesas antes de tentar novamente.", "CENTRAL_IN_USE")
+    try {
+        for (const item of finished) {
+            const result = await AgenticWorkbench.updateOne(
+                { _id: item._id, centralId: id, stage: "done", completedAt: item.completedAt ?? null, centralDeletionId: null, pendingTurn: null },
+                { $set: { centralDeletionId } },
+            )
+            if (!result.matchedCount) throw changed()
+        }
+        if (await AgenticWorkbench.exists({ centralId: id, centralDeletionId: { $ne: centralDeletionId } })) throw changed()
+        await (await import("./forks")).deleteCentralForks(id)
+        await AgenticEvent.deleteMany({ workbenchId: { $in: finished.map((item) => String(item._id)) } })
+        const { deleteWorkbenchFiles } = await import("./files")
+        for (const item of finished) await deleteWorkbenchFiles(String(item._id)).catch(() => undefined)
+        await AgenticWorkbench.deleteMany({ centralId: id, stage: "done", centralDeletionId, _id: { $in: finished.map((item) => item._id) } })
+    } finally {
+        if (finished.length) await AgenticWorkbench.updateMany({ centralId: id, centralDeletionId }, { $set: { centralDeletionId: null } })
+    }
     if (await AgenticWorkbench.exists({ centralId: id })) throw new DomainError(409, "As mesas da central mudaram. Confira as mesas antes de tentar novamente.", "CENTRAL_IN_USE")
     await import("./attention").then(({ forgetWorkbenchAttention }) => forgetWorkbenchAttention(finished.map((item) => String(item._id)))).catch((error: unknown) => centralLogger(id).warn("Falha ao remover os avisos das mesas", { error: error instanceof Error ? error.message : String(error) }))
     // Memórias do agente desenvolvedor desta central: o canal é arquivado no Engramind (recuperável); falha não bloqueia.

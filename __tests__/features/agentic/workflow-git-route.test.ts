@@ -107,12 +107,12 @@ vi.mock('@/features/agentic/server/pull-merge-state', async (importOriginal) => 
   return { ...actual, readPullMergeState: (repo: string, number: number) => actual.readPullMergeState(repo, number, { delayMs: 0 }) }
 })
 
-import { AgenticCentral, AgenticWorkbench, type IAgenticWorkbench } from '@/lib/db/models/Agentic'
+import { AgenticCentral, AgenticEvent, AgenticWorkbench, type IAgenticWorkbench } from '@/lib/db/models/Agentic'
 import { Epic, TaskDelivery, TaskDependency, type IEpic } from '@/lib/db/models/Epic'
 import type { GitRoute } from '@/features/agentic/git-route'
 import { watchPullRequests } from '@/features/agentic/server/pr-watch'
 import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
-import { deleteWorkbench, handlePrAutoMerge, handlePrMerged, implement, retry, startWorkbench } from '@/features/agentic/server/workflow'
+import { deleteWorkbench, handlePrAutoMerge, handlePrMerged, implement, reopen, retry, startPendingTurn, startWorkbench } from '@/features/agentic/server/workflow'
 import { integrationOf } from '../../helpers/epic-integration'
 
 const benches = AgenticWorkbench as unknown as MemoryModel
@@ -297,6 +297,57 @@ describe('repositório e PR da mesa', () => {
 })
 
 describe('merge', () => {
+  const completed = async (centralId = 'c1') => {
+    await open({ centralId, stage: 'done', completedAt: new Date(), pastPrs: [], pr: { number: 7, url: `https://github.com/${REPO}/pull/7`, state: 'merged', baseRef: BRANCH, mergeCommitSha: 'sha7', mergedAt: new Date() } })
+    await mocks.models.task!.updateOne({ _id: taskId }, { $set: { epicId: null } })
+    return String(bench()._id)
+  }
+
+  it.each([false, true])('reabertura após desvínculo preserva o PR antes de trocar a rota (fila: %s)', async (queued) => {
+    const id = await completed()
+    const gate = await vi.importActual<typeof import('@/features/epics/server/gate')>('@/features/epics/server/gate')
+    const outside = String((await mocks.models.task!.create({ projectId, code: 'OPE-9', epicId: null, taskType: 'feature' }))._id)
+    await TaskDependency.create({ taskId: outside, blockerKey: `task:${taskId}`, exception: null, parked: null })
+    if (queued) {
+      await open({ taskId: 'outra', pendingTurn: { queuedAt: new Date() } })
+      await reopen(id, 'Ajustar')
+      benches.docs.pop()
+      expect(bench().pendingTurn?.action).toBe('reopen')
+    }
+    const attempt = () => queued ? startPendingTurn(id) : reopen(id, 'Ajustar')
+    const write = vi.spyOn(TaskDelivery as unknown as MemoryModel, 'updateOne').mockRejectedValueOnce(new Error('falha'))
+    await expect(attempt()).rejects.toMatchObject({ code: 'EPIC_DELIVERY_NOT_SAVED' })
+    write.mockRestore()
+    expect(bench()).toMatchObject({ stage: 'done', gitRoute: { target: BRANCH }, pr: { number: 7 }, pastPrs: [] })
+    await attempt()
+    expect(bench()).toMatchObject({ gitRoute: null, pr: null, pastPrs: [{ number: 7 }], pendingTurn: null })
+    expect(await TaskDelivery.findOne({ key: `task:${taskId}` }).lean()).toMatchObject({ prs: [{ mergeSha: 'sha7' }], evidence: { routes: [{ target: BRANCH }] } })
+    await expect(gate.assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+  })
+
+  it('reabertura durante a preservação impede a limpeza de forks, eventos e arquivos da central', async () => {
+    const { deleteCentral } = await vi.importActual<typeof import('@/features/agentic/server/centrals')>('@/features/agentic/server/centrals')
+    const deliveries = await import('@/features/epics/server/deliveries')
+    const forks = await import('@/features/agentic/server/forks')
+    const files = vi.spyOn(await import('@/features/agentic/server/files'), 'deleteWorkbenchFiles')
+    const centralId = 'c0000000000000000000000a'
+    await centrals.create({ _id: centralId, projectId, config: defaultCentralConfig('/home/u/app') })
+    const id = await completed(centralId)
+    await AgenticEvent.create({ workbenchId: id, seq: 1 })
+    const preserve = deliveries.preserveWorkbenchDelivery
+    const spy = vi.spyOn(deliveries, 'preserveWorkbenchDelivery').mockImplementationOnce(async (item) => {
+      await reopen(id, 'Ajustar')
+      await preserve(item)
+    })
+    await expect(deleteCentral(centralId, 'local')).rejects.toMatchObject({ code: 'CENTRAL_IN_USE' })
+    spy.mockRestore()
+    expect(bench().stage).not.toBe('done')
+    expect(forks.deleteCentralForks).not.toHaveBeenCalled()
+    expect(await AgenticEvent.exists({ workbenchId: id })).toBeTruthy()
+    expect(files).not.toHaveBeenCalled()
+    files.mockRestore()
+  })
+
   it.each(['MERGED', 'OPEN', 'CLOSED'] as const)('excluir antes da varredura preserva o PR %s e mantém a avulsa bloqueada', async (state) => {
     const gate = await vi.importActual<typeof import('@/features/epics/server/gate')>('@/features/epics/server/gate')
     const { refreshDeliveries } = await import('@/features/epics/server/deliveries')
@@ -322,6 +373,22 @@ describe('merge', () => {
     await open()
     await expect(deleteWorkbench(String(bench()._id))).rejects.toMatchObject({ status: 409 })
     expect(bench()).toMatchObject({ runState: 'failed', error: expect.stringContaining('org/app#7') })
+  })
+
+  it('a reserva impede reabertura durante a limpeza e é liberada se a limpeza falhar', async () => {
+    const { deleteCentral } = await vi.importActual<typeof import('@/features/agentic/server/centrals')>('@/features/agentic/server/centrals')
+    const forks = await import('@/features/agentic/server/forks')
+    const centralId = 'c0000000000000000000000a'
+    await centrals.create({ _id: centralId, projectId, config: defaultCentralConfig('/home/u/app') })
+    const id = await completed(centralId)
+    vi.mocked(forks.deleteCentralForks).mockImplementationOnce(async () => {
+      await expect(reopen(id, 'Ajustar')).rejects.toMatchObject({ code: 'WORKBENCH_BUSY' })
+      throw new Error('limpeza pendente')
+    })
+    await expect(deleteCentral(centralId, 'local')).rejects.toThrow('limpeza pendente')
+    expect(bench()).toMatchObject({ stage: 'done', centralDeletionId: null })
+    await reopen(id, 'Ajustar')
+    expect(bench().stage).not.toBe('done')
   })
 
   it('exclusão da central preserva o merge e mantém o lote inteiro em caso de falha', async () => {

@@ -283,6 +283,7 @@ export interface IAgenticWorkbench {
      * não termina; `null` quando não há exclusão pendente. O registro só é apagado ao final.
      */
     deletionRequestedAt: Date | null
+    centralDeletionId?: string | null
     plans: IPlanVersion[]
     /** Versão do plano aprovado no último "Implementar" (Agente Arquiteto); ausente em mesas antigas. */
     approvedPlanVersion?: number | null
@@ -384,6 +385,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         refinementPending: { type: Schema.Types.Mixed, default: null },
         previewBackup: { type: Schema.Types.Mixed, default: null },
         deletionRequestedAt: { type: Date, default: null },
+        centralDeletionId: { type: String, default: null },
         plans: { type: [Schema.Types.Mixed] as unknown as IPlanVersion[], default: [] },
         approvedPlanVersion: { type: Number, default: null },
         pendingFeedback: { type: String, default: null },

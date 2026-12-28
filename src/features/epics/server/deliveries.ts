@@ -293,7 +293,7 @@ export async function pendingDeliveryKeys(): Promise<string[]> {
     return [...new Set([...fromEpics, ...fromTasks])]
 }
 
-/** A exclusão individual e a da central podem chegar antes da varredura do PR. */
+/** A reabertura e as exclusões podem chegar antes da varredura do PR. */
 export async function preserveWorkbenchDelivery({ taskId, pr, gitRoute: route }: Pick<IAgenticWorkbench, "taskId" | "pr" | "gitRoute">): Promise<void> {
     if (route?.mode !== "isolated" || !pr) return
     try {
@@ -302,7 +302,7 @@ export async function preserveWorkbenchDelivery({ taskId, pr, gitRoute: route }:
         if (pr.state === "merged" && pr.baseRef && pr.mergeCommitSha) return await preserveMergedRoute(taskId, pr, route)
         await readBatch(repo, [{ key: taskKey(taskId), repo, issue: null, code: null, prs: [pr.number], routes: new Map([[pr.number, route]]), deleting: true }])
     } catch {
-        throw new DomainError(409, `Não foi possível preservar a entrega do PR ${route.repo}#${pr.number}. Confira o PR e tente a exclusão novamente.`, "EPIC_DELIVERY_NOT_SAVED")
+        throw new DomainError(409, `Não foi possível preservar a entrega do PR ${route.repo}#${pr.number}. Confira o PR e tente novamente.`, "EPIC_DELIVERY_NOT_SAVED")
     }
 }
 
