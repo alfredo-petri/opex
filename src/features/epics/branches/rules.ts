@@ -1,4 +1,5 @@
 import type { EpicEnvironmentStatus, EpicSyncStatus, IEpicEnvironment } from "@/lib/db/models/EpicBranches"
+import type { EpicEnvironmentDto } from "./types"
 
 /** Regras puras da sincronização e do ambiente de teste do épico (OPE-290). */
 

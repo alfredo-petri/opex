@@ -21,7 +21,7 @@ import { auditSync, completeSync, toSyncDto, updateSync } from "./sync"
  * commit do destino final: com a própria branch final como origem, resolver o conflito pelo GitHub gravaria nela.
  */
 
-const log = loggerFor("epics-branches")
+const log = loggerFor({ module: "epics-branches" })
 const helperOf = (doc: IEpicBranchSync) => syncHelperBranch(doc.sourceSha, String(doc._id))
 
 const reload = async (doc: IEpicBranchSync): Promise<IEpicBranchSync> => (await EpicBranchSync.findById(String(doc._id)).lean()) ?? doc

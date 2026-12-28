@@ -4,7 +4,7 @@ import { AgenticCentral } from "@/lib/db/models/Agentic"
 import { parseCentralConfig, resolveCentralPorts } from "@/features/agentic/logic"
 import { composeProjectFor } from "@/features/agentic/prompts"
 import type { CentralConfig } from "@/features/agentic/schemas"
-import { loadAgenticPorts } from "@/features/agentic/server/settings"
+import { loadAgenticSettings } from "@/features/agentic/server/settings"
 import { checkoutContainerEnvsCommand, configCommand, containerEnvsCommand, parseContainerEnvs, type ContainerEnv } from "@/features/environments/commands"
 import { COMPOSE_LABELS } from "@/features/environments/constants"
 import { parseEnvText } from "@/features/environments/env-import"
@@ -50,7 +50,7 @@ export async function hostContext(projectId: string, run: HostRunner = runEnvHos
     const central = await AgenticCentral.findOne({ projectId }).lean()
     if (!central) throw new DomainError(409, "O projeto não tem central de desenvolvimento", BRANCHES_ERROR.blocked)
     const config = await withHome(parseCentralConfig(central.config), run)
-    return { centralId: String(central._id), projectName: central.projectName, config, ports: resolveCentralPorts(await loadAgenticPorts(), config.environment) }
+    return { centralId: String(central._id), projectName: central.projectName, config, ports: resolveCentralPorts((await loadAgenticSettings()).settings.ports, config.environment) }
 }
 
 /** Sem o SSH do Servidor do Opex não há como entregar as variáveis sem deixá-las no histórico do OpenCode. */

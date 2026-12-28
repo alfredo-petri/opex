@@ -4,7 +4,7 @@ import { parseCentralConfig } from "@/features/agentic/logic"
 import { runOnHost } from "@/features/local-docker/server/shell"
 import { hostPath } from "../environment/commands"
 
-const log = loggerFor("epics-branches")
+const log = loggerFor({ module: "epics-branches" })
 
 /** `git merge-tree` calcula o merge só com objetos: não toca em nenhum worktree nem branch. */
 export const conflictsCommand = (directory: string, branchSha: string, finalSha: string) =>

@@ -20,7 +20,7 @@ import { activeOperations, buildJobId, conduct, lease, LostOperation, newHolder,
 
 /** Encerramento do ambiente de teste do épico (OPE-290). A porta só fica livre depois de nada mais usá-la no servidor. */
 
-const log = loggerFor("epics-branches")
+const log = loggerFor({ module: "epics-branches" })
 
 const failWith = (message: string): never => {
     throw new DomainError(502, message, BRANCHES_ERROR.blocked)

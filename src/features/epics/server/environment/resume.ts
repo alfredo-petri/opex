@@ -11,7 +11,7 @@ import { conductTeardown } from "./teardown"
 
 /** Rotinas do ambiente de teste do épico (OPE-290). */
 
-const log = loggerFor("epics-branches")
+const log = loggerFor({ module: "epics-branches" })
 
 /** Assume as operações cujo processo parou de renovar a reserva (rotina `agentic-queue-pump`). Não espera por elas. */
 export async function resumeEnvironments(now = new Date()): Promise<number> {

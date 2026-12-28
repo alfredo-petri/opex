@@ -25,7 +25,7 @@ import { buildJobId, conduct, lease, LostOperation, NO_LEASE, ownedHost, publish
  * nada da versão no ar muda. Reiniciar o app retoma o mesmo job do build.
  */
 
-const log = loggerFor("epics-branches")
+const log = loggerFor({ module: "epics-branches" })
 
 /** Condição de quem conduz a tentativa: encerrada ou assumida por outro, nada mais é gravado. */
 const ownedBy = (attempt: string, own: Ownership) => ({ attempt, holder: own.holder, status: { $in: [...ENVIRONMENT_STEPS] } })

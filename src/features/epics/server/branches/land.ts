@@ -14,7 +14,7 @@ import { repositoryNodeId, updateRefs, ZERO_SHA } from "../promotion/github"
  * que já saiu, e é assim que o cancelamento impede uma conclusão atrasada de gravar.
  */
 
-const log = loggerFor("epics-branches")
+const log = loggerFor({ module: "epics-branches" })
 
 /** `conflict` = o merge não é automático; `refused` = a ponta é a mesma, mas o GitHub não deixa gravar direto na branch. */
 export type Landing = { sha: string } | "conflict" | "refused"

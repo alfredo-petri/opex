@@ -41,7 +41,7 @@ vi.mock('@/features/agentic/server/build-job-cleanup', () => ({ holdBuildJob: mo
 vi.mock('@/features/environments/server/access', () => ({ envServerAccess: vi.fn(), toRunners: vi.fn() }))
 vi.mock('@/features/environments/server/service', () => ({ composePlanOf: vi.fn() }))
 vi.mock('@/features/environments/server/models', async () => ({ Environment: (await import('../../helpers/memory-model')).memoryModel() }))
-vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticPorts: async () => ({ previewPortMin: 3160, previewPortMax: 3170 }) }))
+vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: async () => ({ settings: { ports: { previewPortMin: 3160, previewPortMax: 3170 } } }) }))
 vi.mock('@/features/agentic/server/build-queue', () => ({ runExclusiveBuild: async (run: () => Promise<unknown>) => run() }))
 vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.build, releasePreviewBuild: mocks.release, previewJobExists: mocks.jobExists }))
 vi.mock('@/features/agentic/server/github-run-follow', () => ({ createRunFollower: () => ({ output: vi.fn(), finish: vi.fn(async () => undefined), abort: vi.fn() }) }))

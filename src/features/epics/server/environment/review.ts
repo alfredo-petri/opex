@@ -21,7 +21,7 @@ import { hostBlocker, hostContext, inspectIsolation, openHost, planOf } from "./
 
 const NO_VARIABLES = { variables: [], databaseKeys: [], noDatabase: false, noProduction: false } as const
 
-const log = loggerFor("epics-branches")
+const log = loggerFor({ module: "epics-branches" })
 
 /** Lê uma parte da revisão. Uma falha vira impedimento só deste repositório: os outros continuam na revisão. */
 async function readPart<T>(blockers: string[], failure: string, read: () => Promise<T>): Promise<T | null> {
