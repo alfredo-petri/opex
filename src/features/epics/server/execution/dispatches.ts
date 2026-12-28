@@ -15,7 +15,7 @@ import { countsTowardLimit, currentCycle, executionOf } from "../../execution/el
 import { taskKey } from "../../keys"
 import { currentIntegration, isDelivered, routeOf } from "../../integration/rules"
 import { routeImpediments } from "../integration/route"
-import { loadNodeStates } from "../states"
+import { loadNodeStates, type NodeState } from "../states"
 import { recordExecutionMetric } from "./telemetry"
 
 /**
@@ -24,6 +24,16 @@ import { recordExecutionMetric } from "./telemetry"
  */
 
 export type LeanDispatch = IEpicDispatch & { _id: unknown }
+
+/** A mesma rota decide se o card pode abrir mesa e se reserva vaga no limite do épico. */
+export function dispatchRouteChanged(dispatch: LeanDispatch, epic: IEpic, state: NodeState | undefined, git: Parameters<typeof routeOf>[0]["git"] | undefined): boolean {
+    if (!dispatch.expectedRoute) return false
+    const task = state?.task
+    if (!git || !state?.project || !task || task.epicId !== dispatch.epicId || task.taskType === "plugin") return true
+    const integration = currentIntegration(epic.integrations, task.projectId)
+    const route = routeOf({ epicId: dispatch.epicId, repo: state.project.repo, git, integration, at: new Date() })
+    return routeIdentity(route) !== dispatch.expectedRoute
+}
 
 /** Ainda respondem por um card: na fila ou parado depois das tentativas. */
 const OPEN = ["queued", "failed"] as const
@@ -110,14 +120,7 @@ export async function holdsFor(taskIds: readonly string[], now = new Date()): Pr
         else if (dispatch.cycle !== currentCycle(epic).number) holds.set(taskId, "old_cycle")
         else if (dispatch.nextAttemptAt && new Date(dispatch.nextAttemptAt) > now) holds.set(taskId, "retry")
         else if (blockedRoutes.has(taskId)) continue
-        else if (dispatch.expectedRoute) {
-            const projectId = state?.task?.projectId
-            const git = projectId && gits.get(projectId)
-            const integration = projectId ? currentIntegration(epic.integrations, projectId) : null
-            const route = git && state?.project && state.task?.epicId === dispatch.epicId && state.task.taskType !== "plugin"
-                ? routeOf({ epicId: dispatch.epicId, repo: state.project.repo, git, integration, at: now }) : null
-            if (routeIdentity(route) !== dispatch.expectedRoute) holds.set(taskId, "route_changed")
-        }
+        else if (dispatchRouteChanged(dispatch, epic, state, state?.task ? gits.get(state.task.projectId) : undefined)) holds.set(taskId, "route_changed")
         // A seleção é uma escolha do dono: só a automação para na pausa e no limite do épico.
         else if (dispatch.origin === "selection") continue
         else if (execution!.state !== "running") holds.set(taskId, "epic_paused")

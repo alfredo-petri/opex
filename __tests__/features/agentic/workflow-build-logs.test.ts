@@ -26,8 +26,8 @@ const mocks = vi.hoisted(() => ({
   availability: vi.fn(async () => ({ available: true, reason: null })),
   settings: vi.fn(),
   startBuild: vi.fn(async () => 'b1'),
-  resumeBuild: vi.fn(async () => undefined),
-  settleBuild: vi.fn(async () => undefined),
+  resumeBuild: vi.fn<typeof import('@/features/agentic/server/build-logs').resumeBuild>(async () => undefined),
+  settleBuild: vi.fn<typeof import('@/features/agentic/server/build-logs').settleBuild>(async () => undefined),
   dropBuilds: vi.fn(async () => undefined),
   beginSection: vi.fn(),
   appendOutput: vi.fn(),
@@ -68,7 +68,7 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
 vi.unmock('@/features/agentic/server/build-job-cleanup')
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
-  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticBuildJob: memoryModel(), AgenticEvent: memoryModel() }
+  return { AgenticWorkbench: memoryModel(), AgenticCentral: memoryModel(), AgenticBuild: memoryModel(), AgenticBuildJob: memoryModel(), AgenticEvent: memoryModel() }
 })
 vi.mock('@/features/agentic/server/centrals', () => ({
   loadCentral: mocks.loadCentral,
@@ -418,11 +418,14 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect(mocks.runBuild).not.toHaveBeenCalled()
   })
 
-  it.each([[false, false], [false, true], [true, true]] as const)('reconexão remota com PR para main: confirmado %s, presente no host %s', async (jobConfirmed, present) => {
+  it.each([[false, false, false], [false, false, true], [false, true, false], [true, true, false]] as const)('reconexão remota com PR para main: confirmado %s, presente no host %s, parada concorrente %s', async (jobConfirmed, present, stop) => {
     vi.mocked(previewJobExists).mockResolvedValue(present)
     mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: githubConfig() })
     mocks.probe.mockResolvedValue({ outcome: 'finished' })
-    gh.request.mockResolvedValue([{ html_url: 'https://github.com/org/app/pull/9', head: { ref: 'feat/ope-88' }, base: { ref: 'main' } }])
+    gh.request.mockImplementation(async () => {
+      if (stop) await AgenticWorkbench.updateOne({ taskId: 't1' }, { $set: { stopRequestedAt: new Date() } })
+      return [{ html_url: 'https://github.com/org/app/pull/9', head: { ref: 'feat/ope-88' }, base: { ref: 'main' } }]
+    })
     const sent = vi.fn()
     mocks.runBuild.mockImplementationOnce(async ({ follow, beforeStart }: import('@/features/agentic/server/preview-build').PreviewBuildInput) => {
       if (!follow) {
@@ -436,13 +439,33 @@ describe('workflow — build da prévia rodado pelo app', () => {
       gitRoute: { mode: 'isolated', repo: 'org/app', base: 'epic/x', target: 'epic/x', finalTarget: 'main' },
       previewBuild: { method: 'github', port: 4015, job: 'build-abc', jobConfirmed, prepared: true, attempt: 'a1', statePath: '/srv/a1.json' },
     })
+    const logs = await vi.importActual<typeof import('@/features/agentic/server/build-logs')>('@/features/agentic/server/build-logs')
+    const id = String(wb._id)
+    const streams: Response[] = []
+    if (!present) {
+      const buildId = await logs.startBuild(id, { port: 4015, local: false, method: 'github' })
+      await logs.settleBuild(id, 'interrupted')
+      mocks.resumeBuild.mockImplementationOnce(async () => {
+        await logs.resumeBuild(id)
+        streams.push(await logs.openBuildLogStream(id, buildId, new AbortController().signal))
+      })
+      mocks.settleBuild.mockImplementationOnce(logs.settleBuild)
+    }
     const response = await reconnect(String(wb._id))
     expect(previewJobExists).toHaveBeenCalledTimes(jobConfirmed ? 0 : 1)
     expect(mocks.runBuild).toHaveBeenCalledWith(expect.objectContaining({ follow: present }))
     if (present) await vi.waitFor(() => expect(doc().stage).toBe('preview'))
     else {
-      expect(response.reconnect).toMatchObject({ outcome: 'nothing', message: expect.stringMatching(/main.*epic\/x.*Corrija/) })
-      expect(doc()).toMatchObject({ runState: 'failed', error: response.reconnect?.message })
+      if (!stop) expect(response.reconnect).toMatchObject({ outcome: 'nothing', message: expect.stringMatching(/main.*epic\/x.*Corrija/) })
+      const status = stop ? 'interrupted' : 'failed'
+      const message = stop ? 'Interrompido pelo usuário' : response.reconnect?.message
+      expect(doc()).toMatchObject({ runState: status, error: message })
+      expect(mocks.resumeBuild).toHaveBeenCalledWith(String(wb._id))
+      expect(mocks.settleBuild).toHaveBeenCalledExactlyOnceWith(String(wb._id), status, message)
+      expect(await logs.listBuilds(id)).toMatchObject([{ status, message, endedAt: expect.any(String) }])
+      const events = (await streams[0]!.text()).trim().split('\n').map((line) => JSON.parse(line))
+      expect(events[0]).toMatchObject({ type: 'snapshot', status: 'running' })
+      expect(events.at(-1)).toEqual({ type: 'status', status, message })
     }
     expect(gh.request).toHaveBeenCalledTimes(present ? 0 : 1)
     expect(sent).not.toHaveBeenCalled()

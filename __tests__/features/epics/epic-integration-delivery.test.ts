@@ -115,6 +115,28 @@ describe('merge na branch do épico', () => {
     expect(deliveryOf(a).evidence!.contained).toEqual([expect.objectContaining({ branch: 'main', via: 'consolidated', pr: expect.objectContaining({ number: 30 }) })])
   })
 
+  it('desvinculada, exige a incorporação no novo destino sem apagar a prova anterior', async () => {
+    const route = (await prepareRoute(a)).route
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)
+    await mocks.models.workbench!.create({ taskId: a, gitRoute: route })
+    await mocks.models.task!.updateOne({ _id: a }, { $set: { epicId: null } })
+    mocks.refs.squash(REPO, 30, BRANCH, 'main')
+    await refreshDeliveries([`task:${a}`])
+    await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
+    mocks.refs.set(REPO, 'release', ['app-m1'])
+    await mocks.models.central!.updateOne({ projectId }, { $set: { 'config.git.prTargetBranch': 'release' } })
+    await refreshDeliveries([`task:${a}`])
+    await expect(assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    mocks.refs.squash(REPO, 31, BRANCH, 'release')
+    mocks.refs.remove(REPO, BRANCH)
+    await refreshDeliveries([`task:${a}`])
+    await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
+    expect(deliveryOf(a).evidence!.contained).toMatchObject([
+      { branch: 'main', via: 'consolidated', pr: { number: 30 } },
+      { branch: 'release', via: 'consolidated', pr: { number: 31 } },
+    ])
+  })
+
   it('desvinculada, a bloqueadora ainda libera a avulsa pelo PR consolidado da rota histórica', async () => {
     const route = (await prepareRoute(a)).route
     await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)

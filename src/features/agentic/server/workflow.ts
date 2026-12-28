@@ -1145,7 +1145,13 @@ async function undoAttach(previous: IAgenticWorkbench, cause: unknown): Promise<
         { ...mine, stopRequestedAt: previous.stopRequestedAt ?? null },
         { $set: { runState: conflict ? "failed" : previous.runState, error: conflict ?? previous.error ?? null, restart: conflict ? null : previous.restart ?? null, reconnect: { outcome: conflict ? "nothing" : "transient", message: conflict, at: new Date() }, ...pending } },
     )
-    if (undone.modifiedCount !== 1) await AgenticWorkbench.updateOne(mine, { $set: { runState: "interrupted", error: "Interrompido pelo usuário", ...pending } })
+    if (undone.modifiedCount !== 1) {
+        const message = "Interrompido pelo usuário"
+        const stopped = await AgenticWorkbench.updateOne(mine, { $set: { runState: "interrupted", error: message, ...pending } })
+        if (conflict && stopped.modifiedCount === 1) await trackBuild(id, () => settleBuild(id, "interrupted", message))
+    } else if (conflict) {
+        await trackBuild(id, () => settleBuild(id, "failed", conflict))
+    }
     await syncWorkbenchTimer(id)
     await publishAgentic({ centralId: previous.centralId, workbenchId: id, taskId: previous.taskId })
 }

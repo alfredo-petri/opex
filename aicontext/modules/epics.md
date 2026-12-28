@@ -69,10 +69,12 @@ Ao iniciar entregas selecionadas, `expectedRoutes` identifica as rotas por proje
 o lote inteiro antes do encaminhamento e a tela recarrega as branches para nova confirmação.
 Cada encaminhamento da seleção guarda `expectedRoute`. Se a rota mudar enquanto o card espera vaga, a fila segura
 só esse card (`route_changed`), inclusive na abertura pelo refinamento. Em **Iniciar disponíveis**, selecionar de novo
-mostra a rota atual e, ao confirmar, atualiza o encaminhamento existente.
+mostra a rota atual e, ao confirmar, atualiza o encaminhamento existente. Enquanto aguarda essa confirmação,
+o card não reserva vaga no limite de mesas do épico; as demais entregas disponíveis podem avançar.
 Desvincular a bloqueadora preserva a rota da mesa: se isolada, uma avulsa dependente ainda exige prova final ou exceção auditada.
-Sem vínculo, a conferência usa o repositório, o PR individual e as branches registrados em `evidence.routes` para
-reconhecer a incorporação por ancestralidade ou PR consolidado, inclusive depois da remoção da branch.
+Sem vínculo, a conferência usa o repositório, o PR individual e a branch de origem registrados em `evidence.routes`.
+Busca a incorporação por ancestralidade ou PR consolidado no destino atual da central (sem central, na branch padrão
+registrada), inclusive depois da remoção da branch de origem. As provas de destinos anteriores ficam no histórico.
 Cada envio do comando da prévia remota confere os PRs, inclusive ao reconectar um job sem confirmação. Acompanhar um
 job já confirmado não envia o comando de início.
 

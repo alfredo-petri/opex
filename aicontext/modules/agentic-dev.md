@@ -270,7 +270,8 @@ padrão `preview.yml`) e serviço Compose (`previewService`, padrão `app`) no m
   resumo do build vira o link do run (nova aba) quando o log traz a URL (OPE-214); reconexão retoma o mesmo job do script, que por sua vez retoma o run registrado. O agendador existente e a reconciliação de turnos continuam cobrindo reinícios.
   Se faltou confirmação do host, a prévia remota consulta primeiro o PID ou resultado do job reservado. Se existir,
   só acompanha; sem resposta conclusiva, preserva a reserva. Se estiver ausente, confere os PRs antes de reenviar.
-  Um destino divergente interrompe a retomada automática e mostra o motivo e a ação necessária na mesa.
+  Um destino divergente interrompe a retomada automática e encerra a aba Build e seu stream com a mesma falha
+  exibida na mesa. Se o dono pediu para parar durante a conferência, ambos registram a interrupção.
 - O runner baixa o artefato daquela execução, valida SHA/tentativa/checksum, confere backup (só
   quando ligado na central) e worktree, revalida porta e importa a imagem. Publica com override
   Compose por tentativa, `--no-build --pull never`, mesma variável de porta/projeto/serviço. Porta

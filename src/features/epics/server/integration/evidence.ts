@@ -76,7 +76,9 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
                 if (!route.integrationId) return []
                 const pr = merged.find((item) => item.repo === route.repo && item.number === route.pr && item.baseRef === route.target)
                 if (!pr?.mergeSha) return []
-                return [{ delivery, taskId, repo: route.repo, shas: [{ sha: pr.mergeSha, baseRef: route.target }], active: null, all: [], target: route.finalTarget }]
+                // A origem é histórica; a prova final segue o destino exigido por proofOf hoje.
+                const target = targets.get(task.projectId) ?? delivery.defaultBranch ?? route.finalTarget
+                return [{ delivery, taskId, repo: route.repo, shas: [{ sha: pr.mergeSha, baseRef: route.target }], active: null, all: [], target }]
             })
         }
         return [{ delivery, taskId, repo: merged[0]!.repo, shas: merged.map((pr) => ({ sha: pr.mergeSha!, baseRef: pr.baseRef })), active: activeIntegration(all, task.projectId), all, target: targets.get(task.projectId) ?? delivery.defaultBranch }]
