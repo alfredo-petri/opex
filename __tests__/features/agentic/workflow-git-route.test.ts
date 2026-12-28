@@ -27,7 +27,8 @@ const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   moveTask: vi.fn(async () => undefined),
   blocksAutoMerge: vi.fn(async () => false),
-  merge: vi.fn(async (_path: string, _body: { base: string; head: string }) => ({ sha: 'merge7' })),
+  merge: vi.fn(async (_repo: string, _body: { base: string; head: string; baseSha: string }) => true),
+  beforeSend: vi.fn(async () => {}),
 }))
 
 vi.unmock('@/features/epics/server/integration/route')
@@ -47,10 +48,14 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
 }))
 vi.mock('@/features/github/client', async () => {
   mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
-  const client = mocks.refs.clientMock()
-  return { ...client, githubRequest: (path: string, options?: { method?: string; body?: { base: string; head: string } }) =>
-    path.endsWith('/merges') && options?.method === 'POST' ? mocks.merge(path, options.body!) : client.githubRequest(path, options) }
+  return mocks.refs.clientMock()
 })
+vi.mock('@/features/github/merge-ref', () => ({
+  prepareMergeRef: async (...args: Parameters<typeof mocks.merge>) => {
+    await mocks.beforeSend()
+    return () => mocks.merge(...args)
+  },
+}))
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Github', async () => ({ GithubIssueLink: (await import('../../helpers/memory-model')).memoryModel() }))
@@ -133,7 +138,7 @@ const epic = () => epics.docs[0] as unknown as IEpic
 const route = (): GitRoute => ({ mode: 'isolated', epicId: 'e1', integrationId: `int-${BRANCH}`, repo: REPO, base: BRANCH, target: BRANCH, finalTarget: 'main', baseSha: null, at: new Date() })
 const turns = () => mocks.runTurn.mock.calls.map(([, request]) => request as { stage: string; text: string })
 const succeeded = (text = '```json\n{"ok": true}\n```') => ({ outcome: 'succeeded', text, message: null, costUsd: 0, durationMs: 1 })
-const pull = (base: string, fields: Record<string, unknown> = {}) => mocks.refs.pull(REPO, 7, { state: 'open', merged: false, merged_at: null, merge_commit_sha: null, mergeable: true, mergeable_state: 'clean', draft: false, base: { ref: base, sha: 'app-m2' }, head: { ref: 'feat/ope-2', sha: 'h1' }, ...fields })
+const pull = (base: string, fields: Record<string, unknown> = {}) => mocks.refs.pull(REPO, 7, { state: 'open', merged: false, merged_at: null, merge_commit_sha: 'test-merge', mergeable: true, mergeable_state: 'clean', draft: false, base: { ref: base, sha: mocks.refs.head(REPO, base) }, head: { ref: 'feat/ope-2', sha: 'h1' }, ...fields })
 /** CI do commit do PR: o GitHub simulado devolve as verificações dadas. */
 const steps = () => mocks.step.mock.calls.map(([text]) => String(text)).join('\n')
 const checks = (...conclusions: (string | null)[]) => mocks.refs.checks(REPO, 'h1', conclusions.map((conclusion, index) => ({ id: index + 1, name: `Vitest ${index}`, status: conclusion ? 'completed' : 'in_progress', conclusion })))
@@ -273,7 +278,7 @@ describe('varredura do PR', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
     checks('success')
     await watchPullRequests()
-    expect(mocks.merge).toHaveBeenCalledWith(`/repos/${REPO}/merges`, expect.objectContaining({ base: BRANCH, head: 'h1' }))
+    expect(mocks.merge).toHaveBeenCalledWith(REPO, expect.objectContaining({ base: BRANCH, baseSha: 'x1', head: 'h1' }))
     expect(mocks.runTurn).not.toHaveBeenCalled()
     expect(bench().stage).toBe('pr_open')
     pull(BRANCH, { merged: true, state: 'closed', merge_commit_sha: 'merge7' })
@@ -288,7 +293,7 @@ describe('varredura do PR', () => {
     mocks.merge.mockImplementationOnce(async (_path, body) => {
       pull('main')
       mocks.refs.commit(REPO, body.base, body.head, 'merge7')
-      return { sha: 'merge7' }
+      return true
     })
     await watchPullRequests()
     expect(mocks.refs.head(REPO, BRANCH)).toBe('merge7')
@@ -329,12 +334,59 @@ describe('varredura do PR', () => {
     await open()
     pull(BRANCH)
     checks('success')
-    mocks.merge.mockRejectedValueOnce(new Error('Branch protegida'))
+    mocks.merge.mockResolvedValueOnce(false)
+    await watchPullRequests()
+    expect(steps()).toContain(`Merge manual necessário: confira o destino ${BRANCH}`)
+    expect(steps()).toContain('exigir merge pelo PR')
     await watchPullRequests()
     expect(mocks.merge).toHaveBeenCalledTimes(1)
     expect(bench().stage).toBe('pr_open')
     expect(mocks.runTurn).not.toHaveBeenCalled()
     expect(mocks.recordMerge).not.toHaveBeenCalled()
+  })
+
+  it.each(['início', 'envio'])('central desativada no %s impede a escrita com autoMerge ligado', async (when) => {
+    await open()
+    pull(BRANCH)
+    checks('success')
+    const disable = async () => {
+      const { config } = await mocks.loadCentral()
+      mocks.loadCentral.mockResolvedValue({ doc: { projectId }, config: { ...config, enabled: false } })
+    }
+    if (when === 'início') await disable()
+    else mocks.beforeSend.mockImplementationOnce(disable)
+    await watchPullRequests()
+    expect(mocks.merge).not.toHaveBeenCalled()
+    expect(bench().turnClaim ?? null).toBeNull()
+  })
+
+  it('exclusão durante a conferência cancela a escrita reservada', async () => {
+    await open()
+    mocks.refs.github.addPr(REPO, { number: 7, baseRef: BRANCH, state: 'OPEN' })
+    pull(BRANCH)
+    checks('success')
+    const id = String(bench()._id)
+    mocks.beforeSend.mockImplementationOnce(async () => { await deleteWorkbench(id) })
+    await watchPullRequests()
+    expect(benches.docs).toHaveLength(0)
+    expect(mocks.merge).not.toHaveBeenCalled()
+  })
+
+  it('exclusão durante o envio aguarda o fim do merge', async () => {
+    await open()
+    mocks.refs.github.addPr(REPO, { number: 7, baseRef: BRANCH, state: 'OPEN' })
+    pull(BRANCH)
+    checks('success')
+    const id = String(bench()._id)
+    let refusal: unknown
+    mocks.merge.mockImplementationOnce(async () => {
+      refusal = await deleteWorkbench(id).catch(error => error)
+      return true
+    })
+    await watchPullRequests()
+    expect(refusal).toMatchObject({ code: 'WORKBENCH_MERGE_SENDING' })
+    expect(bench().deletionRequestedAt ?? null).toBeNull()
+    await expect(deleteWorkbench(id)).resolves.toEqual({ deleted: true })
   })
 
   it('troca da base após a conferência não dispara merge nem reserva um turno', async () => {
@@ -367,7 +419,7 @@ describe('varredura do PR', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
     await watchPullRequests()
     expect(steps()).toContain('Nenhuma verificação (CI) neste commit.')
-    expect(mocks.merge).toHaveBeenCalledWith(`/repos/${REPO}/merges`, expect.objectContaining({ base: BRANCH, head: 'h2' }))
+    expect(mocks.merge).toHaveBeenCalledWith(REPO, expect.objectContaining({ base: BRANCH, head: 'h2' }))
     expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 

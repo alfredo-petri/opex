@@ -83,7 +83,7 @@ export interface IWorkbenchPr {
     ciFixKey?: string | null
     /** Commit visto sem nenhuma verificação: o merge automático na branch do épico espera a varredura seguinte (OPE-289). */
     uncheckedSha?: string | null
-    /** Tentativa antiga pelo agente: acompanhar sem repetir a escrita. */
+    /** Tentativa antiga, recusada ou sem confirmação: acompanhar sem repetir a escrita. */
     manualMergeRequired?: boolean
     /** Correções de CI seguidas (zera quando o CI do PR fica verde); limite opcional na central. */
     ciFixAttempts?: number
@@ -329,7 +329,7 @@ export interface IAgenticWorkbench {
      * Reserva identificada do próximo turno (OPE-266): disputada pelo Tentar novamente e pela reconferência do
      * merge. Não muda `runState` (a leitura da mesa não a trata como turno órfão) e expira sozinha.
      */
-    turnClaim?: { id: string; at: Date } | null
+    turnClaim?: { id: string; at: Date; sendingMerge?: boolean } | null
     /**
      * Guia da entrega (OPE-282): `id` é o último guia gerado (`agentic_delivery_guides`), gravado só pela geração; o resto
      * é a última conferência da versão do código (OPE-285). Sem `version`: referência anterior à OPE-285. `request` é o

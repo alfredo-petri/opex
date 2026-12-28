@@ -3883,7 +3883,10 @@ async function runDeletion(loaded: Loaded, loadedDoc: IAgenticWorkbench): Promis
     // A intenção é gravada ANTES de qualquer operação externa: a retomada (retry/reinício) a mantém.
     if (!doc.deletionRequestedAt) {
         const requestedAt = new Date()
-        await update(doc, { deletionRequestedAt: requestedAt, stage: "finishing", runState: "idle", error: null, buildQueuedAt: null, pendingTurn: null })
+        const marked = await update(doc, { deletionRequestedAt: requestedAt, stage: "finishing", runState: "idle", error: null, buildQueuedAt: null, pendingTurn: null, turnClaim: null }, {}, {
+            $or: [{ "turnClaim.sendingMerge": { $ne: true } }, { "turnClaim.at": { $lt: new Date(Date.now() - TURN_CLAIM_TTL_MS) } }],
+        })
+        if (!marked) throw new DomainError(409, "Aguarde o envio do merge da integração terminar e tente excluir novamente.", "WORKBENCH_MERGE_SENDING")
         doc = { ...doc, deletionRequestedAt: requestedAt, stage: "finishing", runState: "idle", buildQueuedAt: null, pendingTurn: null }
     }
     if (doc.previewBuild?.method === "github") {
@@ -3939,6 +3942,7 @@ export async function deleteWorkbench(id: string): Promise<{ deleted: boolean }>
     try {
         return { deleted: await runDeletion(loaded, doc) }
     } catch (error) {
+        if (error instanceof DomainError && error.code === "WORKBENCH_MERGE_SENDING") throw error
         const message = errorText(error)
         // A exclusão continua agendada: a mesa fica com "Tentar novamente" em vez de sumir sem limpar.
         await update(doc, { deletionRequestedAt: doc.deletionRequestedAt ?? new Date(), stage: "finishing", runState: "failed", error: `A limpeza da exclusão não pôde concluir: ${message}` }).catch(() => undefined)
@@ -4290,7 +4294,7 @@ export async function handlePrMerged(id: string, merge: { mergedAt: Date; mergeC
  * PR aberto e pronto (etapa `merging_pr`, agente da etapa Pull Request), sem nova aprovação. Falha
  * ao iniciar mantém a mesa elegível à próxima varredura.
  */
-export async function handlePrAutoMerge(id: string, info: { baseBranch: string; unchecked?: boolean; checked?: { number: number; repo: string; sha: string; baseSha: string } }): Promise<boolean> {
+export async function handlePrAutoMerge(id: string, info: { baseBranch: string; unchecked?: boolean; checked?: { number: number; repo: string; sha: string; baseSha: string }; onManual?: (message: string) => void }): Promise<boolean> {
     const loaded = await loadAll(id)
     const { doc, config } = loaded
     const pr = doc.pr
@@ -4303,21 +4307,37 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string; 
     if (!doc.branch) return false
     if (isIsolated(doc.gitRoute)) {
         const route = doc.gitRoute
+        if (!config.enabled) return false
         const checked = info.checked
         if (!checked || !checked.sha || !checked.baseSha || checked.number !== pr.number || checked.repo !== route.repo ||
             repoFromPrUrl(pr.url) !== route.repo || info.baseBranch !== route.target || route.target === route.finalTarget) return false
-        const claim = await claimTurn(doc, { stage: "pr_open", runState: doc.runState, "pr.number": pr.number, "pr.state": "open", "pr.manualMergeRequired": { $ne: true }, pendingTurn: null, deletionRequestedAt: null })
+        const eligible = { stage: "pr_open", runState: doc.runState, "pr.number": pr.number, "pr.state": "open", "pr.manualMergeRequired": { $ne: true }, pendingTurn: null, deletionRequestedAt: null }
+        const claim = await claimTurn(doc, eligible)
         try {
-            await assertWorkbenchRoute(doc)
+            await assertWorkbenchRoute(doc, { expectedHead: checked.baseSha })
             const pull = await githubRequest<GithubPullMergeState & { draft?: boolean }>(`/repos/${route.repo}/pulls/${pr.number}`)
             if (pull.state !== "open" || pull.merged || pull.base?.ref !== route.target || pull.base.sha !== checked.baseSha ||
                 pull.head?.ref !== doc.branch || pull.head.sha !== checked.sha ||
                 !prMergeReady({ mergeable: pull.mergeable, mergeableState: pull.mergeable_state, draft: pull.draft })) return false
-            // O GitHub recebe o SHA verificado e o destino na mesma operação, sem consultar a base mutável do PR.
-            await githubRequest(`/repos/${route.repo}/merges`, {
-                method: "POST", body: { base: route.target, head: checked.sha, commit_message: `Merge pull request #${pr.number} from ${doc.branch}` },
-                label: "épicos: merge na integração",
+            const { prepareMergeRef } = await import("@/features/github/merge-ref")
+            const send = pull.merge_commit_sha && await prepareMergeRef(route.repo, {
+                base: route.target, head: checked.sha, baseSha: checked.baseSha, merge: pull.merge_commit_sha,
             })
+            const fresh = await loadCentral(doc.centralId)
+            if (!fresh.config.enabled || !fresh.config.git.autoMerge) return false
+            const owned = { ...eligible, "turnClaim.id": claim, "gitRoute.target": route.target, "gitRoute.repo": route.repo }
+            // A exclusão cancela a reserva até esta transição. Durante o envio, o timeout
+            // do Git é menor que o prazo renovado da reserva.
+            if (send) {
+                const at = new Date()
+                const started = await AgenticWorkbench.updateOne({ _id: doc._id, ...owned }, { $set: { turnClaim: { id: claim, at, sendingMerge: true } } })
+                if (started.modifiedCount !== 1 || Date.now() - at.getTime() >= TURN_CLAIM_TTL_MS / 2) return false
+            }
+            if (!send || !await send().catch(() => false)) {
+                const saved = await update(doc, { "pr.manualMergeRequired": true }, {}, owned)
+                if (saved) info.onManual?.(manualEpicMerge(route.target))
+                return false
+            }
             centralLogger(doc.centralId, doc.taskCode).info(`PR #${pr.number}: merge enviado para ${route.target}`, { workbenchId: id })
             return true
         } finally {

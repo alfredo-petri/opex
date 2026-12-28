@@ -1094,8 +1094,12 @@ depois do planejamento e a conferência de desvios depois da implementação, an
     Opex não altera o PR.
   - **Merge na branch do épico (OPE-289, F34–F37)**: com a automação ligada, após revisão e CI aprovados
     (ou segunda varredura sem checks no mesmo SHA, com aviso), o servidor reconfere o PR, a origem e os dois
-    SHAs e envia `POST /repos/{repo}/merges` com `base` da rota e `head` igual ao commit verificado. A escrita
-    exige permissão do token do GitHub na branch. Trocar a base do PR não redireciona essa operação. Sem
+    SHAs. Valida que o commit de teste do GitHub tem exatamente esses pais (base e origem), e usa
+    `git-receive-pack` com a ponta anterior obrigatória e a ref exata da rota (F38–F41). A central precisa
+    estar ativa na reserva e no envio. Excluir cancela a reserva durante as consultas; durante o envio
+    (30 s, reserva renovada por 60 s), a exclusão pede nova tentativa. Sem commit verificável ou sem confirmação
+    da escrita, inclusive por proteção que exige PR, a mesa pede merge manual no destino indicado e não repete
+    a escrita. Trocar a base do PR não redireciona essa operação. Sem
     `gh pr merge` ou alternativa em outra branch. Só a confirmação do PR mergeado no GitHub conclui a mesa.
     Com a automação desligada, a varredura indica merge manual, destino e pendências. Tentativas antigas em
     `merging_pr` interrompidas ou com falha são reconferidas pela rotina, por Tentar novamente e por Reconectar:

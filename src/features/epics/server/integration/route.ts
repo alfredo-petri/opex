@@ -100,7 +100,7 @@ export async function prepareRoute(taskId: string, expectedRoute?: string): Prom
 }
 
 /** Antes de cada turno de uma mesa isolada: a branch dela ainda existe com o mesmo histórico? */
-export async function assertWorkbenchRoute(doc: Pick<IAgenticWorkbench, "gitRoute"> & { _id: unknown }, { implementing = false } = {}): Promise<void> {
+export async function assertWorkbenchRoute(doc: Pick<IAgenticWorkbench, "gitRoute"> & { _id: unknown }, { implementing = false, expectedHead = "" } = {}): Promise<void> {
     const route = doc.gitRoute
     if (route?.mode !== "isolated") return
     assertIsolationSupported()
@@ -109,6 +109,7 @@ export async function assertWorkbenchRoute(doc: Pick<IAgenticWorkbench, "gitRout
     const known = integration && epic?.integrationChecks?.[integration.id]
     const check = integration ? await checkIntegration(route.epicId, integration, known) : await checkBranch(route.repo, route.base, route.baseSha)
     if (check.status !== "ok") throw unavailable(check.message!)
+    if (expectedHead && check.headSha !== expectedHead) throw unavailable("A ponta da integração mudou. Aguarde a próxima conferência do PR.")
     if (implementing && !route.baseSha) await AgenticWorkbench.updateOne({ _id: doc._id, "gitRoute.baseSha": null }, { $set: { "gitRoute.baseSha": check.headSha } })
 }
 

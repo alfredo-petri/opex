@@ -291,6 +291,20 @@ describe('trocar e remover', () => {
     expect(integrations()).toHaveLength(0)
   })
 
+  it.each(['antes', 'durante'])('recusa autoMerge alterado %s da confirmação', async (when) => {
+    const choice = { mode: 'create' as const, branch: BRANCH }
+    const central = mocks.models.central!.docs[0]!
+    const git = { baseBranch: 'develop', prTargetBranch: 'main', autoMerge: false }
+    central.config = { git }
+    const { token } = await previewIntegration(epicId, projectId, { choice, current: null })
+    const enable = () => { central.config = { git: { ...git, autoMerge: true } } }
+    if (when === 'antes') enable()
+    else mocks.refs.failWhen(() => { enable(); return null })
+    await expect(configureIntegration(epicId, projectId, { choice, current: null, confirmations: [], preview: token }, 'local')).rejects.toMatchObject({ code: 'EPIC_INTEGRATION_CHANGED' })
+    expect(integrations()).toHaveLength(0)
+    expect(mocks.refs.writes()).toHaveLength(0)
+  })
+
   it('o épico encerrado não muda de branch', async () => {
     scene.epicDoc(epicId).status = 'concluded'
     await expect(create()).rejects.toMatchObject({ code: 'EPIC_NOT_ACTIVE' })

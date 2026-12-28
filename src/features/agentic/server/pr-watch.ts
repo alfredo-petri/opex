@@ -175,8 +175,8 @@ export async function watchPullRequests(): Promise<string> {
     const globalCi = centrals.length ? (await loadAgenticSettings()).settings.ci : DEFAULT_AGENTIC_CI
     const configOf = new Map(
         centrals.map((central) => {
-            const git = parseCentralConfig(central.config).git
-            return [String(central._id), { autoMerge: git.autoMerge, ci: resolveCentralCi(globalCi, git) }] as const
+            const { enabled, git } = parseCentralConfig(central.config)
+            return [String(central._id), { enabled, autoMerge: git.autoMerge, ci: resolveCentralCi(globalCi, git) }] as const
         }),
     )
     const gate = await loadPrReviewGate()
@@ -400,8 +400,11 @@ export async function watchPullRequests(): Promise<string> {
 
             if (isIsolated(doc.gitRoute)) {
                 const target = doc.gitRoute.target
-                const manual = pr.manualMergeRequired || !configOf.get(doc.centralId)?.autoMerge
+                const central = configOf.get(doc.centralId)
+                const manual = pr.manualMergeRequired || !central?.autoMerge || !central.enabled
                 const message = manual ? manualEpicMerge(target) : `Destino do merge: ${target}`
+                if (!central?.enabled) report.step("Central desativada: o Opex não fará o merge.")
+                if (pr.manualMergeRequired) report.step("Envio automático suspenso. O Opex não repete uma tentativa sem confirmação. A proteção da branch pode exigir merge pelo PR.", "warn")
                 report.step(message)
                 const ready = prMergeReady({ mergeable: pull.mergeable, mergeableState: pull.mergeable_state, draft: pull.draft })
                 if (!ready) report.step(mergeWaitReason(pull), "warn")
@@ -414,11 +417,17 @@ export async function watchPullRequests(): Promise<string> {
                     await idle(manual ? message : `Aguardando liberação do PR para ${target}`)
                     continue
                 }
-                const sent = await handlePrAutoMerge(id, { baseBranch: target, checked: { repo, number: pr.number, sha: headSha, baseSha: pull.base.sha } })
+                let reason = `PR ou mesa mudou. Confira o destino ${target} na próxima verificação.`
+                const sent = await handlePrAutoMerge(id, { baseBranch: target, checked: { repo, number: pr.number, sha: headSha, baseSha: pull.base.sha },
+                    onManual: instruction => {
+                        reason = `O GitHub não confirmou a atualização direta. A branch pode exigir merge pelo PR ou ter mudado. ${instruction}`
+                        report.step(reason, "warn")
+                    },
+                })
                 if (sent) {
                     autoMerges++
                     await report.finish("action", `Merge enviado para ${target}. Aguardando confirmação do PR no GitHub.`)
-                } else await idle(`PR ou mesa mudou. Confira o destino ${target} na próxima verificação.`)
+                } else await idle(reason)
                 continue
             }
             // Merge automático (OPE-50): a central pode mandar o agente mergear o próprio PR.
