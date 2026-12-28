@@ -306,9 +306,9 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const cited = filesWith("name")
     if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, use um arquivo em JSON, YAML ou CHAVE=valor, em que o Opex distingue o campo do banco, ou uma variável do ambiente de teste.`)
     const byUser = filesWith("user")
-    if (byUser.length) blockers.push(`O conteúdo de ${byUser.join(", ")} tem uma conexão sem o nome do banco, e nela o Postgres usa o nome do usuário, que é igual ao do banco da produção: informe o banco de teste no arquivo, em database (ou PGDATABASE).`)
+    if (byUser.length) blockers.push(`O conteúdo de ${byUser.join(", ")} tem uma conexão sem o nome do banco, e nela o Postgres usa o nome do usuário, que é igual ao do banco da produção: informe o banco de teste no arquivo, em database (ou PGDATABASE). Só name não basta: pode ser o rótulo da conexão.`)
     const open = filesWith("reference")
-    if (open.length) blockers.push(`O banco em ${open.join(", ")} depende de uma referência (como \${VARIAVEL}), que o Opex não resolve e pode levar ao da produção: escreva no arquivo o nome do banco de teste, em database (ou PGDATABASE) ou na URL.`)
+    if (open.length) blockers.push(`O banco em ${open.join(", ")} depende de uma referência (como \${VARIAVEL}) ou de uma etiqueta do YAML, que o Opex não resolve e pode levar ao da produção: escreva no arquivo o nome do banco de teste, em database (ou PGDATABASE) ou na URL.`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
     if (!production.length) {
         // Os arquivos não bastam: podem ter mudado depois que a produção subiu.

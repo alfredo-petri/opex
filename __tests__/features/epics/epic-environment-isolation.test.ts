@@ -339,7 +339,7 @@ describe('secrets e configs', () => {
       ['Caddy', 'app {\n  reverse_proxy app:3000\n}\n'],
       ['HAProxy', 'frontend web\n  bind *:80\n  default_backend app\nbackend app\n  server app app:3000 check\n'],
       ['Traefik', 'http:\n  routers:\n    app:\n      rule: Host(`app`)\n      service: app\n'],
-      ['JSON', '{"title":"app","database":{"host":"app","user":"app","appName":"app","name":"app_teste"}}'],
+      ['JSON', '{"title":"app","database":{"host":"app","user":"app","appName":"app","database":"app_teste"}}'],
       ['serviços em YAML', 'services:\n  - name: app\n    host: app\n    port: 80\n'],
       ['opções da conexão', '{"url":"mongodb://h/app_teste?authSource=app&appName=app","fila":"amqp://app:p@app/app"}'],
       ['.env', 'APP_NAME=app\nDB_HOST=app\nDB_USER=app\nDB_NAME=app_teste\n'],
@@ -375,6 +375,10 @@ describe('secrets e configs', () => {
       ['nome do banco vazio', '{"connection":{"host":"postgres","user":"app","database":""}}'],
       ['nome do banco nulo em YAML', 'connection:\n  host: postgres\n  user: app\n  database: ~\n'],
       ['name, que pode ser só um rótulo', '{"connection":{"name":"principal","host":"postgres","user":"app"}}'],
+      ['name dentro de postgres', '{"postgres":{"name":"principal","host":"postgres","user":"app"}}'],
+      ['name com ponto', 'postgres.name=principal\npostgres.host=h\npostgres.user=app\n'],
+      ['nome da conexão', 'DB_CONNECTION_NAME=principal\nDB_HOST=h\nDB_USER=app\n'],
+      ['mapa com etiqueta do YAML', 'connection: !Connection\n  host: postgres\n  user: app\n'],
       ['banco de outra conexão', 'REPORTS_DB_HOST=h\nREPORTS_DB_USER=app\nDB_NAME=app_teste\n'],
       ['URL sem o banco', '{"url":"jdbc:postgresql://h:5432/","user":"app"}'],
       ['lista de variáveis', 'env:\n  - name: PGHOST\n    value: h\n  - name: PGUSER\n    value: app\n'],
@@ -404,6 +408,18 @@ describe('secrets e configs', () => {
       ['JSON', '{"connection":{"host":"h","database":"${APP_NAME}"}}'],
       ['JSON dentro de JSON', '{"config":"{\\"database\\":\\"${APP_NAME}\\"}"}'],
       ['YAML', 'mongo:\n  name: "{{ nome }}"\n'],
+      ['usuário na query', 'APP_NAME=app\nTARGET="postgresql://postgres?user=${APP_NAME}"\n'],
+      ['usuário na query, com barra e outro no endereço', 'TARGET=postgresql://outro@postgres/?sslmode=disable&user=${APP_NAME}'],
+      ['usuário na query de um esquema desconhecido', '{"alvo":"postgresql+psycopg2://h?user=${APP_NAME}"}'],
+      ['servidor na query', 'TARGET=postgresql://?host=${SERVIDOR}'],
+      ['banco vazio no mapa com etiqueta', 'database: !Connection\n  host: h\n  database: ""\n'],
+      ['query inteira', 'TARGET=postgresql://postgres/app_teste?${OPCOES}'],
+      ['lista com etiqueta do YAML', 'mongo:\n  name: !Join ["", [ap, p]]\n'],
+      ['mapa com etiqueta do YAML', 'database: !Escolher\n  partes: [ap, p]\n'],
+      ['name montado por etiqueta', 'conexao:\n  host: h\n  name: !Join ["", [ap, p]]\n'],
+      ['etiqueta dentro de outra', 'conexao: !Connection\n  host: h\n  database: !env APP_NAME\n'],
+      ['etiqueta reaproveitada', 'nome: &n !env APP_NAME\nmongo:\n  name: *n\n'],
+      ['etiqueta do Python', 'database: !!python/object/apply:os.getenv [APP_NAME]\n'],
       ['etiqueta do YAML', 'mongo:\n  name: !env APP_NAME\n'],
       ['INI', '[database]\nname = %(nome)s\n'],
       ['Windows', 'DB_NAME=%APP_NAME%'],
@@ -429,11 +445,29 @@ describe('secrets e configs', () => {
       ['modelo na URI', 'DATABASE_URL=postgres://{{ usuario }}:{{ senha }}@h/app_teste'],
       ['conexão do libpq', 'DATABASE_DSN=host=${H} user=${U} password=${P} dbname=app_teste'],
       ['driver do Go', 'DATABASE_DSN=${U}:${P}@tcp(h:3306)/app_teste'],
-      ['campos ao lado do banco', '{"database":{"host":"${H}","user":"${U}","password":"${P}","name":"app_teste"}}'],
+      ['campos ao lado do banco', '{"database":{"host":"${H}","user":"${U}","password":"${P}","database":"app_teste"}}'],
+      ['usuário na query, com o banco no caminho', 'TARGET=postgresql://postgres/app_teste?user=${U}'],
+      ['usuário na query, com o banco nela', '{"alvo":"postgresql+psycopg2://h?user=${U}&dbname=app_teste"}'],
+      ['mapa etiquetado com o banco na URL', 'database: !Connection\n  url: postgres://h/app_teste\n'],
+      ['referência numa lista com etiqueta', 'titulo: !Join ["${SITE}", novo]\n'],
+      ['mapa etiquetado com o banco de teste', 'postgres: !Connection\n  host: !env H\n  user: !env U\n  database: app_teste\n'],
+      ['etiqueta em campo que não escolhe banco', 'titulo: !Join ["", [site, novo]]\nidioma: !env IDIOMA\n'],
       ['campo que não escolhe banco', 'TEMA=${TEMA}\nSITE=https://${DOMINIO}/app\n'],
       ['log do Nginx', 'log_format j \'{"user":"$remote_user","host":"$host"}\';\nserver { server_name $host; location / { proxy_pass http://b; } }'],
     ])('referência fora do nome do banco passa: %s', (_, text) => {
       expect(content(text)).toEqual([])
+    })
+
+    it.each([
+      ['mapa', 'connection: !Connection\n  host: postgres\n  database: app\n'],
+      ['mapa numa lista', 'conexoes:\n  - !Connection {host: postgres, database: app}\n'],
+      ['mapa com prefixo próprio', '%TAG !e! tag:exemplo.com,2000:\n---\nconnection: !e!Connection {host: postgres, database: app}\n'],
+      ['lista', 'connection: !Connection [postgres, app]\n'],
+      ['texto', 'connection: !Connection "host=postgres dbname=app"\n'],
+      ['etiqueta com nome de banco', 'principal: !Database app\n'],
+    ])('conteúdo com etiqueta própria do YAML é lido: %s', (_, text) => {
+      expect(content(text)).toEqual([expect.stringContaining('cita o nome do banco da produção')])
+      expect(content(text.replace('app', 'app_teste'))).toEqual([])
     })
 
     it('referência na query da URI bloqueia, junto com o aviso de nome fora do caminho', () => {

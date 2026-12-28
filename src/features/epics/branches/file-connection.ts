@@ -1,4 +1,4 @@
-import { isNode, parseAllDocuments, Scalar, visit } from "yaml"
+import { type Document, isCollection, isMap, isNode, isPair, isScalar, isSeq, type Node, parseAllDocuments, Scalar, visit } from "yaml"
 
 /**
  * O arquivo que o Compose entrega por `secrets` ou `configs` escolhe um banco da produção (OPE-290)? Módulo puro. As URIs
@@ -43,6 +43,7 @@ const SERVICES = /^(?:http|services|routers|routes|upstreams|backends|proxies)$/
 const NOT_LIBPQ = /mongo|mysql|maria|sqlserver|mssql/
 
 const DATABASE_NAME = /^(?:bd|banco)$|db(?:name)?$|database(?:name)?$|catalog$/
+const ADDRESS_WITH_NAME = /:\/\/[^/\s?]*\/[^?\s]/
 const POSTGRES_WITH_NAME = /(?:postgres|cockroach)[\w+.-]*:\/\/[^/\s?]*\/[^?\s]/i
 const POSTGRES_ADDRESS = /(?:postgres|cockroach)[\w+.-]*:\/\//i
 const EMPTY = /^\s*(?:~|null|nil|none|undefined|""|''|#.*)?\s*$/i
@@ -106,6 +107,13 @@ function ownerOf(key: string): string {
 
 const mentionsDatabase = (items: readonly string[], names: ProductionNames) => items.some((item) => names.marked.includes(item) || wordsOf(item).some((word) => DATABASE_WORD.test(word)))
 
+/** `database`, `dbname`, `DB_NAME`. Só `name`, mesmo em `postgres`, pode ser o rótulo da conexão, que o cliente ignora. */
+function namesDatabase(key: string): boolean {
+    const words = wordsOf(key.split(".").at(-1) ?? "")
+    const last = words.at(-1) ?? ""
+    return DATABASE_NAME.test(last) || (/^(?:name|nome)$/.test(last) && DATABASE_WORD.test(words.at(-2) ?? ""))
+}
+
 /** Sem o nome do banco, os clientes do Postgres usam o do usuário, e a seção pode não dizer que é um Postgres. */
 function defaultsToUser(group: Group, key: string, names: ProductionNames): boolean {
     const { path, proxy } = group
@@ -113,12 +121,7 @@ function defaultsToUser(group: Group, key: string, names: ProductionNames): bool
     if (trail.some((item) => NOT_LIBPQ.test(item.toLowerCase()))) return false
     const owner = ownerOf(key)
     const fields = (group.near ?? group.fields).filter((field) => ownerOf(field.key) === owner)
-    const named = fields.some(({ key: other, value }) => {
-        if (EMPTY.test(value) || partOf(other)) return false
-        const last = wordsOf(other).at(-1) ?? ""
-        return names.marked.includes(other) || DATABASE_NAME.test(last) || POSTGRES_WITH_NAME.test(value) || (/^(?:name|nome)$/.test(last) && mentionsDatabase([...path, other], names))
-    })
-    if (named) return false
+    if (fields.some(({ key: other, value }) => !EMPTY.test(value) && !partOf(other) && (names.marked.includes(other) || namesDatabase(other) || POSTGRES_WITH_NAME.test(value)))) return false
     if (mentionsDatabase(trail, names)) return true
     if (proxy) return false
     const section = path.filter((item) => !CREDENTIALS.test(item)).at(-1) ?? ""
@@ -168,8 +171,15 @@ function addressIsOpen(text: string, names: ProductionNames): boolean {
         const at = location.lastIndexOf("@")
         const slash = location.indexOf("/", at + 1)
         const path = slash < 0 ? "" : location.slice(slash + 1)
-        const user = /^(?:postgres|cockroach)/i.test(uri) && at > 0 ? location.slice(0, at).split(":")[0]! : ""
-        return known.size > 0 && REFERENCE.test(path || `${user} ${location.slice(at + 1)}`)
+        if (!known.size) return false
+        const server = location.slice(at + 1)
+        if (!/^(?:postgres|cockroach)/i.test(uri)) return REFERENCE.test(path || server)
+        // No Postgres, a query também escolhe: `?dbname=`, o usuário no lugar do nome ou os parâmetros que uma referência trouxer.
+        const params = new URLSearchParams(uri.split("?").slice(1).join("&"))
+        if ([...params.keys()].some((key) => REFERENCE.test(key))) return true
+        const name = path || params.get("dbname") || params.get("database")
+        const user = at > 0 ? location.slice(0, at).split(":")[0]! : ""
+        return REFERENCE.test(name || [user, server, ...["user", "host", "service"].flatMap((key) => params.getAll(key))].join(" "))
     })
     return open || (names.databases.size > 0 && [...text.matchAll(GO_ADDRESS)].some((match) => REFERENCE.test(match[1] ?? "")))
 }
@@ -259,6 +269,34 @@ function jsonGroups(text: string): Group[] | null {
     }
 }
 
+const STANDARD_TAG = /^(?:!|tag:yaml\.org,2002:(?:str|int|float|bool|null|map|seq|set|omap|pairs|timestamp|merge))$/
+const isCustom = (node: unknown): node is Node => isNode(node) && Boolean(node.tag) && !STANDARD_TAG.test(node.tag!)
+
+/**
+ * O que uma etiqueta própria (`!Connection`, `!Join`) pode esconder; os campos de dentro são lidos à parte, como os outros.
+ * Num campo de banco, uma lista ou um mapa que não diz o nome dele conta como referência.
+ */
+function taggedGroups(document: Document.Parsed): Group[] {
+    const groups: Group[] = []
+    visit(document, {
+        Node: (_, node, ancestors) => {
+            if (!isCustom(node)) return
+            const value: unknown = node.toJS(document)
+            // `!Postgres { … }`: a própria etiqueta diz que é um banco.
+            if (wordsOf(node.tag!).some((word) => DATABASE_WORD.test(word))) groups.push(...groupsOf({ [node.tag!]: value }, []))
+            if (!isCollection(node)) return
+            // `!Connection [servidor, banco]`: a posição não diz qual é o banco.
+            if (isSeq(node)) groups.push({ path: ["database"], fields: node.items.flatMap((item) => (isScalar(item) && !REFERENCE.test(String(item.value)) ? [{ key: "", value: String(item.value) }] : [])) })
+            if (groupsOf(value as object, []).some((group) => group.fields.some((field) => !EMPTY.test(field.value) && (namesDatabase(field.key) || ADDRESS_WITH_NAME.test(field.value))))) return
+            const pairs = ancestors.filter(isPair)
+            const parent = ancestors.filter(isMap).at(-1)
+            const beside = (parent?.items ?? []).flatMap((pair) => (isScalar(pair.value) ? [{ key: String(pair.key), value: String(pair.value.value) }] : []))
+            groups.push({ path: pairs.slice(0, -1).map((pair) => String(pair.key)), fields: [...beside, { key: String(pairs.at(-1)?.key ?? ""), value: "$x" }] })
+        },
+    })
+    return groups
+}
+
 const YAML_KEY = /^(?:<<|[\p{L}\p{N}_.$/@*:~+-]*)$/u
 
 function yamlGroups(text: string): Group[] | null {
@@ -266,13 +304,16 @@ function yamlGroups(text: string): Group[] | null {
         // Só texto: `0123` e `1e3` são nomes, não números.
         const documents = parseAllDocuments(text, { schema: "failsafe", logLevel: "silent" })
         if (!Array.isArray(documents) || documents.some((item) => item.errors.length)) return null
+        const tagged = documents.flatMap(taggedGroups)
+        const literal = tagged.length || documents.some((item) => item.warnings.length) ? documents.map((item): unknown => item.toJS()) : []
         // `!env NOME`: a etiqueta própria diz de onde ler o valor, e o texto é só o endereço dele.
-        for (const item of documents) visit(item, { Node: (_, node) => (isNode(node) && node.tag && !node.tag.startsWith("tag:") && node.tag !== "!" ? new Scalar("$x") : undefined) })
-        const values = documents.map((item): unknown => item.toJS())
+        const reference = (node: Node) => Object.assign(new Scalar("$x"), { anchor: isScalar(node) ? node.anchor : undefined })
+        for (const item of documents) visit(item, { Node: (_, node) => (isCustom(node) && isScalar(node) ? reference(node) : undefined) })
+        const values = [...literal, ...documents.map((item): unknown => item.toJS())]
         if (!values.length || !values.every((item) => item !== null && typeof item === "object")) return null
         const groups = values.flatMap((item) => groupsOf(item as object, []))
         // Chave que não parece nome é texto de outro formato que o YAML aceitou por acaso.
-        return groups.every((group) => [...group.path, ...group.fields.map((field) => field.key)].every((key) => YAML_KEY.test(key))) ? groups : null
+        return groups.every((group) => [...group.path, ...group.fields.map((field) => field.key)].every((key) => YAML_KEY.test(key))) ? [...groups, ...tagged] : null
     } catch {
         return null
     }

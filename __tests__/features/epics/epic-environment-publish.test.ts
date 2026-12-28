@@ -303,6 +303,9 @@ describe('publicar', () => {
 
     it.each([
       ['usuário no lugar do banco', '{"connection":{"host":"postgres","user":"app"}}', 'tem uma conexão sem o nome do banco'],
+      ['rótulo da conexão', '{"postgres":{"name":"principal","host":"postgres","user":"app"}}', 'tem uma conexão sem o nome do banco'],
+      ['usuário na query por referência', 'APP_NAME=app\nTARGET="postgresql://postgres?user=${APP_NAME}"\n', 'depende de uma referência'],
+      ['mapa com etiqueta do YAML', 'connection: !Connection\n  host: postgres\n  database: app\n', 'cita o nome do banco da produção'],
       ['referência', 'APP_NAME=app\nPGDATABASE=${APP_NAME}\n', 'depende de uma referência'],
     ])('%s num secret bloqueia a revisão e, se mudar depois dela, o build', async (_, text, reason) => {
       const BLOCKED = expect.stringContaining(reason)
