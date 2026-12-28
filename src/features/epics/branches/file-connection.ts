@@ -214,9 +214,12 @@ function pairProblems(group: Group, key: string, value: string, marked: string, 
     return [...inline.fields.flatMap((pair) => citedBy(inline, pair, names)), ...open.fields.flatMap((pair) => (isOpen(open, pair, names) ? (["reference"] as const) : []))]
 }
 
+/** `postgresql://h/app;teste` numa diretiva: o `;` que sobrou é parte do nome (`;chave=valor` é outro campo). */
+const joinedName = (value: string) => value.replace(KNOWN_URI, (uri) => uri.replace(/\\?[;{}](?=[\w.-]+(?:\\?[;{}?]|$))/g, "-"))
+
 function citedBy(group: Group, { key, value }: Field, names: ProductionNames): FileProblem[] {
     const target = targetOf(group, key, names)
-    return target && cites(value, target.names) ? [target.user ? "user" : "name"] : []
+    return target && cites(group.proxy ? joinedName(value) : value, target.names) ? [target.user ? "user" : "name"] : []
 }
 
 /** O valor (com as referências marcadas) deixa em aberto o banco que o campo escolhe. */
@@ -414,12 +417,18 @@ const PROXY = /(?:^|[;{}])\s*(?:server_name|proxy_pass|reverse_proxy|ProxyPass|<
 /** Diretivas que passam uma variável adiante: o nome dela vem antes do valor. */
 const SETTER = /^(?:set|env|setenv|\w+_param)$/i
 
+/**
+ * Uma diretiva: o `;` e as chaves entre aspas ou depois de `\` são do argumento. A aspa que abre no meio da palavra só vale
+ * sem espaço até a que fecha, e nenhuma passa da linha: uma solta não pode esconder a diretiva seguinte.
+ */
+const STATEMENT = /(?:(?<![^\s;{}])(["'])(?:\\.|(?!\1)[^\\\r\n])*\1|(["'])(?:\\.|(?!\2)[^\\\s])*\2|\\.|[^;{}\r\n])+/g
+
 /** Nginx, Caddy, Apache e HAProxy: `diretiva argumentos`. */
 function proxyGroups(text: string): Group[] | null {
     // As chaves das referências não são blocos.
     const lines = markReferences(text.replace(/(^|\s)#.*$/gm, "$1"))
     if (!PROXY.test(lines)) return null
-    const fields = lines.split(/[;{}\r\n]+/).flatMap((statement): Field[] => {
+    const fields = (lines.match(STATEMENT) ?? []).flatMap((statement): Field[] => {
         const [directive = "", ...args] = statement.trim().split(/\s+/)
         // A linha inteira também: num bloco de script, os campos são `banco="x"`.
         const fields = [{ key: "", value: statement.trim() }, { key: directive, value: args.join(" ") }]

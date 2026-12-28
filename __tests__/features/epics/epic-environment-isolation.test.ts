@@ -654,6 +654,39 @@ describe('secrets e configs', () => {
       expect(mount(other)).toEqual([])
     })
 
+    it.each([
+      ['entre aspas', 'fastcgi_param MIGRATION_URL "postgresql://migrator@db/app;teste";'],
+      ['entre aspas simples', "fastcgi_param MIGRATION_URL 'postgresql://migrator@db/app;teste';"],
+      ['numa variável de banco', 'fastcgi_param DATABASE_URL "postgresql://migrator@db/app;teste";'],
+      ['depois de uma aspa escapada', 'fastcgi_param MIGRATION_URL "a\\" postgresql://migrator@db/app;teste";'],
+      ['escapado, numa variável de banco', 'fastcgi_param DATABASE_URL postgresql://migrator@db/app\\;teste;'],
+      ['escapado, sem aspas', 'fastcgi_param MIGRATION_URL postgresql://migrator@db/app\\;teste;'],
+      ['num script', 'content_by_lua_block { u="postgresql://migrator@db/app;teste" }'],
+      ['chave entre aspas', 'fastcgi_param MIGRATION_URL "postgresql://migrator@db/app{teste";'],
+    ])('o que faz parte do argumento do Nginx não encerra a diretiva: %s', (_, directive) => {
+      const conf = (value: string) => `server {\n  server_name teste.exemplo;\n  ${value}\n}\n`
+      expect(mount(conf(directive))).toEqual([])
+      expect(mount(conf(directive.replace(/app(?:\\?;|\{)teste/, 'app')))).toEqual([expect.stringContaining('Banco igual ao da produção em ')])
+    })
+
+    it.each([
+      ['aspa solta no meio da palavra', "set $a it's; URL set $b it's;"],
+      ['aspa sem par', 'set $a "x; URL'],
+      ['aspa que só fecha em outra linha', 'set $a "x;\n  URL\n  set $b y";'],
+      ['texto entre aspas antes', 'set $a "x;y"; URL set $b "z";'],
+      ['barra escapada antes do ponto e vírgula', 'set $a x\\\\; URL'],
+    ])('a diretiva seguinte continua conferida: %s', (_, text) => {
+      const conf = (name: string) => `server_name site;\n${text.replace('URL', `fastcgi_param U postgresql://migrator@db/${name};`)}\n`
+      expect(mount(conf('app'))).toEqual([expect.stringContaining('Banco igual ao da produção em ')])
+      expect(mount(conf('app_teste'))).toEqual([])
+    })
+
+    it('numa variável de banco, os campos e os nomes separados por ponto e vírgula continuam conferidos', () => {
+      for (const value of ['sqlserver://outro;database=app', 'app;outro', 'postgresql://outro/x;dbname=app', 'mysql://outro/app;ssl=true']) {
+        expect(mount(`server_name site;\nfastcgi_param DATABASE_URL "${value}";\n`)).toHaveLength(1)
+      }
+    })
+
     it('texto com muitas linhas em branco não é relido uma vez por linha', () => {
       const start = performance.now()
       expect(mount(`Aviso${'\n'.repeat(20_000)}fim`)).toEqual([])

@@ -316,11 +316,12 @@ describe('publicar', () => {
       ['TOML na linha continuada', 'toml', 'url = """postgresql://migrator@db/\\\n  app"""\n'],
       ['YAML com escape ao lado de uma chave com espaço', 'yml', '"log level": info\nurl: "postgresql://migrator@db/\\x61pp"\n'],
       ['Nginx que a passa adiante', 'conf', 'server {\n  server_name teste.exemplo;\n  location ~ \\.php$ {\n    fastcgi_param MIGRATION_URL postgresql://migrator@db/app;\n  }\n}\n'],
+      ['Nginx com ponto e vírgula entre aspas ao lado', 'conf', 'server {\n  server_name teste.exemplo;\n  fastcgi_param OUTRA_URL "postgresql://migrator@db/app;teste";\n  fastcgi_param MIGRATION_URL postgresql://migrator@db/app;\n}\n'],
     ])('URL com o banco da produção em %s bloqueia a revisão e o build', async (_, extension, text) => {
       const FILE = `/srv/env/migration.${extension}`
       compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: FILE, target: `/etc/app/migration.${extension}` }] } } }
       mounts = [FILE]
-      files = { [FILE]: text.replace(/pp(?=[";])/, 'pp_teste') }
+      files = { [FILE]: text.replace(/pp(?="|;\n)/, 'pp_teste') }
       expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([])
       await publish()
       files = { [FILE]: text }
