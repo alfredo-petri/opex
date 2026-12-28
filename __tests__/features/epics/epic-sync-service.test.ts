@@ -46,7 +46,8 @@ import { compareBranches } from '@/features/epics/server/branches/compare'
 import { reviewSync, startSync, SYNC_GRACE_MS } from '@/features/epics/server/branches/sync'
 import { reconcileOpenSyncs } from '@/features/epics/server/branches/sync-pull'
 import { getEpicBranches } from '@/features/epics/server/environment/view'
-import { sha, withBranchDefaults } from '../../helpers/epic-branches'
+import { telemetry } from '@/lib/telemetry/server'
+import { operationsOf, sha, withBranchDefaults } from '../../helpers/epic-branches'
 import { integrationOf, integrationScene } from '../../helpers/epic-integration'
 
 const syncs = EpicBranchSync as unknown as MemoryModel
@@ -187,4 +188,17 @@ describe('resposta perdida e reinício', () => {
     expect(syncs.docs[0]).toMatchObject({ status: 'done', resultSha: sha('merge') })
     expect(mocks.refs.writes()).toEqual([])
   })
+})
+
+it('telemetria: cada tentativa conta uma vez, com o próprio resultado e sem nomes', async () => {
+  telemetry.configure({ enabled: true, sampleRate: 1 })
+  telemetry.drain()
+  const { token } = await review()
+  mocks.refs.commit(REPO, 'main', sha('m3'))
+  await startSync(epicId, projectId, token, 'dono').catch(() => null)
+  await sync()
+  await compareBranches(epicId, projectId)
+  const batch = telemetry.drain()
+  expect(operationsOf(batch, 'epics.')).toMatchObject({ 'sync.run:error': 1, 'sync.run:ok': 1, 'branches.compare:ok': 1 })
+  for (const secret of [REPO, BRANCH, M2, epicId, projectId, 'dono']) expect(JSON.stringify(batch.rollups)).not.toContain(secret)
 })

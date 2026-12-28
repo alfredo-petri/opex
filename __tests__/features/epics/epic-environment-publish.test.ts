@@ -45,6 +45,8 @@ vi.mock('@/features/agentic/server/ports', async (original) => {
   const actual = await original<typeof import('@/features/agentic/server/ports')>()
   return { ...actual, waitForPreview: mocks.wait, allocateEnvironmentPort: (id: string, host: string, range: { min: number; max: number }) => actual.allocateEnvironmentPort(id, host, range, async () => false) }
 })
+// A tarefa já vem pelo id: achar pelo código é das outras ferramentas.
+vi.mock('@/features/opex-agent/server/tools/helpers', async () => ({ resolveTask: async (id: string) => ({ id }), taskRefSchema: (await import('zod')).z.string() }))
 vi.mock('@/features/github/client', async () => {
   mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
   return mocks.refs.clientMock()
@@ -68,7 +70,9 @@ import { activeOperations } from '@/features/epics/server/environment/state'
 import { stopEnvironment } from '@/features/epics/server/environment/teardown'
 import { revealEnvironmentVariable, saveEnvironmentVariables } from '@/features/epics/server/environment/variables'
 import { getEpicBranches } from '@/features/epics/server/environment/view'
-import { sha, withBranchDefaults } from '../../helpers/epic-branches'
+import { epicBranchConfirmedTools, epicBranchReadTools } from '@/features/opex-agent/server/tools/epic-branches'
+import { telemetry } from '@/lib/telemetry/server'
+import { operationsOf, sha, withBranchDefaults } from '../../helpers/epic-branches'
 import { integrationOf, integrationScene, mergeOf } from '../../helpers/epic-integration'
 
 process.env.INTEGRATIONS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
@@ -354,5 +358,81 @@ describe('encerrar', () => {
     await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
     await settle()
     expect(env().status).toBe('stopped')
+  })
+})
+
+describe('ferramentas do agente', () => {
+  const tool = (name: string) => [...epicBranchReadTools, ...epicBranchConfirmedTools].find((item) => item.name === name)!
+  const run = async (name: string, input: Record<string, unknown>, confirmed = false) =>
+    (await tool(name).execute({ epic: epicId, ...input } as never, { sessionId: 's1', actorId: 'dono', confirmed } as never)) as Record<string, unknown>
+
+  it('publica com o token da prévia e mostra a situação, sem valor de variável', async () => {
+    const { token } = await run('preview_epic_environment', { projectIds: [projectId] })
+    const result = await run('publish_epic_environment', { projectIds: [projectId], preview: token })
+    await settle()
+    const status = await run('get_epic_test_status', {})
+    expect(status).toMatchObject({ repos: [{ variablesConfigured: 1, environment: { running: { commit: X1.slice(0, 7) }, outdated: false } }] })
+    expect(JSON.stringify([result, status])).not.toContain('senha-de-teste')
+  })
+
+  it('serviço da produção: o card avisa e, sem confirmação, recusa', async () => {
+    await saveVariables({ MONGODB_URI: SECRET, S3_BUCKET: 'arquivos' })
+    const { token } = await run('preview_epic_environment', { projectIds: [projectId] })
+    const input = { epic: epicId, projectIds: [projectId], preview: token }
+    expect(await tool('publish_epic_environment').describeConfirmation!(input as never, {} as never)).toContain('S3_BUCKET')
+    await expect(run('publish_epic_environment', input)).rejects.toThrow('S3_BUCKET')
+    expect(env().attempt).toBeNull()
+    await run('publish_epic_environment', input, true)
+    await settle()
+    expect(env().status).toBe('running')
+  })
+
+  it('token velho pede outra prévia', async () => {
+    const { token } = await run('preview_epic_environment', { projectIds: [projectId] })
+    mocks.refs.commit(REPO, BRANCH, X2)
+    await expect(run('publish_epic_environment', { projectIds: [projectId], preview: token })).rejects.toThrow('preview_epic_environment')
+  })
+})
+
+describe('telemetria', () => {
+  beforeEach(() => {
+    telemetry.configure({ enabled: true, sampleRate: 1 })
+    telemetry.drain()
+  })
+
+  it('conta cada tentativa uma vez, com o resultado dela', async () => {
+    mocks.build.mockResolvedValueOnce({ exitCode: 1, outcomeUnknown: false })
+    await publish()
+    await settle()
+    expect(operationsOf(telemetry.drain(), 'epics.environment.')).toEqual({ 'publish:error': 1 })
+    await publish()
+    await settle()
+    await stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+    await settle()
+    expect(operationsOf(telemetry.drain(), 'epics.environment.')).toEqual({ 'publish:ok': 1, 'stop:ok': 1 })
+  })
+
+  it('publicação encerrada pela pessoa conta como cancelada, não como erro', async () => {
+    mocks.build.mockImplementation(({ signal, beforeStart }: { signal: AbortSignal; beforeStart?: () => Promise<void> }) =>
+      (async () => {
+        await beforeStart?.()
+        void stopEnvironment(epicId, projectId, { removeVolumes: false }, 'dono')
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+        return { exitCode: null, outcomeUnknown: false }
+      })())
+    await publish()
+    await settle()
+    expect(operationsOf(telemetry.drain(), 'epics.environment.')).toMatchObject({ 'publish:cancelled': 1 })
+  })
+
+  it('nenhum nome, endereço, commit ou id sai na coleta, e desligá-la não muda a publicação', async () => {
+    await publish()
+    await settle()
+    const raw = `${telemetry.render()}${JSON.stringify(telemetry.drain().rollups)}`
+    for (const secret of [BRANCH, REPO, X1, '10.0.0.1', epicId, projectId, String(env()._id), 'dono', 'senha-de-teste']) expect(raw).not.toContain(secret)
+    telemetry.configure({ enabled: false, sampleRate: 1 })
+    await publish()
+    await settle()
+    expect(env().status).toBe('running')
   })
 })

@@ -27,3 +27,15 @@ export function withBranchDefaults(syncModel: unknown, environmentModel: unknown
       holder: null, leaseUntil: null, buildSent: false, removeVolumes: false, ...doc,
     })
 }
+
+/** `operação:resultado → vezes` das operações com o prefixo. */
+export function operationsOf({ rollups }: { rollups: unknown }, prefix: string): Record<string, number> {
+  const result: Record<string, number> = {}
+  for (const item of rollups as { name?: string; operation?: string; outcome: string; count: number }[]) {
+    const name = String(item.name ?? item.operation)
+    if (!name.startsWith(prefix)) continue
+    const key = `${name.slice(prefix.length)}:${item.outcome}`
+    result[key] = (result[key] ?? 0) + item.count
+  }
+  return result
+}
