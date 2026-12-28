@@ -24,6 +24,8 @@ import { decryptVariables } from "./variables"
 /** O que o ambiente de teste do épico lê do Servidor do Opex (OPE-290). Os valores das variáveis nunca saem daqui. */
 
 const READ_TIMEOUT_MS = 60_000
+/** A leitura do Compose traz também o conteúdo dos arquivos conferidos. */
+const CONFIG_OUTPUT_MAX = 8_000_000
 
 export interface HostContext {
     centralId: string
@@ -177,8 +179,9 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
     const variables = fillVariables(decryptVariables(env), plan.previewHost, plan.port)
     const secret = environmentSecret(variables)
     if (secret.length > ENV_SECRET_MAX) return { blockers: ["As variáveis somam mais do que o servidor aceita de uma vez: reduza os valores."], shared: [] }
-    const result = await run(sha ? reviewConfigCommand(plan, sha) : worktreeConfigCommand(plan), READ_TIMEOUT_MS, { secretEnv: { [ENV_SECRET]: secret }, quiet: true, redactedAs: "conferir o isolamento do ambiente de teste" })
+    const result = await run(sha ? reviewConfigCommand(plan, sha) : worktreeConfigCommand(plan), READ_TIMEOUT_MS, { secretEnv: { [ENV_SECRET]: secret }, quiet: true, redactedAs: "conferir o isolamento do ambiente de teste", maxOutput: CONFIG_OUTPUT_MAX })
     if (result.exitCode !== 0) throw new DomainError(502, "Não foi possível ler a configuração do Compose no servidor. Tente de novo.", BRANCHES_ERROR.blocked)
+    if (result.truncated) return { blockers: ["Os arquivos que o Compose monta ou entrega por secrets e configs somam mais do que o Opex consegue conferir: monte só os necessários."], shared: [] }
     const read = parseConfigOutput(result.output)
     if (read.envFile !== "written") return { blockers: [ENV_FILE_PROBLEM[read.envFile]], shared: [] }
     if (!read.config) return { blockers: [`O Compose recusou a configuração: ${hideValues(read.error ?? "", variables).slice(0, 300)}`], shared: [] }
@@ -190,6 +193,7 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
         worktreePath: read.dir,
         links: read.links,
         files: read.files,
+        mounts: read.mounts,
         port: plan.port,
         production: production.running,
         productionFiles: production.files,

@@ -53,6 +53,8 @@ export interface IsolationInput {
     links: WorktreeLinks
     /** Texto dos arquivos do worktree que o Compose entrega por `secrets` e `configs`, pelo caminho. Fora daqui = não deu para ler. */
     files: Readonly<Record<string, string>>
+    /** Pastas e arquivos do worktree montados por bind, com o que não deu para ler em cada um. O texto do resto está em `files`. Fora daqui = não conferido. */
+    mounts: Readonly<Record<string, readonly string[]>>
     port: number
     /** Containers da produção. Cada um mostra o próprio banco ou declara que não usa: o de um não vale pelo outro. Vazio = produção não encontrada. */
     production: readonly ProductionContainer[]
@@ -205,6 +207,8 @@ function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationCon
 const CONTENT_URI = /[a-z][a-z+]*:\/\/[^\s"'`<>]+/gi
 
 interface FileText {
+    /** Página, estilo ou documentação: só uma URI de banco conta, porque o nome solto (`<div id="app">`) é texto. */
+    page?: boolean
     label: string
     text: string
 }
@@ -242,6 +246,22 @@ function composeFiles({ config, fileEnv, links, files }: IsolationInput, root: s
     }
 }
 
+/** O que os serviços montam do worktree por bind: a conexão pode estar num arquivo de lá, como a de um migrador. */
+function mountedFiles({ config, links, files, mounts }: IsolationInput, root: string): { blockers: string[]; texts: FileText[] } {
+    const shown = (path: string) => path.slice(root.length + 1) || "a raiz do projeto"
+    const sources = Object.entries(config.services ?? {}).flatMap(([service, { volumes }]) => (volumes ?? []).flatMap(({ type, source = "" }) => (type === "bind" && staysInside(source, root, links) ? [{ service, source }] : [])))
+    const paths = new Set(sources.flatMap(({ source }) => Object.keys(files).filter((path) => path === source || path.startsWith(`${source}/`))))
+    return {
+        blockers: sources.flatMap(({ service, source }) => {
+            const unread = Object.hasOwn(mounts, source) ? mounts[source]! : [source]
+            if (!unread.length) return []
+            const names = `${unread.slice(0, 3).map(shown).join(", ")}${unread.length > 3 ? ` e mais ${unread.length - 3}` : ""}`
+            return [`O serviço ${service} monta ${shown(source)}, e não foi possível conferir a conexão em ${names} (arquivo binário, maior que 64 KB, sem permissão ou pasta com mais de 500 arquivos). Monte só os arquivos de texto necessários e entregue a conexão por uma variável do ambiente de teste ou por secrets ou configs.`]
+        }),
+        texts: [...paths].map((path) => ({ label: `arquivo ${shown(path)}`, text: plainText(files[path]!), page: /\.(?:html?|css|svg|md)$/i.test(path) })),
+    }
+}
+
 /** Variáveis de cada serviço ao rodar e ao construir: o Dockerfile pode usar o banco já no build, como numa migração. */
 export const composeEnvs = (config: IsolationConfig) => {
     const services = Object.values(config.services ?? {})
@@ -274,15 +294,16 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
         if (problem) blockers.push(problem)
     }
 
-    const files = composeFiles(input, root)
-    blockers.push(...files.blockers)
+    const delivered = composeFiles(input, root)
+    const mounted = mountedFiles(input, root)
+    blockers.push(...delivered.blockers, ...mounted.blockers)
+    const texts = [...delivered.texts, ...mounted.texts]
 
     const { runtime, build: buildArgs } = composeEnvs(config)
     const environments = [input.fileEnv, ...runtime]
-    const databases = [
-        ...environments.flatMap((env) => databasesOf(env, databaseKeys)),
-        ...files.texts.flatMap(({ label, text }) => fileEnvs(text).flatMap((env) => databasesOf(env, databaseKeys)).map((item) => ({ ...item, key: label }))),
-    ]
+    const inTexts = (items: readonly FileText[]) => items.flatMap(({ label, text }) => fileEnvs(text).flatMap((env) => databasesOf(env, databaseKeys)).map((item) => ({ ...item, key: label })))
+    const declared = [...environments.flatMap((env) => databasesOf(env, databaseKeys)), ...inTexts(delivered.texts)]
+    const databases = [...declared, ...inTexts(mounted.texts)]
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
     const productionEnvs = [...production.map((container) => container.env), ...productionFiles]
     const known = productionEnvs.flatMap((env) => databasesOf(env, databaseKeys))
@@ -301,7 +322,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     const ofRedis = (item: Database) => item.kind === "redis" || /redis|valkey/i.test(item.key)
     const names: ProductionNames = { databases: new Set(known.filter((item) => item.name && !ofRedis(item)).map((item) => item.name)), redisIndexes: new Set(known.filter(ofRedis).map((item) => item.name)), marked: databaseKeys }
-    const found = files.texts.filter(({ label }) => !same.includes(label)).map(({ label, text }) => ({ label, problem: fileProblem(text, names) }))
+    const found = texts.filter(({ label, page }) => !page && !same.includes(label)).map(({ label, text }) => ({ label, problem: fileProblem(text, names) }))
     const filesWith = (problem: FileProblem) => unique(found.filter((item) => item.problem === problem).map((item) => item.label))
     const cited = filesWith("name")
     if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, use um arquivo em JSON, YAML ou CHAVE=valor, em que o Opex distingue o campo do banco, ou uma variável do ambiente de teste.`)
@@ -309,7 +330,8 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (byUser.length) blockers.push(`O conteúdo de ${byUser.join(", ")} tem uma conexão sem o nome do banco, e nela o Postgres usa o nome do usuário, que é igual ao do banco da produção: informe o banco de teste no arquivo, em database (ou PGDATABASE). Só name não basta: pode ser o rótulo da conexão.`)
     const open = filesWith("reference")
     if (open.length) blockers.push(`O banco em ${open.join(", ")} depende de uma referência (como \${VARIAVEL}) ou de uma etiqueta do YAML, que o Opex não resolve e pode levar ao da produção: escreva no arquivo o nome do banco de teste, em database (ou PGDATABASE) ou na URL.`)
-    if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
+    // Uma URI num arquivo montado pode ser só um exemplo: não diz qual banco o serviço usa.
+    if (!declared.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
     if (!production.length) {
         // Os arquivos não bastam: podem ter mudado depois que a produção subiu.
         if (!input.noProduction) blockers.push('Nenhum container da produção foi encontrado, e não dá para confirmar o banco que ela usa: vincule a produção em Ambientes ou marque "Este projeto não tem produção".')

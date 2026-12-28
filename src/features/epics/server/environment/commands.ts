@@ -72,6 +72,8 @@ const DIR_MARK = "@@opex-dir "
 const ENV_MARK = "@@opex-env "
 const LINK_MARK = "@@opex-link "
 const FILE_MARK = "@@opex-file "
+const MOUNT_MARK = "@@opex-mount "
+const UNREAD_MARK = "@@opex-unread "
 const ERROR_MARK = "@@opex-compose-error"
 
 /**
@@ -96,8 +98,30 @@ const FILE_MAX = 65_536
  */
 const FILE_CONTENTS = `root=$(pwd -P) && printf '%s\\n' "$config" | sed -n 's/^ *"file": "\\(.*\\)",\\{0,1\\}$/\\1/p' | sort -u | while IFS= read -r file; do real=$(realpath -e -- "$file" 2>/dev/null) || continue; case "$real" in "$root"/*) ;; *) continue ;; esac; if [ -f "$real" ] && [ "$(wc -c < "$real")" -le ${FILE_MAX} ]; then printf '${FILE_MARK}%s\\t%s\\n' "$file" "$(base64 -w0 < "$real")"; fi; done`
 
+/** Arquivos lidos por pasta montada. Acima disto, a pasta conta como não conferida. */
+const MOUNT_FILES_MAX = 500
+
+/**
+ * O mesmo para o que os serviços montam por bind: o arquivo, ou todos os da pasta. A marca do `source` diz que ele foi
+ * conferido (inclusive o que não existe, que o Docker cria vazio); sem ela, a publicação para. Numa pasta, o binário (tem
+ * byte nulo e não é UTF-16) não é configuração e fica de fora; os links não são seguidos, porque valem dentro do container.
+ */
+const MOUNT_CONTENTS = [
+    `root=$(pwd -P) && printf '%s\\n' "$config" | sed -n 's/^ *"source": "\\(\\/.*\\)",\\{0,1\\}$/\\1/p' | sort -u | while IFS= read -r source; do real=$(realpath -m -- "$source") || continue`,
+    `case "$real/" in "$root"/*) ;; *) continue ;; esac`,
+    `printf '${MOUNT_MARK}%s\\n' "$source"`,
+    `[ -e "$real" ] || continue`,
+    `count=$(find "$real" -path "$real/.git" -prune -o ! -type d ! -type l -printf x 2>/dev/null) && [ "\${#count}" -le ${MOUNT_FILES_MAX} ] || { printf '${UNREAD_MARK}%s\\n' "$source"; continue; }`,
+    `find "$real" -path "$real/.git" -prune -o ! -type d ! -type l -print0 | while IFS= read -r -d '' file; do name=$source\${file#"$real"}`,
+    `case "$name" in *[[:cntrl:]]*) printf '${UNREAD_MARK}%s\\n' "$source"; continue ;; esac`,
+    `if [ -f "$file" ] && [ -r "$file" ]; then if [ -d "$real" ] && [ "$(tr -d '\\000' < "$file" | wc -c)" -ne "$(wc -c < "$file")" ]; then case "$(head -c 2 < "$file" | od -An -tx1 | tr -d ' ')" in fffe | feff) ;; *) continue ;; esac; elif [ "$(wc -c < "$file")" -le ${FILE_MAX} ]; then printf '${FILE_MARK}%s\\t%s\\n' "$name" "$(base64 -w0 < "$file")"; continue; fi; fi`,
+    `printf '${UNREAD_MARK}%s\\n' "$name"`,
+    "done",
+    "done",
+].join("; ")
+
 /** A configuração final do Compose traz os valores das variáveis: só roda pelo executor SSH, que não guarda a saída. */
-const configSteps = (plan: EnvironmentPlan) => `echo "${DIR_MARK}$(pwd)" && ${linksCommand} && errors=$(mktemp) && if config=$(${compose(plan, "config --format json")} 2>"$errors"); then ${FILE_CONTENTS}; printf '%s\\n' "$config"; else echo "${ERROR_MARK}"; tail -n 3 "$errors"; fi; rm -f "$errors"`
+const configSteps = (plan: EnvironmentPlan) => `echo "${DIR_MARK}$(pwd)" && ${linksCommand} && errors=$(mktemp) && if config=$(${compose(plan, "config --format json")} 2>"$errors"); then ${FILE_CONTENTS}; ${MOUNT_CONTENTS}; printf '%s\\n' "$config"; else echo "${ERROR_MARK}"; tail -n 3 "$errors"; fi; rm -f "$errors"`
 
 /** Lê a configuração do commit numa pasta temporária, sem tocar no worktree da versão no ar. */
 export const reviewConfigCommand = (plan: EnvironmentPlan, sha: string) =>
@@ -111,8 +135,10 @@ export interface ConfigRead {
     dir: string
     envFile: "written" | keyof typeof ENV_FILE_PROBLEM
     links: WorktreeLinks
-    /** Texto dos arquivos de `secrets` e `configs`, pelo caminho. Sem o que não é texto. */
+    /** Texto dos arquivos de `secrets`, `configs` e binds, pelo caminho. Sem o que não é texto. */
     files: Record<string, string>
+    /** O que cada bind tem e não deu para ler. */
+    mounts: Record<string, string[]>
     config: IsolationConfig | null
     /** Texto do Compose quando a configuração não vale. */
     error: string | null
@@ -141,12 +167,20 @@ const parseFiles = (lines: readonly string[]): Record<string, string> =>
         }),
     )
 
+const parseMounts = (lines: readonly string[], files: Readonly<Record<string, string>>): Record<string, string[]> => {
+    const marked = (mark: string) => lines.flatMap((line) => (line.startsWith(mark) ? [line.slice(mark.length).split("\t")[0]!] : []))
+    // O que veio, mas não é texto, também não foi conferido.
+    const unread = [...new Set([...marked(UNREAD_MARK), ...marked(FILE_MARK).filter((path) => !Object.hasOwn(files, path))])]
+    return Object.fromEntries(marked(MOUNT_MARK).map((source) => [source, unread.filter((path) => path === source || path.startsWith(`${source}/`))]))
+}
+
 export function parseConfigOutput(output: string): ConfigRead {
     const lines = output.split(/\r?\n/)
     const after = (mark: string) => lines.find((line) => line.startsWith(mark))?.slice(mark.length).trim() ?? ""
     const state = after(ENV_MARK)
     const envFile: ConfigRead["envFile"] = state === "written" || state === "committed" ? state : "exposed"
-    const read = { dir: after(DIR_MARK), envFile, links: parseLinks(lines), files: parseFiles(lines) }
+    const files = parseFiles(lines)
+    const read = { dir: after(DIR_MARK), envFile, links: parseLinks(lines), files, mounts: parseMounts(lines, files) }
     if (envFile !== "written") return { ...read, config: null, error: null }
     const failed = lines.indexOf(ERROR_MARK)
     if (failed >= 0) return { ...read, config: null, error: lines.slice(failed + 1).join(" ").trim() || "erro sem detalhes" }

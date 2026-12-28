@@ -103,6 +103,8 @@ let created = ''
 let compose: Record<string, unknown> = {}
 /** Arquivos de `secrets` lidos no servidor. */
 let files: Record<string, string> = {}
+let mounts: string[] = []
+let truncated = false
 /** Containers no ar a partir do checkout da central. */
 let checkout: Containers = []
 
@@ -155,9 +157,11 @@ beforeEach(async () => {
   created = '2026-01-01T00:00:00Z'
   compose = { services: { app: { environment: {} } } }
   files = {}
+  mounts = []
+  truncated = false
   checkout = [{ service: 'app', env: { MONGODB_URI: 'mongodb://mongodb:27017/app', S3_BUCKET: 'arquivos' } }]
   mocks.host.mockImplementation(async (command: string) => {
-    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env written\n@@opex-dir /srv/env\n${Object.entries(files).map(([file, text]) => `@@opex-file ${file}\t${Buffer.from(text).toString('base64')}\n`).join('')}${JSON.stringify(compose)}` }
+    if (command.includes('config --format json')) return { exitCode: 0, ...(truncated ? { truncated } : {}), output: `@@opex-env written\n@@opex-dir /srv/env\n${mounts.map((source) => `@@opex-mount ${source}\n`).join('')}${Object.entries(files).map(([file, text]) => `@@opex-file ${file}\t${Buffer.from(text).toString('base64')}\n`).join('')}${JSON.stringify(compose)}` }
     if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
     if (command.includes('@@opex-containers-end')) return { exitCode: 0, output: containersOutput(checkout) }
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
@@ -250,6 +254,47 @@ describe('publicar', () => {
     expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('REDIS_URL depende do cliente') })
     expect(mocks.build).not.toHaveBeenCalled()
     expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain('REDIS_URL depende do cliente')
+  })
+
+  describe('configuração montada por bind, com a variável de teste certa', () => {
+    const FILE = '/srv/env/migration.yml'
+    beforeEach(async () => {
+      await saveVariables({ MONGODB_URI: SECRET })
+      compose = { services: { app: { environment: { MONGODB_URI: SECRET }, volumes: [{ type: 'bind', source: FILE }] } } }
+      mounts = [FILE]
+    })
+    const production: [string, string][] = [
+      ['banco da produção', 'host: mongodb\ndatabase: app\n'],
+      ['etiqueta com URL de documentação', "database: !env {variable: APP_NAME, docs: 'https://docs.example.org/config'}\n"],
+    ]
+
+    it.each(production)('bloqueia a revisão e, se mudar depois dela, o build: %s', async (_, text) => {
+      const PROBLEM = expect.stringContaining('arquivo migration.yml')
+      files = { [FILE]: 'host: mongodb\ndatabase: app_teste\n' }
+      await publish()
+      files = { [FILE]: text }
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: PROBLEM })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([PROBLEM])
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('com o banco de teste publica', async () => {
+      files = { [FILE]: 'host: mongodb\ndatabase: app_teste\n' }
+      await publish()
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'running' })
+    })
+
+    it('leitura cortada pelo tamanho ou sem o arquivo conferido bloqueia', async () => {
+      truncated = true
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('somam mais do que o Opex consegue conferir')])
+      expect(mocks.host.mock.calls.find(([command]) => String(command).includes('config --format json') && String(command).includes('archive'))).toContainEqual(expect.objectContaining({ maxOutput: 8_000_000 }))
+      truncated = false
+      mounts = []
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('não foi possível conferir a conexão em migration.yml')])
+    })
   })
 
   describe('conexão entregue por secret do Compose, com a variável de teste certa', () => {

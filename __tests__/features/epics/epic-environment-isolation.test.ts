@@ -6,10 +6,12 @@ import { checkIsolation, databasesOf, type IsolationConfig, type IsolationInput 
 const PROD = { MONGODB_URI: 'mongodb://u:segredo@mongodb:27017/app?authSource=admin', S3_BUCKET: 'arquivos', PORT: '3000' }
 const config = (service: NonNullable<IsolationConfig['services']>[string] = {}, volumes?: IsolationConfig['volumes']): IsolationConfig => ({ services: { app: { ports: [{ published: '3170' }], ...service } }, volumes })
 type Fields = Partial<Omit<IsolationInput, 'production'>> & { production?: Record<string, string>[] }
+/** Por padrão, tudo que é montado por bind foi conferido no servidor. */
+const allRead = (value: IsolationConfig) => Object.fromEntries(Object.values(value.services ?? {}).flatMap(({ volumes = [] }) => (volumes ?? []).map(({ source = '' }) => [source, [] as string[]])))
 /** `production`: as variáveis de cada container. */
 const check = ({ production = [PROD], ...fields }: Fields = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, files: {}, port: 3170, production: production.map((env, index) => ({ name: `servico-${index} de app`, env })), productionFiles: [],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, files: {}, mounts: allRead(fields.config ?? {}), port: 3170, production: production.map((env, index) => ({ name: `servico-${index} de app`, env })), productionFiles: [],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -417,6 +419,13 @@ describe('secrets e configs', () => {
       ['lista com etiqueta do YAML', 'mongo:\n  name: !Join ["", [ap, p]]\n'],
       ['mapa com etiqueta do YAML', 'database: !Escolher\n  partes: [ap, p]\n'],
       ['name montado por etiqueta', 'conexao:\n  host: h\n  name: !Join ["", [ap, p]]\n'],
+      ['etiqueta com URL de documentação', "database: !env {variable: APP_NAME, docs: 'https://docs.example.org/config'}\n"],
+      ['etiqueta só com database', 'database: !env {database: APP_NAME}\n'],
+      ['etiqueta com URI de banco num detalhe', "database: !env {schema: 'postgres://h/app_teste'}\n"],
+      ['etiqueta com URL da web em url', "database: !env {url: 'https://docs.example.org/config'}\n"],
+      ['etiqueta com URI de banco num campo auxiliar', "database: !env {variable: APP_NAME, exemplo: 'postgres://h/app_teste'}\n"],
+      ['etiqueta com banco num campo auxiliar', 'database: !env {variable: APP_NAME, database: app_teste, host: h}\n'],
+      ['etiqueta com o acompanhamento em outro nível', "database: !env {variable: APP_NAME, extra: {host: h, database: app_teste}}\n"],
       ['etiqueta dentro de outra', 'conexao: !Connection\n  host: h\n  database: !env APP_NAME\n'],
       ['etiqueta reaproveitada', 'nome: &n !env APP_NAME\nmongo:\n  name: *n\n'],
       ['etiqueta do Python', 'database: !!python/object/apply:os.getenv [APP_NAME]\n'],
@@ -451,6 +460,7 @@ describe('secrets e configs', () => {
       ['mapa etiquetado com o banco na URL', 'database: !Connection\n  url: postgres://h/app_teste\n'],
       ['referência numa lista com etiqueta', 'titulo: !Join ["${SITE}", novo]\n'],
       ['mapa etiquetado com o banco de teste', 'postgres: !Connection\n  host: !env H\n  user: !env U\n  database: app_teste\n'],
+      ['mapa etiquetado com detalhes da conexão', 'database: !Connection\n  driver: pg\n  host: h\n  database: app_teste\n  sslmode: require\n  pool_size: 5\n'],
       ['etiqueta em campo que não escolhe banco', 'titulo: !Join ["", [site, novo]]\nidioma: !env IDIOMA\n'],
       ['campo que não escolhe banco', 'TEMA=${TEMA}\nSITE=https://${DOMINIO}/app\n'],
       ['log do Nginx', 'log_format j \'{"user":"$remote_user","host":"$host"}\';\nserver { server_name $host; location / { proxy_pass http://b; } }'],
@@ -518,6 +528,50 @@ describe('secrets e configs', () => {
     it('serviço do Postgres e arquivo que não pôde ser lido bloqueiam', () => {
       expect(content('PGSERVICE=principal')).toEqual([expect.stringContaining('secret uri vem do arquivo de serviços')])
       expect(secret({ file: FILE })).toEqual([expect.stringContaining('O secret uri do serviço app não pôde ser lido')])
+    })
+  })
+
+  describe('arquivo montado por bind', () => {
+    const DIR = '/srv/env/teste'
+    const FILE = `${DIR}/migration.yml`
+    const mount = (text: string, { source = FILE, path = FILE, ...fields }: Fields & { source?: string; path?: string } = {}) =>
+      check({ config: config({ volumes: [{ type: 'bind', source }] }), files: { [path]: text }, ...fields }).blockers
+
+    it.each([
+      ['campo', 'database: app\nhost: h\n', 'O conteúdo de arquivo teste/migration.yml cita o nome do banco da produção'],
+      ['URI', 'url: mongodb://u:segredo@h/app\n', 'Banco igual ao da produção em arquivo teste/migration.yml'],
+      ['referência', 'database: ${APP_NAME}\n', 'O banco em arquivo teste/migration.yml depende de uma referência'],
+      ['etiqueta', "database: !env {variable: APP_NAME, docs: 'https://docs.example.org/config'}\n", 'O banco em arquivo teste/migration.yml depende de uma referência'],
+    ])('com a conexão da produção bloqueia, sozinho ou numa pasta: %s', (_, text, problem) => {
+      for (const source of [FILE, DIR, '/srv/env']) {
+        const blockers = mount(text, { source })
+        expect(blockers).toEqual([expect.stringContaining(problem)])
+        expect(blockers[0]).not.toMatch(/segredo|\/srv\//)
+      }
+    })
+
+    it('com o banco de teste, sem banco ou fora do que é montado passa', () => {
+      expect(mount('database: app_teste\nhost: h\n')).toEqual([])
+      expect(mount('server { listen 80; server_name app; location / { proxy_pass http://backend; } }')).toEqual([])
+      expect(mount('database: app\n', { path: '/srv/env/teste/migration.yml.antigo' })).toEqual([])
+      expect(mount('database: app\n', { source: DIR, path: '/srv/env/teste-2/x.yml' })).toEqual([])
+    })
+
+    it('página só conta pela URI de banco', () => {
+      expect(mount('<div id="app">app</div>', { source: DIR, path: `${DIR}/index.html` })).toEqual([])
+      expect(mount('<p>mongodb://h/app</p>', { source: DIR, path: `${DIR}/index.html` })).toEqual([expect.stringContaining('Banco igual ao da produção')])
+      expect(mount('<div id="app">app</div>', { source: DIR, path: `${DIR}/index.tpl` })).toEqual([expect.stringContaining('cita o nome do banco')])
+    })
+
+    it('o que não foi conferido bloqueia com orientação', () => {
+      const blockers = mount('', { source: DIR, mounts: { [DIR]: ['a', 'b', 'c', 'd'].map((name) => `${DIR}/${name}`) } })
+      expect(blockers).toEqual([expect.stringMatching(/O serviço app monta teste, .*teste\/a, teste\/b, teste\/c e mais 1 .*secrets ou configs/)])
+      expect(mount('', { mounts: {} })).toEqual([expect.stringContaining('não foi possível conferir a conexão em teste/migration.yml')])
+      expect(mount('', { source: '/srv/env', mounts: {} })).toEqual([expect.stringContaining('monta a raiz do projeto')])
+    })
+
+    it('URI num arquivo montado não vale como banco do ambiente', () => {
+      expect(mount('url: mongodb://h/app_teste\n', { fileEnv: {} })).toEqual([expect.stringContaining('Nenhuma variável de banco')])
     })
   })
 

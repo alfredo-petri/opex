@@ -272,9 +272,34 @@ function jsonGroups(text: string): Group[] | null {
 const STANDARD_TAG = /^(?:!|tag:yaml\.org,2002:(?:str|int|float|bool|null|map|seq|set|omap|pairs|timestamp|merge))$/
 const isCustom = (node: unknown): node is Node => isNode(node) && Boolean(node.tag) && !STANDARD_TAG.test(node.tag!)
 
+/** Campos de uma conexão que não a levam a outro lugar. */
+const DETAIL_WORD = /^(?:driver|dialect|adapter|client|engine|scheme|protocol|schema|charset|encoding|sslmode|options|params)$/
+
+/**
+ * O mapa etiquetado é uma conexão que diz o banco? Só com campos conhecidos de conexão: qualquer outro (`variable`, `docs`)
+ * pode ser de onde a etiqueta tira o nome, e o resto seria só acompanhamento.
+ */
+function statesDatabase(value: unknown): boolean {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false
+    const fields = Object.entries(value).map(([key, item]: [string, unknown]) => ({ key, item, last: wordsOf(key).at(-1) ?? "" }))
+    const isPart = ({ key, item }: (typeof fields)[number]) => partOf(key) !== null && item !== null && typeof item !== "object"
+    const known = fields.every((field) => {
+        const detail = DETAIL_WORD.test(field.last) || wordsOf(field.key).some((word) => TUNING_WORD.test(word))
+        return detail || ((field.item === null || typeof field.item !== "object") && (isPart(field) || namesDatabase(field.key) || ADDRESS_WORD.test(field.last) || field.item === null))
+    })
+    return (
+        known &&
+        fields.some(({ key, item, last }) => {
+            if (item === null || typeof item === "object" || EMPTY.test(String(item))) return false
+            if (namesDatabase(key)) return fields.some(isPart)
+            return ADDRESS_WORD.test(last) && CONNECTION.test(String(item)) && ADDRESS_WITH_NAME.test(String(item))
+        })
+    )
+}
+
 /**
  * O que uma etiqueta própria (`!Connection`, `!Join`) pode esconder; os campos de dentro são lidos à parte, como os outros.
- * Num campo de banco, uma lista ou um mapa que não diz o nome dele conta como referência.
+ * Num campo de banco, a lista e o mapa que não é claramente uma conexão com o nome do banco contam como referência.
  */
 function taggedGroups(document: Document.Parsed): Group[] {
     const groups: Group[] = []
@@ -287,7 +312,7 @@ function taggedGroups(document: Document.Parsed): Group[] {
             if (!isCollection(node)) return
             // `!Connection [servidor, banco]`: a posição não diz qual é o banco.
             if (isSeq(node)) groups.push({ path: ["database"], fields: node.items.flatMap((item) => (isScalar(item) && !REFERENCE.test(String(item.value)) ? [{ key: "", value: String(item.value) }] : [])) })
-            if (groupsOf(value as object, []).some((group) => group.fields.some((field) => !EMPTY.test(field.value) && (namesDatabase(field.key) || ADDRESS_WITH_NAME.test(field.value))))) return
+            if (statesDatabase(value)) return
             const pairs = ancestors.filter(isPair)
             const parent = ancestors.filter(isMap).at(-1)
             const beside = (parent?.items ?? []).flatMap((pair) => (isScalar(pair.value) ? [{ key: String(pair.key), value: String(pair.value.value) }] : []))
