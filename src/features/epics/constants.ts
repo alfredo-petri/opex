@@ -44,6 +44,7 @@ export const EPIC_ERROR = {
     taskBlocked: "TASK_BLOCKED",
     rootColumn: "EPIC_ROOT_COLUMN",
     rootHasChildren: "EPIC_HAS_CHILDREN",
+    rootHasEnvironment: "EPIC_HAS_ENVIRONMENT",
     notFound: "EPIC_NOT_FOUND",
     notActive: "EPIC_NOT_ACTIVE",
     childInvalid: "EPIC_CHILD_INVALID",

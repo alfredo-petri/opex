@@ -1,7 +1,8 @@
+import { DomainError } from "@/lib/api/route"
 import { dbConnect } from "@/lib/db"
 import { EpicBranchSync, EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from "@/lib/db/models/EpicBranches"
 import { Project } from "@/lib/db/models/Project"
-import { ENVIRONMENT_STATUS_LABELS, environmentUrl, isEnvironmentBusy, isOutdated } from "../../branches/rules"
+import { BRANCHES_ERROR, ENVIRONMENT_STATUS_LABELS, environmentUrl, isEnvironmentBusy, isOutdated } from "../../branches/rules"
 import type { EnvironmentVersionDto, EpicBranchesDto, EpicEnvironmentDto } from "../../branches/types"
 import { toSyncDto } from "../branches/sync"
 import { isolationBlocker } from "../integration/compatibility"
@@ -28,6 +29,14 @@ export const toEnvironmentDto = (env: IEpicEnvironment): EpicEnvironmentDto => (
     message: env.message,
     updatedAt: new Date(env.updatedAt).toISOString(),
 })
+
+/** Dono dos builds deste ambiente em `agentic_builds`. */
+export async function environmentIdOf(epicId: string, projectId: string): Promise<string> {
+    await dbConnect()
+    const env = await EpicEnvironment.findOne({ epicId, projectId }).select({ _id: 1 }).lean()
+    if (!env) throw new DomainError(404, "O ambiente de teste ainda não foi publicado", BRANCHES_ERROR.notFound)
+    return String(env._id)
+}
 
 export async function getEpicBranches(epicId: string): Promise<EpicBranchesDto> {
     await dbConnect()
