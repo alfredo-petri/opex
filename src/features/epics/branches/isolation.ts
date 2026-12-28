@@ -1,6 +1,6 @@
 import { posix } from "node:path"
 import { parseEnvText } from "@/features/environments/env-import"
-import { fileProblem, type FileProblem, type ProductionNames } from "./file-connection"
+import { fileProblem, fileUris, type FileProblem, type ProductionNames } from "./file-connection"
 
 /**
  * Isolamento do ambiente de teste do épico (OPE-290): compara a configuração final do Compose com a produção. Módulo
@@ -217,13 +217,15 @@ interface FileText {
     plain?: boolean
     label: string
     text: string
+    /** Como está no arquivo: só o leitor do formato desfaz os escapes sem estragar as aspas. */
+    raw: string
 }
 
 /** O JSON pode escrever `/` como `\/` e qualquer letra como `\uXXXX`. */
 const plainText = (text: string) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16))).replaceAll("\\/", "/")
 
-/** Conexões do arquivo: as linhas `CHAVE=valor` e as URIs em qualquer formato. */
-const fileEnvs = (text: string): Env[] => [Object.fromEntries(parseEnvText(text).entries.map((item) => [item.key, item.value])), ...(text.match(CONTENT_URI) ?? []).map((uri) => ({ uri }))]
+/** Conexões do arquivo: as linhas `CHAVE=valor` e as URIs, no texto de qualquer formato e nos valores dos que o Opex lê. */
+const fileEnvs = ({ text, raw, page }: FileText): Env[] => [Object.fromEntries(parseEnvText(text).entries.map((item) => [item.key, item.value])), ...[...(text.match(CONTENT_URI) ?? []), ...fileUris(raw, page)].map((uri) => ({ uri }))]
 
 /** `secrets` e `configs` dos serviços: a conexão pode vir do arquivo, com a variável de banco apontando para o teste. */
 function composeFiles({ config, fileEnv, links, files }: IsolationInput, root: string): { blockers: string[]; texts: FileText[] } {
@@ -247,7 +249,7 @@ function composeFiles({ config, fileEnv, links, files }: IsolationInput, root: s
         }),
         texts: refs.flatMap(({ label, origin }) => {
             const text = origin?.content ?? (origin?.file && Object.hasOwn(files, origin.file) ? files[origin.file] : undefined)
-            return text === undefined ? [] : [{ label, text: plainText(text) }]
+            return text === undefined ? [] : [{ label, text: plainText(text), raw: text }]
         }),
     }
 }
@@ -320,7 +322,7 @@ function mountedFiles({ config, links, files, mounts, mountLinks }: IsolationInp
             if (!unread.length) return []
             return [`O serviço ${service} monta ${shown(source)}, e não foi possível conferir a conexão em ${listed(unread)} (arquivo binário, maior que 64 KB, sem permissão ou pasta com mais de 500 arquivos). Monte só os arquivos de texto necessários e entregue a conexão por uma variável do ambiente de teste ou por secrets ou configs.`]
         })],
-        texts: [...paths].map((path) => ({ label: `arquivo ${shown(path)}`, text: plainText(files[path]!), page: PAGE.test(path), plain: !isPage(path) })),
+        texts: [...paths].map((path) => ({ label: `arquivo ${shown(path)}`, text: plainText(files[path]!), raw: files[path]!, page: PAGE.test(path), plain: !isPage(path) })),
     }
 }
 
@@ -363,7 +365,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
 
     const { runtime, build: buildArgs } = composeEnvs(config)
     const environments = [input.fileEnv, ...runtime]
-    const inTexts = (items: readonly FileText[]) => items.flatMap(({ label, text }) => fileEnvs(text).flatMap((env) => databasesOf(env, databaseKeys)).map((item) => ({ ...item, key: label })))
+    const inTexts = (items: readonly FileText[]) => items.flatMap((item) => fileEnvs(item).flatMap((env) => databasesOf(env, databaseKeys)).map((database) => ({ ...database, key: item.label })))
     const declared = [...environments.flatMap((env) => databasesOf(env, databaseKeys)), ...inTexts(delivered.texts)]
     const databases = [...declared, ...inTexts(mounted.texts)]
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
@@ -384,7 +386,8 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     const ofRedis = (item: Database) => item.kind === "redis" || /redis|valkey/i.test(item.key)
     const names: ProductionNames = { databases: new Set(known.filter((item) => item.name && !ofRedis(item)).map((item) => item.name)), redisIndexes: new Set(known.filter(ofRedis).map((item) => item.name)), marked: databaseKeys }
-    const found = texts.filter(({ label }) => !same.includes(label)).map(({ label, text, page, plain }) => ({ label, problem: (page ? fileProblem(text, names, true) : null) ?? (page && !plain ? null : fileProblem(text, names)) }))
+    const problemIn = (text: string, { page, plain }: FileText) => (page ? fileProblem(text, names, true) : null) ?? (page && !plain ? null : fileProblem(text, names))
+    const found = texts.filter(({ label }) => !same.includes(label)).map((item) => ({ label: item.label, problem: problemIn(item.text, item) ?? (item.raw === item.text ? null : problemIn(item.raw, item)) }))
     const filesWith = (problem: FileProblem) => unique(found.filter((item) => item.problem === problem).map((item) => item.label))
     const cited = filesWith("name")
     if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, use um arquivo em JSON, YAML ou CHAVE=valor, em que o Opex distingue o campo do banco, ou uma variável do ambiente de teste.`)

@@ -61,7 +61,7 @@ const BASED_ADDRESS = /^\s*\$\w+\/([^\s/?;]+)\/?(?:[?;]|\s*$)/
 
 /** O que não diz o banco: usuário e servidor da conexão e endereços da web. */
 const NOT_A_NAME = /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\/[^\s"'`<>/?;]*|(?:https?|wss?):\/\/[^\s"'`<>,;]+|(?<![^\s"'`])[^\s"'`]*@(?:tcp|unix)\([^)\s]*\)/gi
-/** As que `isolation.ts` já compara. */
+/** As que `isolation.ts` já compara, no texto do arquivo e nos valores lidos (`fileUris`). */
 const KNOWN_URI = /(?<![\w+.-])(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\/[^\s"'`<>]*/gi
 /** Conexão de esquema que o Opex não lê (menos os que não são de banco), do JDBC ou do driver de MySQL do Go. */
 const CONNECTION = /(?<![\w+.-])(?!(?:https?|wss?|amqps?|smtps?|tcp|udp|unix|file|s3|s?ftp|ssh|git|ldaps?|kafka|nats|fastcgi|h2c):)[a-z][\w+.-]*:\/\/|\bjdbc:|@(?:tcp|unix)\(/i
@@ -449,21 +449,42 @@ function looseProblems(text: string, names: ProductionNames): FileProblem[] {
  * os campos contam onde estiverem: no conteúdo todo, no cabeçalho, num bloco de código ou no meio do texto.
  */
 function pageProblems(content: string, names: ProductionNames): FileProblem[] {
+    const { sections, parts } = pageParts(content)
+    const header = !sections[0] && sections.length > 2 ? contentProblems(sections[1]!, names) : []
+    return [...header, ...parts.flatMap((part) => contentProblems(part, names, true))]
+}
+
+function pageParts(content: string): { sections: string[]; parts: string[] } {
     const text = content.replace(/\r\n/g, "\n").trimStart()
     const sections = text.split(RULER)
-    const header = !sections[0] && sections.length > 2 ? contentProblems(sections[1]!, names) : []
     const parts = [...sections, ...text.split(/\n[ \t]*\n/), ...[...text.matchAll(FENCE)].map((match) => match[2]!), ...[...text.matchAll(ELEMENT)].map((match) => match[2] ?? match[3] ?? "")]
-    return [...header, ...[...new Set(parts)].flatMap((part) => contentProblems(part, names, true))]
+    return { sections, parts: [...new Set(parts)] }
 }
+
+const knownGroups = (content: string) => jsonGroups(content) ?? keyValueGroups(content) ?? yamlGroups(content) ?? proxyGroups(content)
 
 function contentProblems(text: string, names: ProductionNames, page = false): FileProblem[] {
     const content = text.replace(/^\uFEFF/, "")
-    const groups = jsonGroups(content) ?? keyValueGroups(content) ?? yamlGroups(content) ?? proxyGroups(content)
+    const groups = knownGroups(content)
     if (groups) return groupProblems(groups, names)
     const marked = markReferences(content)
     if (page) return [...looseProblems(content, names), ...(addressIsOpen(marked, names) ? (["reference"] as const) : [])]
     const open = addressIsOpen(marked, names) || pairProblems({ path: [], fields: [] }, "", content, marked, names).includes("reference")
     return [...(cites(content, names.databases) ? (["name"] as const) : []), ...(open ? (["reference"] as const) : [])]
+}
+
+function contentUris(text: string): string[] {
+    return (knownGroups(text) ?? []).flatMap((group) =>
+        group.fields.flatMap(({ value }) => {
+            const inner = value.trim()
+            return [...(value.match(KNOWN_URI) ?? []), ...(inner.includes("\n") || /^[{[]/.test(inner) ? contentUris(inner) : [])]
+        }),
+    )
+}
+
+/** As URIs como a aplicação as recebe: no texto do arquivo, a linha continuada (`\`) e os escapes escondem parte delas. */
+export function fileUris(text: string, page = false): string[] {
+    return [...new Set([text, ...(page ? pageParts(text).parts : [])].flatMap(contentUris))]
 }
 
 /** O problema mais concreto do conteúdo, ou `null`. Numa página (`page`), o nome do banco solto no texto não conta. */

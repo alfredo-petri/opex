@@ -626,6 +626,45 @@ describe('secrets e configs', () => {
       expect(mount('[banco]\nnome=1e3\n', { production: [{ DATABASE_NAME: '1e3' }] })).toEqual([expect.stringContaining(CITES)])
     })
 
+    const URL_TOML = 'url = """postgresql://migrator@db/\\\n  app"""\n'
+    it.each([
+      ['TOML com a linha continuada', URL_TOML],
+      ['TOML com CRLF', URL_TOML.replaceAll('\n', '\r\n')],
+      ['TOML com BOM', `\uFEFF${URL_TOML}`],
+      ['TOML com escape', 'url = "postgresql://migrator@db/\\U00000061pp"\n'],
+      ['TOML com aspas escapadas ao lado', `titulo = "\\u0022"\n${URL_TOML}`],
+      ['TOML com o servidor em outra linha', 'url = """mongodb://\\\n  h/app"""\n'],
+      ['YAML com a linha continuada', 'url: "postgresql://migrator@db/\\\n  app"\n'],
+      ['YAML com escape', 'url: "postgresql://migrator@db/\\x61pp"\n'],
+      ['YAML dentro de YAML', 'data:\n  x.yml: |\n    url: "postgresql://migrator@db/\\\n      app"\n'],
+      ['YAML em linha dentro de YAML', `x: '{url: "postgresql://migrator@db/\\x61pp"}'\n`],
+    ])('URL é comparada como a aplicação a recebe: %s', (_, text) => {
+      const SAME = [expect.stringContaining('Banco igual ao da produção em ')]
+      expect(mount(text)).toEqual(SAME)
+      expect(secret({ file: FILE }, { files: { [FILE]: text } })).toEqual(SAME)
+      const other = text.replace(/app(?=["\r\n]*)|(?<=61)pp/, '$&_teste')
+      expect(other).not.toBe(text)
+      expect(mount(other)).toEqual([])
+    })
+
+    it('aspas escapadas não impedem a leitura dos campos', () => {
+      const text = 'titulo = "\\u0022"\ndatabase = """a\\\n  pp"""\n'
+      expect(mount(text)).toEqual([expect.stringContaining(CITES)])
+      expect(mount(text.replace('pp', 'pp_teste'))).toEqual([])
+    })
+
+    it('URL em várias linhas também é lida numa página, e as outras regras da URL valem para ela', () => {
+      for (const text of [URL_TOML, `+++\n${URL_TOML}+++\n# Migração\n`, `# Migração\n\n\`\`\`toml\n${URL_TOML}\`\`\`\n`]) {
+        expect(page(text)).toEqual([expect.stringContaining('Banco igual ao da produção')])
+        expect(page(text.replace('app', 'app_teste'))).toEqual([])
+      }
+      expect(mount('url = """postgresql://m@db/\\\n?service=principal"""\n')).toEqual([expect.stringContaining('vem do arquivo de serviços')])
+      expect(mount('url = """postgresql://m@db/x?\\\ndbname=y"""\n')).toEqual([expect.stringContaining('depende do cliente que lê a URL')])
+      const production = [{ REDIS_URL: 'redis://h/2', DATABASE_NAME: 'app' }]
+      expect(mount('url = """redis://h/\\\n2"""\n', { production })).toEqual([expect.stringContaining('Banco igual ao da produção')])
+      expect(mount('url = """redis://h/\\\n3"""\n', { production })).toEqual([])
+    })
+
     it('página montada com outro nome no container é lida como o que ela é lá', () => {
       const PAGE = `${DIR}/migration.md`
       const text = 'liga em app\n'
