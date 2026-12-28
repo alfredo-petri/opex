@@ -19,6 +19,11 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      mongo:
+        image: mongo:8.0
+        ports:
+          - 27017/tcp
     # O grupo inclui o shard: sem ele o `cancel-in-progress` cancelaria o shard irmão.
     concurrency:
       group: ci-${{ github.workflow }}-${{ github.ref }}-${{ matrix.shard }}
@@ -49,6 +54,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Rodar a suíte Vitest
+        env:
+          TEST_MONGO_PORT: ${{ job.services.mongo.ports[27017] }}
         run: pnpm test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   typecheck:

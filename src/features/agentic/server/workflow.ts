@@ -14,6 +14,7 @@ import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
 import { EPIC_ERROR } from "@/features/epics/constants"
 import { epicFlowOf, queuedRoute } from "@/features/epics/server/execution/dispatches"
+import { recoverReservation, reopenFilter } from "./central-deletion"
 import { taskEpicModels } from "@/features/epics/server/model-overrides"
 import { measureModelTurn } from "@/lib/telemetry/model-turns"
 import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
@@ -475,7 +476,7 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
     await assertAgenticReady(config)
     return runInCentral(doc.centralId, async () => {
         const current = await loadWorkbench(id)
-        if (current.centralDeletionId || current.deletionRequestedAt || current.pendingTurn || current.stage !== doc.stage || isWorkbenchActive(id)) {
+        if ((current.centralDeletionId && !await recoverReservation(current.centralId, current.centralDeletionId)) || current.deletionRequestedAt || current.pendingTurn || current.stage !== doc.stage || isWorkbenchActive(id)) {
             throw new DomainError(409, "A mesa mudou de estado; atualize antes de tentar novamente", "WORKBENCH_BUSY")
         }
         const [occupied, othersWaiting] = await Promise.all([occupiedSlots(doc.centralId, id), AgenticWorkbench.exists({ centralId: doc.centralId, pendingTurn: { $ne: null }, _id: { $ne: doc._id } })])
@@ -499,7 +500,7 @@ async function launchOrQueue(loaded: Loaded, action: PendingTurnAction, turn: Tu
             queuedAt: new Date(),
             ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}),
         }
-        const filter = flags.reopen ? { stage: "done", centralDeletionId: null, pendingTurn: null } : options.approvalAudit ? {...options.claim,$or:[{turnClaim:null},{'turnClaim.at':{$lt:new Date(Date.now()-TURN_CLAIM_TTL_MS)}}]} : options.claim??{}
+        const filter = flags.reopen ? reopenFilter(doc) : options.approvalAudit ? {...options.claim,$or:[{turnClaim:null},{'turnClaim.at':{$lt:new Date(Date.now()-TURN_CLAIM_TTL_MS)}}]} : options.claim??{}
         if(!await update(doc, { pendingTurn },{},filter))throw new DomainError(409,'A versão mudou',options.approvalAudit || flags.reopen?'WORKBENCH_BUSY':'VERIFICATION_CHANGED')
         if (options.approvalAudit) {
             if (available) return (await startPendingTurn(id)) === 'started'
@@ -615,6 +616,7 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     } catch (error) {
         // O bloqueio entrou entre a conferência acima e a gravação do turno.
         if (reopening && error instanceof DomainError && error.code === EPIC_ERROR.taskBlocked) return dropBlocked(error.message)
+        if (reopening && error instanceof DomainError && error.code === "EPIC_DELIVERY_NOT_SAVED") return dropRoute(error.message)
         // Só esta mesa sai da espera: a branch dela não pode segurar as outras da central (OPE-289).
         if (isRouteRefusal(error)) return dropRoute(error.message)
         // Mantém o lugar na fila (mesmo `queuedAt`): o turno não começou e nada da reabertura foi aplicado.
@@ -1234,11 +1236,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         try {
             // Com reserva, a transição inteira (etapa, estado, SHAs) é uma única gravação condicionada a ela, que também a
             // consome (OPE-266): se falhar, nada mudou e a mesa segue em `merging_pr` + `failed`, elegível à reconferência.
-            const reopenFilter = options.reopen ? {
-                stage: "done", centralDeletionId: null, completedAt: loaded.doc.completedAt ?? null,
-                ...(loaded.doc.pendingTurn ? { "pendingTurn.queuedAt": loaded.doc.pendingTurn.queuedAt } : { pendingTurn: null }),
-            } : {}
-            started = await update(loaded.doc, set, pastPr, claimId ? { ...(options.claim?.['verification.id']?options.claim:{}),"turnClaim.id": claimId } : reopenFilter,
+            started = await update(loaded.doc, set, pastPr, claimId ? { ...(options.claim?.['verification.id']?options.claim:{}),"turnClaim.id": claimId } : options.reopen ? reopenFilter(loaded.doc) : {},
                 route ? (write) => withStartableTask(loaded.doc.taskId, async () => write({ gitRoute: await route!.confirm() })) : undefined)
         } catch (error) {
             clearWorkbenchActive(id, controller)

@@ -17,6 +17,7 @@ export interface IAgenticCentral {
     _id: Types.ObjectId
     projectId: string
     projectName: string
+    deletion?: { id: string; phase: "reserving" | "cleaning"; at: Date } | null
     config: Record<string, unknown>
     lastTest: { at: Date; ok: boolean; message: string } | null
     createdAt: Date
@@ -27,6 +28,7 @@ const AgenticCentralSchema = new Schema<IAgenticCentral>(
     {
         projectId: { type: String, required: true, unique: true },
         projectName: { type: String, required: true },
+        deletion: { type: Schema.Types.Mixed, default: null },
         config: { type: Schema.Types.Mixed, default: {} },
         lastTest: { type: Schema.Types.Mixed, default: null },
     },

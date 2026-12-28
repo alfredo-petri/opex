@@ -17,7 +17,7 @@ vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => und
 vi.mock('@/lib/db/models/Project', () => ({ Project: {} }))
 vi.mock('@/lib/db/models/Agentic', async () => ({
   AgenticBuildJob: (await import('../../helpers/memory-model')).memoryModel(),
-  AgenticCentral: { findById: () => ({ lean: async () => ({ _id: CENTRAL, projectName: 'opex', config: {} }) }), deleteOne: mocks.centralDeleteOne },
+  AgenticCentral: { findById: () => ({ lean: async () => ({ _id: CENTRAL, projectName: 'opex', config: {} }) }), updateOne: async () => ({ matchedCount: 1 }), deleteOne: mocks.centralDeleteOne },
   AgenticWorkbench: { countDocuments: async () => mocks.active, find: () => ({ select: () => ({ lean: async () => [] }) }), deleteMany: mocks.deleteWorkbenches, exists: async () => null },
   AgenticEvent: { deleteMany: async () => undefined },
 }))

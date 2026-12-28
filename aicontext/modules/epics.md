@@ -82,7 +82,8 @@ Sem confirmação local completa do merge, o Opex consulta o GitHub. Se o PR ain
 merge, a rota e o número continuam disponíveis para a sincronização. Falha de consulta ou gravação impede a exclusão.
 Reconferir um repositório preserva os PRs dos demais, inclusive quando os números coincidem.
 Reabrir, inclusive pela fila, exige preservar a entrega anterior antes de trocar a rota. Se a gravação falhar,
-a mesa continua concluída com o PR e a rota originais; a fila mantém o pedido para nova tentativa.
+a mesa continua concluída com o PR e a rota originais. A fila retira só essa reabertura da espera e registra
+um aviso com o pedido e o motivo; após corrigir o acesso, o dono pode pedir a reabertura de novo.
 Busca a incorporação por ancestralidade ou PR consolidado no destino atual da central original (sem central, na branch padrão
 registrada), inclusive depois da remoção da branch de origem. As provas de destinos anteriores ficam no histórico.
 Cada envio do comando da prévia remota confere os PRs, inclusive ao reconectar um job sem confirmação. Acompanhar um

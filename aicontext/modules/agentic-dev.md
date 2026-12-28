@@ -1974,7 +1974,11 @@ subagentes: o turno **espera**.
 - **Limpeza**: excluir a mesa (ou a central) apaga os anexos dela; descartar o fork apaga os do fork;
   antes de apagar forks, eventos ou arquivos, a exclusão da central reserva no banco todas as mesas concluídas.
   Uma reabertura em espera ou já iniciada impede a reserva e mantém o material intacto. Durante a reserva,
-  a mesa não aceita reabertura.
+  a mesa não aceita reabertura. Após 90 s, reabrir ou repetir a exclusão pode cancelar uma reserva abandonada.
+  O cancelamento e a entrada em limpeza disputam o mesmo identificador na central. Iniciada a limpeza, as
+  mesas continuam protegidas mesmo em caso de falha ou reinício: repetir a exclusão retoma a operação.
+  `central-deletion-mongo.test.ts` usa duas conexões em banco descartável: no CI, o serviço Mongo do job
+  (`TEST_MONGO_PORT`); localmente, `mongod` no PATH ou `TEST_MONGOD_BINARY` apontando para o binário.
   sem uso, a limpeza oportunista (`cleanupPendingAgenticFilesThrottled`, no máximo 1×/hora, disparada
   pelas reservas) remove os sem dono há mais de 24 h (objeto primeiro, depois o registro).
 
