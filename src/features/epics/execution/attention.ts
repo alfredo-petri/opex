@@ -96,7 +96,7 @@ export interface AttentionInput {
     tasks: readonly EpicTaskExecutionDto[]
     divergences: number
     /** Entrega final de cada repositório do épico (OPE-291). */
-    promotions?: readonly Pick<RepoPromotionDto, "projectName" | "stage" | "cleanup">[]
+    promotions?: readonly Pick<RepoPromotionDto, "projectName" | "stage" | "cleanup" | "comparison">[]
 }
 
 const divergenceText = (count: number) => (count === 1 ? "1 diferença para decidir" : `${count} diferenças para decidir`)

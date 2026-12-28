@@ -142,7 +142,9 @@ export function fakeRefs() {
         return what === 'check-runs' ? { check_runs: runs.get(`${repo}@${sha}`) ?? [] } : { statuses: [] }
       }
       if (kind === 'pulls' && rest) {
-        const [number] = rest.slice(1).split('/')
+        // Sub-recursos (revisões, comentários): listas vazias.
+        const [number, sub] = rest.slice(1).split('/')
+        if (sub) return []
         const pull = opened.get(`${repo}#${number}`)
         if (pull && method === 'PATCH') {
           refs.pull(repo, Number(number), options.body!)
@@ -150,7 +152,6 @@ export function fakeRefs() {
           return refs.pullOf(repo, Number(number))
         }
         if (pull) return pull
-        if (/^\/\d+\//.test(rest)) return []
         throw missing()
       }
       if (kind === 'pulls') {
@@ -178,7 +179,8 @@ export function fakeRefs() {
 
     /** PR final com revisões e verificações, e o apagamento condicional de branch (OPE-291). */
     async graphql(query: string, variables: Record<string, unknown> = {}, options: { onErrors?: (errors: { message: string }[]) => void } = {}): Promise<unknown> {
-      if (!/pullRequest\(number|updateRefs|\{ id \} \}/.test(query)) return github.graphql(query, variables)
+      // Só as consultas da entrega final: as demais (inclusive a leitura de PR das entregas) são do GitHub simulado de sempre.
+      if (!/latestOpinionatedReviews|updateRefs|\{ id \} \}/.test(query)) return github.graphql(query, variables)
       const repo = `${variables.owner}/${variables.name}`
       if (query.includes('updateRefs')) {
         const [update] = variables.updates as { name: string; beforeOid: string }[]
@@ -192,7 +194,7 @@ export function fakeRefs() {
         if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
         return { updateRefs: null }
       }
-      if (!query.includes('pullRequest(number')) return { repository: { id: repo } }
+      if (!query.includes('latestOpinionatedReviews')) return { repository: { id: repo } }
       calls.push({ path: `pull:${repo}#${variables.number}`, method: 'GET' })
       const problem = failure?.(`pull:${variables.number}`, 'GET')
       if (problem) throw new GithubError(problem.message ?? 'GitHub indisponível', problem.code, problem.status)
