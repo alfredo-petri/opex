@@ -58,7 +58,7 @@ export interface AdversaryRoundInput {
     /** De onde veio o modelo da rodada (telemetria, OPE-292). */
     modelOrigin?: ModelSourceDto
     /** Modelo solicitado na rodada, antes do envio (a mesa mostra o modelo em uso — OPE-292). */
-    onRequest?: (agent: AgentConfig, origin: ModelSourceDto) => Promise<void>
+    onRequest?: (agent: AgentConfig, origin: ModelSourceDto, fallback?: boolean) => Promise<void>
     /** Retomada no reinício (OPE-281): aproveita a rodada concluída desde este instante, se a mesa não chegou a avançar. */
     resumeSince?: Date | null
 }
@@ -324,7 +324,8 @@ export async function runAdversaryRound(input: AdversaryRoundInput): Promise<Adv
                         ),
                     {
                         signal: input.signal,
-                        onSwitch: (change) => {
+                        onSwitch: async (change) => {
+                            await input.onRequest?.(change.to, origin, true)
                             const notice = fallbackNotice(change)
                             log.warn({ workbenchId: input.workbenchId, reviewId, from: change.from.model, to: change.to.model, index: change.index, total: change.total, reason: change.reason }, `[adversarial] ${notice}`)
                             publish({ type: "notice", level: "warn", message: `Agente adversário: ${notice}` })

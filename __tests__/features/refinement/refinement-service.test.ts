@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => {
         run: vi.fn(),
         updateTask: vi.fn(async () => {}),
         recordAudit: vi.fn(async () => {}),
-        publishAppEvent: vi.fn(async () => {}),
+        publishAppEvent: vi.fn(async (_event: string, _payload: unknown) => {}),
         publishWorkbenchEvent: vi.fn(),
         isActive: vi.fn(() => false),
         abort: vi.fn(),
@@ -307,6 +307,9 @@ describe('turno e conclusão', () => {
         expect(mocks.run).toHaveBeenCalledTimes(2)
         expect(mocks.run.mock.calls[0]![1]).toMatchObject({ agent: { model: 'anthropic/claude' }, providerLimit: { maxWaitMs: 60_000, maxAttempts: 3 } })
         expect(mocks.run.mock.calls[1]![1]).toMatchObject({ sessionId: 'sess-1', agent: { model: 'deepseek/flash' } })
+        expect(mocks.updateOne).toHaveBeenCalledWith(expect.anything(), { $set: expect.objectContaining({
+            turnModel: expect.objectContaining({ model: 'deepseek/flash', fallback: true, source: 'refiner' }),
+        }) })
         expect(mocks.publishWorkbenchEvent).toHaveBeenCalledWith('c'.repeat(24), expect.objectContaining({ type: 'notice', message: expect.stringContaining('continuando com deepseek/flash') }))
     })
 
@@ -425,6 +428,47 @@ describe('turno e conclusão', () => {
             expect(instructionsValue()).toContain('Regras.')
             expect(mocks.publishWorkbenchEvent).toHaveBeenCalledWith('c'.repeat(24), expect.objectContaining({ type: 'notice', message: expect.stringContaining('Não foi possível ativar a skill') }))
         })
+    })
+
+    it('atualiza a mesa ainda em execução e não recupera a resposta anterior se cair antes de enviar a consolidação', async () => {
+        const centralId = 'a'.repeat(24)
+        mocks.link = { id: 'w1', centralId, stage: 'refining', refinementModel: null }
+        const second = { model: 'openai/b', variant: 'high' }
+        vi.mocked(taskEpicModels).mockResolvedValueOnce({}).mockResolvedValueOnce({ refinement: second })
+        const seen: unknown[] = []
+        const previousIdle = Date.now() + 5000
+        mocks.fakeClient.session.get.mockResolvedValueOnce({ time: { idle: previousIdle } } as never)
+        const { tryMarkWorkbenchActive } = await import('@/features/agentic/server/hub')
+        vi.mocked(tryMarkWorkbenchActive).mockImplementationOnce(() => {
+            mocks.isActive.mockReturnValue(true)
+            return true
+        })
+        mocks.run.mockResolvedValueOnce({ outcome: 'succeeded', text: 'Sem especificação', message: null, costUsd: 0, durationMs: 1 })
+        mocks.publishAppEvent.mockImplementation(async (event, payload) => {
+            if (event !== 'agentic-updated') return
+            seen.push({ payload, model: mocks.doc?.turnModel, state: mocks.doc?.runState })
+            // Suspende o processo na publicação posterior à gravação, antes do segundo envio.
+            if (seen.length === 2) await new Promise<void>(() => {})
+        })
+        try {
+            await startRefinement('t1', { fromWorkbench: true })
+            await vi.waitFor(() => expect(seen).toHaveLength(2))
+            const payload = { centralId, workbenchId: 'w1', taskId: 't1', turnModelChanged: true }
+            expect(seen).toMatchObject([
+                { payload, model: { model: 'anthropic/claude', source: 'refiner' }, state: 'running' },
+                { payload, model: { ...second, source: 'epic' }, state: 'running' },
+            ])
+            mocks.isActive.mockReturnValue(false)
+            mocks.doc = { ...mocks.doc, runState: 'interrupted' }
+            mocks.probe.mockImplementationOnce(async (_session, since) => previousIdle >= since
+                ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
+            await reconnectRefinement('t1')
+            expect(mocks.probe).toHaveBeenCalledWith('sess-1', previousIdle + 1)
+            expect(mocks.run).toHaveBeenCalledOnce()
+            expect(mocks.doc?.reconnect).toMatchObject({ outcome: 'nothing' })
+        } finally {
+            mocks.publishAppEvent.mockResolvedValue(undefined)
+        }
     })
 
     it('turno sem a especificação dispara a consolidação automática e conclui sem exigir Continuar', async () => {

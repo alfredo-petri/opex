@@ -505,6 +505,13 @@ export function useAgenticRealtime(): void {
                 void queryClient.invalidateQueries({ queryKey: [AGENTIC_QUERY_KEY] }, { cancelRefetch: false })
                 return
             }
+            // Uma leitura anterior à consolidação ou ao fallback não pode vencer a troca do modelo ativo.
+            if (typeof payload === "object" && payload && "turnModelChanged" in payload && payload.turnModelChanged === true) {
+                const key = "forkId" in payload ? agenticKey("forks", target.workbenchId) : agenticKey("workbench", target.taskId)
+                void queryClient.cancelQueries({ queryKey: key, exact: true })
+                void queryClient.invalidateQueries({ queryKey: key, exact: true })
+                return
+            }
             void queryClient.invalidateQueries({ queryKey: [AGENTIC_QUERY_KEY], predicate: (query) => !isOtherWorkbenchQuery(query.queryKey, target, query.state.data) }, { cancelRefetch: false })
             void queryClient.invalidateQueries({ queryKey: [AGENTIC_QUERY_KEY], predicate: (query) => isOtherWorkbenchQuery(query.queryKey, target, query.state.data), refetchType: "none" })
         }

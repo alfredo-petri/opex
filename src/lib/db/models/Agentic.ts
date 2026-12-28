@@ -113,6 +113,7 @@ export interface IModelOverride {
 
 /** Modelo solicitado no turno do agente em andamento (OPE-292): não muda com trocas feitas durante ele. */
 export interface ITurnModel {
+    fallback?: boolean
     stage: string
     agent: string | null
     model: string | null

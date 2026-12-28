@@ -41,9 +41,9 @@ export interface ModelInUseText {
  */
 export function modelTexts(label: string, choice: ModelChoiceDto, turn: TurnModelDto | null | undefined): { inUse: ModelInUseText; next: ModelInUseText | null } {
     const configured: ModelInUseText = { label, choice, sourceText: choice.source ? MODEL_SOURCE_LABELS[choice.source] : undefined, highlighted: choice.overridden }
-    if (!turn || (turn.model === choice.model && turn.variant === choice.variant && turn.source === choice.source)) return { inUse: configured, next: null }
+    if (!turn || (!turn.fallback && turn.model === choice.model && turn.variant === choice.variant && turn.source === choice.source)) return { inUse: configured, next: null }
     return {
-        inUse: { label, moment: "Neste turno", choice: turn, sourceText: MODEL_SOURCE_LABELS[turn.source] },
+        inUse: { label, moment: turn.fallback ? "Neste turno (fallback)" : "Neste turno", choice: turn, sourceText: turn.fallback ? "Modelo de fallback" : MODEL_SOURCE_LABELS[turn.source] },
         next: { ...configured, moment: "Próximo turno" },
     }
 }

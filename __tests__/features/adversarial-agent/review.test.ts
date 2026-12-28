@@ -108,7 +108,9 @@ describe('runAdversaryRound', () => {
     mocks.runTurn
       .mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'Limite de uso do provedor em anthropic/sonnet (provider.rate-limit: rate limit)', costUsd: 0, durationMs: 3, failure: 'model', limited: true })
       .mockResolvedValueOnce(succeeded(output([finding({ severity: 'low' })])))
-    const outcome = await runAdversaryRound(input())
+    const onRequest = vi.fn()
+    const outcome = await runAdversaryRound({ ...input(), onRequest })
+    expect(onRequest).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'deepseek/flash', variant: null }), 'adversary', true)
     expect(outcome).toMatchObject({ kind: 'proceed', level: 'success' })
     expect(mocks.runTurn).toHaveBeenCalledTimes(2)
     const [first, second] = mocks.runTurn.mock.calls.map((call) => call[1])

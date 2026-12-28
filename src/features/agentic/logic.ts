@@ -69,6 +69,7 @@ export function asModelOverride(value: unknown): ModelOverride | null {
 
 /** Modelo solicitado num turno (gravado no envio): vale para o apontamento, a tela e a telemetria até o turno terminar. */
 export interface TurnModel {
+    fallback?: boolean
     stage: string
     agent: string | null
     model: string | null
@@ -86,7 +87,7 @@ export function turnModelOf(raw: unknown, stage: string): TurnModel | null {
 /** Modelo do turno em andamento para a tela (`null` = nenhum turno do agente rodando nesta etapa). */
 export function runningTurnModel(doc: { runState: string; turnModel?: unknown }, stage: string): TurnModelDto | null {
     const saved = doc.runState === "running" ? turnModelOf(doc.turnModel, stage) : null
-    return saved ? { model: saved.model, variant: saved.model ? saved.variant : null, source: saved.source } : null
+    return saved ? { model: saved.model, variant: saved.model ? saved.variant : null, source: saved.source, ...(saved.fallback ? { fallback: true } : {}) } : null
 }
 
 /** Modelos por papel definidos num nível (mesa ou épico); papel ausente = herda do nível acima. */

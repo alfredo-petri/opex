@@ -170,8 +170,8 @@ function toForkDto(doc: IAgenticFork, model: ModelChoiceDto | null = null, liveC
     }
 }
 
-async function publishFork(doc: Pick<IAgenticFork, "_id" | "workbenchId" | "centralId" | "taskId">): Promise<void> {
-    await publishAgentic({ centralId: doc.centralId, workbenchId: doc.workbenchId, taskId: doc.taskId, forkId: String(doc._id) })
+async function publishFork(doc: Pick<IAgenticFork, "_id" | "workbenchId" | "centralId" | "taskId">, turnModelChanged = false): Promise<void> {
+    await publishAgentic({ centralId: doc.centralId, workbenchId: doc.workbenchId, taskId: doc.taskId, forkId: String(doc._id), ...(turnModelChanged ? { turnModelChanged } : {}) })
 }
 
 function notice(forkId: string, level: "info" | "warn" | "error" | "success", message: string): void {
@@ -464,7 +464,10 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
                     // Reconectar acompanha a execução existente: nunca troca de modelo.
                     attach,
                     resumeText: (reason, original) => `A resposta anterior não terminou (${reason}). Retome de onde parou e responda à mensagem abaixo.\n\n${original}`,
-                    onSwitch: (change) => {
+                    onSwitch: async (change) => {
+                        const { agent, model, variant } = change.to
+                        await AgenticFork.updateOne({ _id: id }, { $set: { turnModel: { stage: "fork", agent, model, variant, source, fallback: true } } })
+                        await publishFork(fork, true)
                         publish({ type: "notice", level: "warn", message: fallbackNotice(change) })
                         log.warn({ forkId: id, from: change.from.model, to: change.to.model, reason: change.reason }, `Fork ${fork.number} ${fork.taskCode}: modelo de fallback`)
                     },

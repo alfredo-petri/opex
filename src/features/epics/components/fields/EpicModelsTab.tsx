@@ -77,6 +77,9 @@ export function EpicModelsTab({ epicId }: { epicId: string }) {
     const { editable, roles } = query.data
     return (
         <div className="space-y-4">
+            {query.isRefetchError && (
+                <ErrorState title="Não foi possível atualizar a herança" description="Os modelos herdados podem estar desatualizados. As alterações confirmadas continuam salvas." onRetry={() => void query.refetch()} />
+            )}
             <p className="flex items-start gap-2 text-sm text-muted-foreground">
                 <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                 {editable

@@ -299,16 +299,22 @@ describe('modelos do épico (OPE-292)', () => {
   })
 
   it('o fallback do papel continua atrás do modelo do épico', async () => {
+    let active: unknown
     epicOf.mockResolvedValue({ implementation: EPIC })
     mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [{ model: 'google/gemini', variant: null }] } } } })
     mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string; agent: { model: string } }) => {
       if (request.agent.model === EPIC.model) return { outcome: 'failed', text: '', message: 'limite de uso', costUsd: 0, durationMs: 1, failure: 'model' }
+      if (request.stage === 'implementing') {
+        epicOf.mockResolvedValue({ implementation: { model: 'openai/b', variant: 'low' } })
+        active = model.docs[0]!.turnModel
+      }
       return request.stage === 'opening_pr' ? succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```') : succeeded('ok')
     })
     const wb = await workbench()
     await implement(wb._id)
     await waitForStage('pr_open')
     expect(mocks.runTurn.mock.calls.filter(([, request]) => request.stage === 'implementing').map(([, request]) => request.agent.model)).toEqual(['openai/gpt-5', 'google/gemini'])
+    expect(active).toMatchObject({ fallback: true, source: 'epic', model: 'google/gemini', variant: null })
   })
 
   it('sem conseguir ler o épico, a etapa falha com o motivo em vez de rodar com o modelo da central', async () => {

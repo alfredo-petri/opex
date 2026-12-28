@@ -250,9 +250,13 @@ describe('chat durante a execução no fork', () => {
 describe('modelos de fallback no fork', () => {
   it('modelo falhou: a mensagem segue com o fallback do papel Fork da conversa (agente do Mode) e avisa', async () => {
     mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
+    let active: unknown
     mocks.runTurn
       .mockResolvedValueOnce({ outcome: 'failed', text: '', message: 'cota excedida', costUsd: 0, durationMs: 1, failure: 'model' })
-      .mockResolvedValueOnce({ outcome: 'succeeded', text: 'Resposta', message: null, costUsd: 0, durationMs: 1 })
+      .mockImplementationOnce(async () => {
+        active = forks.docs[0]!.turnModel
+        return { outcome: 'succeeded', text: 'Resposta', message: null, costUsd: 0, durationMs: 1 }
+      })
     const id = await workbench()
     const dto = await openFork(id, 'Por que X?')
     await settle(dto.id)
@@ -260,6 +264,7 @@ describe('modelos de fallback no fork', () => {
     expect(mocks.runTurn).toHaveBeenCalledTimes(2)
     const second = mocks.runTurn.mock.calls[1]![1] as { text: string; agent: unknown }
     expect(second.agent).toEqual({ agent: 'plan', model: 'openai/gpt-5', variant: null })
+    expect(active).toMatchObject({ fallback: true, model: 'openai/gpt-5', variant: null })
     // OPE-127: o turno do fork desiste da cota/limite do provedor para seguir com o fallback.
     expect((mocks.runTurn.mock.calls[0]![1] as { providerLimit?: unknown }).providerLimit).toEqual({ maxWaitMs: 60_000, maxAttempts: 3 })
     expect(second.text).toContain('A resposta anterior não terminou (cota excedida). Retome de onde parou')

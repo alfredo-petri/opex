@@ -1602,6 +1602,10 @@ Testes e compilação do plugin, que o app roda sem agente, continuam em **Tenta
   base abaixo do épico é a aba do agente. O **Guia da entrega** não tem modelo por épico: segue central > padrão.
 - **Modelo em uso**: a mesa, o fork e o refinamento guardam em `turnModel` o agente, modelo, variante e origem do envio.
   A reconexão preserva a escolha. Se a configuração mudar durante a resposta, a barra distingue **Neste turno** e **Próximo turno**.
+  Se um fallback assumir, a barra identifica o fallback e sua variante; a origem da métrica continua sendo a da escolha principal.
+  No refinamento, cada consolidação ou fallback grava o modelo junto com um marco de reconexão posterior à resposta anterior
+  e publica `agentic-updated` para a mesa vinculada mesmo quando o estado continua `running`. Com `turnModelChanged: true`,
+  a barra refaz a leitura da mesa ou dos forks mesmo que já haja outra consulta em andamento.
 - **Leitura do épico**: a cada nova solicitação, inclusive ao corrigir o build ou consolidar o refinamento.
   Entrega transferida ou desvinculada muda de herança no próximo turno. Se o épico não
   puder ser lido, a etapa **falha com o motivo** em vez de rodar com o modelo da central. O modelo do épico vira o principal e os

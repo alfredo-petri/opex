@@ -1350,7 +1350,7 @@ async function holdStageAgent({ doc, config, epicModels }: Loaded, stage: Workbe
 /** Grava o modelo solicitado no turno (ou limpa, `null`): a tela o separa da configuração que vale no próximo turno. */
 async function saveTurnModel(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, turnModel: TurnModel | null): Promise<void> {
     await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { turnModel } })
-    await publishAgentic({ centralId: doc.centralId, workbenchId: String(doc._id), taskId: doc.taskId })
+    await publishAgentic({ centralId: doc.centralId, workbenchId: String(doc._id), taskId: doc.taskId, turnModelChanged: true })
 }
 
 /** A etapa não pôde ler a mesa ou as configurações (inclusive as do épico): ela falha com o motivo, pronta para Tentar novamente. */
@@ -1420,6 +1420,8 @@ async function runStageAgent(
                     signal: controller.signal,
                     attach: step.attach,
                     onSwitch: async (change) => {
+                        const { agent, model, variant } = change.to
+                        await saveTurnModel(doc, { stage: step.stage, agent, model, variant, source, fallback: true })
                         publishWorkbenchEvent(id, { type: "notice", level: "warn", message: fallbackNotice(change) })
                         log.warn(`${WORKBENCH_STAGE_LABELS[step.stage]}: modelo de fallback`, { workbenchId: id, from: change.from.model, to: change.to.model, reason: change.reason })
                         await AgenticWorkbench.updateOne({ _id: loaded.doc._id }, { $set: { pendingPermissions: [], pendingForms: [], heartbeatAt: new Date() } })
@@ -1881,7 +1883,7 @@ async function adversarialTurn(loaded: Loaded, turn: TurnPlan, controller: Abort
         // Sem troca na mesa, vale o do épico (OPE-292).
         modelOverride: overrides.adversarial ?? loaded.epicModels.adversarial ?? null,
         modelOrigin: overrides.adversarial ? "workbench" : loaded.epicModels.adversarial ? "epic" : "adversary",
-        onRequest: ({ agent, model, variant }, source) => saveTurnModel(doc, { stage: "adversarial_review", agent, model, variant, source }),
+        onRequest: ({ agent, model, variant }, source, fallback) => saveTurnModel(doc, { stage: "adversarial_review", agent, model, variant, source, fallback }),
         resumeSince: turn.resumeSince ?? null,
     })
     await saveTurnModel(doc, null)

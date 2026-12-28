@@ -109,6 +109,7 @@ export interface ModelChoiceDto {
 
 /** Modelo solicitado no turno em andamento; difere do modelo efetivo quando a configuração muda durante o turno (OPE-292). */
 export interface TurnModelDto {
+    fallback?: boolean
     model: string | null
     variant: string | null
     source: ModelSourceDto

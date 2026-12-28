@@ -319,7 +319,8 @@ outro motor nem outro agendador. Regras puras em `execution/`, servidor em `serv
   ou das configurações dos agentes atualiza a herança com a aba aberta.
 - Definir um modelo exige validação no OpenCode (409 se desconectado). Remover a escolha dispensa conexão.
   O PUT e `set_epic_model` confirmam a etapa gravada (`epic`, `role`, `definedInEpic`, `model`, `variant`).
-  A tela consulta o resumo separadamente; falha nessa leitura preserva a troca confirmada.
+  A tela consulta o resumo separadamente; falha nessa leitura preserva a troca confirmada, avisa que a herança
+  pode estar desatualizada e permite tentar novamente sem repetir a gravação.
 - Épico concluído ou arquivado: a aba é só para consulta (409 `EPIC_NOT_ACTIVE` ao gravar), mas os modelos continuam valendo para
   as mesas que ficaram abertas.
 - Servidor: `server/model-overrides.ts` (leitura do turno, sem importar o fluxo da mesa) e `server/models.ts` (consulta e gravação,

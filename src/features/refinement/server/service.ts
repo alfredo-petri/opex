@@ -13,6 +13,7 @@ import { loggerFor } from "@/lib/logger"
 import { measureModelTurn } from "@/lib/telemetry/model-turns"
 import { getLocalUser } from "@/lib/local-user"
 import { applyModelOverride, parseCentralConfig, turnModelOf } from "@/features/agentic/logic"
+import { AGENTIC_UPDATED_EVENT } from "@/features/agentic/constants"
 import type { AgentConfig } from "@/features/agentic/schemas"
 import { asReconnectOutcome, type ReconnectOutcome } from "@/features/agentic/reconnect"
 import { classifyLostRun, isAliveElsewhere, isStoppedSince, RESTART_EXHAUSTED_MESSAGE, RESTART_PENDING_MESSAGE, type RestartOutcome } from "@/features/agentic/restart-recovery"
@@ -438,13 +439,13 @@ async function publishUserInput(id: string, userText: string | null | undefined,
  * Agente e origem do próximo turno, lidos de novo a cada solicitação. "Modelo do Refinamento" trocado na mesa (OPE-137): vale
  * para os turnos enquanto a mesa refina. Sem ele, vale o do épico da tarefa, com ou sem mesa (OPE-292).
  */
-async function nextTurnAgent(taskId: string): Promise<{ agent: AgentConfig; origin: ModelSourceDto }> {
+async function nextTurnAgent(taskId: string): Promise<{ agent: AgentConfig; origin: ModelSourceDto; link: LinkedWorkbench | null }> {
     const [{ settings }, link, epic] = await Promise.all([loadTaskRefinementSettings(), linkedWorkbench(taskId), taskEpicModels(taskId)])
     const chosen = inRefinementStage(link) ? link.refinementModel : null
     const override = chosen ?? epic.refinement ?? null
     // Fallbacks do Agente Refinador (OPE-181): com a troca da mesa ou do épico, o modelo trocado vira o principal e a lista continua atrás dele.
     const agent = applyModelOverride({ agent: settings.agent, model: settings.model, variant: settings.variant, fallbacks: settings.fallbacks ?? [] }, override)
-    return { agent, origin: chosen ? "workbench" : override ? "epic" : "refiner" }
+    return { agent, origin: chosen ? "workbench" : override ? "epic" : "refiner", link }
 }
 
 async function executeTurn(id: string, text: string, controller: AbortController, options: TurnExecutionOptions = {}): Promise<void> {
@@ -488,10 +489,22 @@ async function executeTurn(id: string, text: string, controller: AbortController
         if (attempt > 0) next = await nextTurnAgent(doc.taskId)
         const agent = attachThisTurn && saved ? { ...next.agent, agent: saved.agent, model: saved.model, variant: saved.variant } : next.agent
         const origin = attachThisTurn ? (saved?.source ?? null) : next.origin
+        const recordRequest = async ({ agent, model, variant }: AgentConfig, fallback: boolean) => {
+            // A sonda aceita idle >= turnStartedAt. Exclui inclusive uma resposta no mesmo milissegundo.
+            const previous = attempt > 0 || fallback ? await client.session.get({ sessionID: sessionId }) : null
+            const turnStartedAt = new Date(Math.max(Date.now(), (previous?.time?.idle ?? 0) + 1))
+            const turnModel = { stage: "refining", agent, model, variant, source: next.origin, fallback }
+            await TaskRefinement.updateOne({ _id: id }, { $set: { turnStartedAt, turnModel } })
+            await publishRefinement(doc.taskId)
+            // A ponte de estado não publica quando a mesa continua em "running".
+            const { link } = next
+            if (inRefinementStage(link)) {
+                await publishAppEvent(AGENTIC_UPDATED_EVENT, { centralId: link.centralId, workbenchId: link.id, taskId: doc.taskId, turnModelChanged: true }).catch(() => undefined)
+            }
+        }
         if (!attachThisTurn) {
             holdTurnAgent(id, "refining", agent)
-            await TaskRefinement.updateOne({ _id: id }, { $set: { turnModel: { stage: "refining", agent: agent.agent, model: agent.model, variant: agent.variant, source: next.origin } } })
-            await publishRefinement(doc.taskId)
+            await recordRequest(agent, false)
         }
         log.info({ refinementId: id, agent: agent.agent, model: agent.model, attempt, attach: attachThisTurn }, `${REFINEMENT_STAGE_LABEL} ${doc.taskCode}: turno iniciado`)
         let tries = 0
@@ -526,7 +539,8 @@ async function executeTurn(id: string, text: string, controller: AbortController
                         signal: controller.signal,
                         // Reconectar acompanha a execução existente: nunca troca de modelo.
                         attach: attachThisTurn,
-                        onSwitch: (change) => {
+                        onSwitch: async (change) => {
+                            await recordRequest(change.to, true)
                             // A especificação sai só do texto da tentativa que concluir.
                             accumulated.text = ""
                             const notice = fallbackNotice(change)
@@ -555,7 +569,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
         // Turno terminou sem a especificação: consolida automaticamente (sem novas perguntas), até o limite.
         if (attempt >= REFINEMENT_MAX_RECOVERY_ATTEMPTS) break
         log.warn({ refinementId: id, attempt }, `[refinement] ${doc.taskCode}: turno sem a especificação; consolidando`)
-        await TaskRefinement.updateOne({ _id: id }, { $set: { finalizing: true, lastText: textOut, pendingForms: [], pendingPermissions: [] } })
+        await TaskRefinement.updateOne({ _id: id }, { $set: { finalizing: true, turnModel: null, turnStartedAt: new Date(), lastText: textOut, pendingForms: [], pendingPermissions: [] } })
         await publishRefinement(doc.taskId)
         prompt = withProtocol(buildRefinementFinalizePrompt())
     }

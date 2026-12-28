@@ -89,7 +89,24 @@ describe('EpicModelsTab', () => {
     await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2))
     expect(mocks.success).toHaveBeenCalledOnce()
     expect(section('Planejamento').getByText('atual openai/gpt-5')).toBeTruthy()
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(await screen.findByText('Não foi possível atualizar a herança')).toBeTruthy()
+  })
+
+  it('avisa sobre a base antiga após remover e refaz só a leitura', async () => {
+    await show(dto({ roles: [role('planning', 'openai/gpt-5')] }))
+    mocks.put.mockResolvedValue(reply({ role: 'planning', model: null, variant: null }))
+    mocks.get.mockRejectedValue(new Error('leitura'))
+    fireEvent.click(section('Planejamento').getByRole('radio', { name: 'Padrão da central' }))
+    await screen.findByText('Não foi possível atualizar a herança')
+    expect(mocks.success).toHaveBeenCalledOnce()
+    expect(screen.getByText('Claude Opus · da central')).toBeTruthy()
+    const item = role('planning')
+    const base = { model: 'openai/gpt-5', variant: null }
+    mocks.get.mockResolvedValue(reply(dto({ roles: [{ ...item, choice: { ...item.choice, ...base, inherited: base } }] })))
+    fireEvent.click(screen.getByRole('button', { name: /tentar novamente/i }))
+    await screen.findByText('GPT-5 · da central')
+    expect(screen.queryByText('Não foi possível atualizar a herança')).toBeNull()
+    expect(mocks.put).toHaveBeenCalledOnce()
   })
   it('mostra o valor herdado com a origem e avisa quando a troca passa a valer', async () => {
     await show()

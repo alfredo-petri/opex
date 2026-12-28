@@ -94,8 +94,8 @@ const workbench = (patch: Partial<WorkbenchDto> = {}) => ({ id: 'w1', taskId: 't
 it.each(['mesa', 'fork'])('%s: distingue a resposta em curso da escolha do próximo turno', (kind) => {
   const current = models.planning
   const updated = choice({ model: 'openai/gpt-5', source: 'epic' })
-  const bar = (configured: ModelChoiceDto, running = true) => {
-    const turnModel = running ? { model: current.model, variant: current.variant, source: 'central' as const } : null
+  const bar = (configured: ModelChoiceDto, running = true, fallback = false) => {
+    const turnModel = running ? { model: current.model, variant: current.variant, source: 'central' as const, fallback } : null
     const wb = workbench({ stage: 'planning', runState: running ? 'running' : 'idle', turnModel, models: { ...models, planning: configured } })
     return kind === 'mesa' ? <WorkbenchModelSettings workbench={wb} /> :
       <ForkModelSettings workbench={wb} fork={{ id: 'f1', number: 1, model: configured, turnModel, runState: wb.runState } as ForkDto} />
@@ -104,6 +104,9 @@ it.each(['mesa', 'fork'])('%s: distingue a resposta em curso da escolha do próx
   expect(screen.queryByTestId('model-next-turn')).toBeNull()
   view.rerender(bar(updated))
   expect(screen.getByTestId('model-in-use').textContent).toMatch(/Neste turno:.*Claude Opus.*high/)
+  expect(screen.getByTestId('model-next-turn').textContent).toMatch(/Próximo turno:.*GPT-5/)
+  view.rerender(bar(updated, true, true))
+  expect(screen.getByTestId('model-in-use').textContent).toMatch(/Neste turno \(fallback\).*Claude Opus.*high/)
   expect(screen.getByTestId('model-next-turn').textContent).toMatch(/Próximo turno:.*GPT-5/)
   view.rerender(bar(updated, false))
   expect(screen.queryByTestId('model-next-turn')).toBeNull()
