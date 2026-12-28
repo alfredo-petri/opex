@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   probe: vi.fn(),
   idle: 0,
+  sessionRead: vi.fn(),
   prepareHub: vi.fn(),
   publish: vi.fn(),
   publishAgentic: vi.fn(async () => undefined),
@@ -32,7 +33,10 @@ vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () 
   runOpencodeShell: mocks.shell,
   getOpencodeClient: vi.fn(async () => ({
     session: {
-      get: async () => ({ id: 'sess-1', time: { idle: mocks.idle }, location: { directory: '/home/u/app/worktrees/ope-53' } }),
+      get: async () => {
+        await mocks.sessionRead()
+        return { id: 'sess-1', time: { idle: mocks.idle }, location: { directory: '/home/u/app/worktrees/ope-53' } }
+      },
       create: async () => ({ id: 'sess-1', location: { directory: '/home/u/app' } }),
     },
   })),
@@ -337,12 +341,15 @@ describe('modelos do épico (OPE-292)', () => {
 describe('modelos de fallback na mesa', () => {
   const GPT = { model: 'openai/gpt-5', variant: 'high' }
 
-  it('queda antes do envio do fallback não recupera a falha do principal', async () => {
+  it.each([true, false])('queda antes do envio do fallback não recupera a falha do principal (marco confirmado: %s)', async (confirmed) => {
     mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [GPT] } } } })
     const wb = await workbench()
     const doc = model.docs[0]!
     mocks.idle = Date.now() + 5000
-    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' })
+    mocks.runTurn.mockImplementationOnce(async () => {
+      if (!confirmed) mocks.sessionRead.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
+      return { outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' }
+    })
     mocks.publishAgentic.mockImplementation(async () => {
       if ((doc.turnModel as { fallback?: boolean } | null)?.fallback) await new Promise<void>(() => {})
     })
@@ -351,11 +358,12 @@ describe('modelos de fallback na mesa', () => {
       await vi.waitFor(() => expect(doc.turnModel).toMatchObject({ ...GPT, fallback: true }))
       mocks.publishAgentic.mockResolvedValue(undefined)
       doc.runState = 'interrupted'
-      mocks.probe.mockImplementationOnce(async (_id, since) => mocks.idle >= since
+      if (confirmed) mocks.probe.mockImplementationOnce(async (_id, since) => mocks.idle >= since
         ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
       await reconnect(wb._id)
-      expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, mocks.idle + 1)
-      expect(doc.reconnect).toMatchObject({ outcome: 'nothing' })
+      if (confirmed) expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, mocks.idle + 1)
+      else expect(mocks.probe).not.toHaveBeenCalled()
+      expect(doc.reconnect).toMatchObject({ outcome: confirmed ? 'nothing' : 'transient' })
       expect(mocks.runTurn).toHaveBeenCalledOnce()
     } finally {
       mocks.idle = 0
@@ -369,6 +377,7 @@ describe('modelos de fallback na mesa', () => {
     mocks.runTurn.mockImplementation(async (_client: unknown, request: { stage: string; agent: { model: string } }) => {
       if (request.stage === 'implementing' && !failed) {
         failed = true
+        mocks.sessionRead.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
         return { outcome: 'failed', text: '', message: 'limite de uso', costUsd: 0, durationMs: 1, failure: 'model' }
       }
       return request.stage === 'opening_pr' ? succeeded('```json\n{"url":"https://github.com/org/app/pull/9","number":9}\n```') : succeeded('ok')
@@ -378,6 +387,7 @@ describe('modelos de fallback na mesa', () => {
     await waitForStage('pr_open')
 
     const implementing = mocks.runTurn.mock.calls.filter(([, request]) => request.stage === 'implementing').map(([, request]) => request)
+    expect(mocks.sessionRead.mock.settledResults.filter(result => result.type === 'rejected')).toHaveLength(2)
     expect(implementing.map((request) => request.agent)).toEqual([
       { agent: 'build', model: 'anthropic/sonnet', variant: null },
       { agent: 'build', model: 'openai/gpt-5', variant: 'high' },
@@ -400,6 +410,41 @@ describe('modelos de fallback na mesa', () => {
 
 describe('modelos escolhidos na abertura da mesa (OPE-134)', () => {
   const task = { id: 't1', code: 'OPE-134', title: 'Modelos na abertura', columnId: 'col', project: { id: 'p1' }, agenticFlow: 'preview' }
+
+  it('retoma após gravar o plano do fallback sem duplicá-lo com o OpenCode adiantado', async () => {
+    mocks.getTask.mockResolvedValue(task)
+    mocks.idle = Date.now() + 5000
+    mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, planning: {
+      ...settings.agents.planning, fallbacks: [{ model: 'openai/gpt-5', variant: null }],
+    } } } })
+    mocks.runTurn.mockResolvedValueOnce({ ...succeeded(''), outcome: 'failed', failure: 'model', message: 'cota' })
+      .mockResolvedValue(succeeded('# Plano recuperado'))
+    const store = AgenticWorkbench as unknown as ReturnType<typeof import('../../helpers/memory-model').memoryModel>
+    const write = store.updateOne
+    const spy = vi.spyOn(store, 'updateOne').mockImplementation(async (filter, change) => {
+      const result = await write(filter, change)
+      if (change.$push && typeof change.$push === 'object' && 'plans' in change.$push) await new Promise<void>(() => {})
+      return result
+    })
+    try {
+      const wb = await startWorkbench('c1', 't1')
+      await vi.waitFor(() => expect(model.docs[0]?.plans).toHaveLength(1))
+      spy.mockRestore()
+      const doc = model.docs[0]!
+      expect(doc.stage).toBe('planning')
+      expect((doc.plans as { createdAt: Date }[])[0]!.createdAt.getTime()).toBeLessThan(mocks.idle)
+      doc.runState = 'interrupted'
+      mocks.probe.mockResolvedValueOnce({ outcome: 'recovered', follow: true })
+      await reconnect(wb.id)
+      await waitForStage('plan_review')
+      expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, mocks.idle + 1)
+      expect(mocks.runTurn.mock.calls.at(-1)?.[1]).toMatchObject({ attach: true, startedAt: mocks.idle + 1 })
+      expect(doc.plans).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+      mocks.idle = 0
+    }
+  })
 
   it('grava as trocas, audita e o primeiro turno (planejamento) já usa o modelo escolhido', async () => {
     mocks.getTask.mockResolvedValue(task)

@@ -295,7 +295,7 @@ describe('turno e conclusão', () => {
     })
 
     it('OPE-181: limite do provedor no principal: o fallback do Agente Refinador conclui e grava a especificação', async () => {
-        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura transitória')).mockResolvedValueOnce(null)
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
         mocks.settings = { fallbacks: [{ model: 'deepseek/flash', variant: null }] }
         mocks.run
             .mockImplementationOnce(async (_client: unknown, _request: unknown, hooks: { onText?: (d: string) => void }) => {

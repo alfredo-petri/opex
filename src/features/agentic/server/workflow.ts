@@ -1157,7 +1157,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         restart: null,
         // Reconectar preserva o turno original (o "Tentar novamente" e o marco de tempo continuam
         // válidos) e a causa da parada; um turno novo começa um episódio novo (limpa o desfecho).
-        ...(turn.attach ? {} : { lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text, ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}) }, turnStartedAt: chainStartedAt, stepStartedAt: chainStartedAt, turnModel: null, stopRequestedAt: null, reconnect: null, restartRedo: options.redo ? { stage: turn.stage } : null }),
+        ...(turn.attach ? {} : { lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text, ...(turn.fileIds?.length ? { fileIds: turn.fileIds } : {}) }, turnStartedAt: chainStartedAt, stepStartedAt: chainStartedAt, attemptSince: chainStartedAt.getTime(), turnModel: null, stopRequestedAt: null, reconnect: null, restartRedo: options.redo ? { stage: turn.stage } : null }),
         ...(options.feedback !== undefined ? { pendingFeedback: options.feedback } : {}),
         ...(loaded.doc.verification && !turn.attach && ['planning','implementing'].includes(turn.stage)?{verification:{...loaded.doc.verification,status:'stale',waitingFix:false},publishedSha:null}:{}),
         ...options.extraSet,
@@ -1238,7 +1238,10 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
             return
         }
         const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
-        if (turn !== first) await update(loaded.doc, { stage: turn.stage, runState: "running", error: null, lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, heartbeatAt: new Date(), stepStartedAt: new Date() })
+        if (turn !== first) {
+            const start = new Date()
+            await update(loaded.doc, { stage: turn.stage, runState: "running", error: null, lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, heartbeatAt: start, stepStartedAt: start, attemptSince: start.getTime() })
+        }
         let next: TurnPlan | null = null
         // Guia da entrega (OPE-282): gerado junto com a primeira prévia ou o primeiro PR da mesa; nos demais inícios, só conferido.
         if (turn.stage === "building" || turn.stage === "opening_pr") startDeliveryGuide(id)
@@ -1348,8 +1351,8 @@ async function holdStageAgent({ doc, config, epicModels }: Loaded, stage: Workbe
 }
 
 /** Grava o modelo solicitado no turno (ou limpa, `null`): a tela o separa da configuração que vale no próximo turno. */
-async function saveTurnModel(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, turnModel: TurnModel | null, stepStartedAt?: Date): Promise<void> {
-    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { turnModel, ...(stepStartedAt ? { stepStartedAt } : {}) } })
+async function saveTurnModel(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, turnModel: TurnModel | null, attemptSince?: number | null): Promise<void> {
+    await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { turnModel, ...(attemptSince !== undefined ? { attemptSince } : {}) } })
     await publishAgentic({ centralId: doc.centralId, workbenchId: String(doc._id), taskId: doc.taskId, turnModelChanged: true })
 }
 
@@ -1391,7 +1394,7 @@ async function runStageAgent(
     if(!step.attach && !isPluginDoc(loaded.doc) && client.session?.update)await client.session.update({sessionID:sessionId,permissions:restricted?validationPermissions():[]})
     log.step(`${WORKBENCH_STAGE_LABELS[step.stage]}: turno iniciado`, { workbenchId: id, agent: agent.agent, model: agent.model })
     // Modelo/provedor falhou: segue com os modelos de fallback do papel (só neste turno).
-    let attemptStart = step.attach ? stepStart(loaded.doc) : new Date(loaded.doc.turnStartedAt ?? 0).getTime()
+    let attemptStart = step.attach ? (doc.attemptSince ?? stepStart(doc)) : new Date(loaded.doc.turnStartedAt ?? 0).getTime()
     const result = await measureModelTurn(
         { role, origin },
         () =>
@@ -1423,7 +1426,7 @@ async function runStageAgent(
                     onSwitch: async (change) => {
                         const { agent, model, variant } = change.to
                         const start = await nextAttemptStart(client, sessionId)
-                        attemptStart = start.getTime()
+                        attemptStart = start ?? Date.now()
                         await saveTurnModel(doc, { stage: step.stage, agent, model, variant, source, fallback: true }, start)
                         publishWorkbenchEvent(id, { type: "notice", level: "warn", message: fallbackNotice(change) })
                         log.warn(`${WORKBENCH_STAGE_LABELS[step.stage]}: modelo de fallback`, { workbenchId: id, from: change.from.model, to: change.to.model, reason: change.reason })
@@ -1525,7 +1528,8 @@ async function buildTurn(
             if (!step.attach) {
                 pendingMemories = null
                 pendingFallback = null
-                await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { stepStartedAt: new Date() } })
+                const start = new Date()
+                await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { stepStartedAt: start, attemptSince: start.getTime() } })
             }
             const result = await runStageAgent(client, loaded, { stage: "building", text, attach: step.attach, onAttached }, sessionId, controller)
             if (result.unattached) throw new AttachUnavailableError(result.message ?? undefined)
@@ -3360,7 +3364,9 @@ async function attemptReconnect(id: string, accepts: (doc: IAgenticWorkbench) =>
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: "Reconectando ao build da prévia em andamento…" })
         return attach("attached")
     }
-    const probe = await probeReconnect(doc.sessionId, stepStart(doc))
+    const probe = doc.attemptSince === null
+        ? { outcome: "transient" as const, follow: false, message: "Não foi possível identificar a tentativa do modelo de fallback." }
+        : await probeReconnect(doc.sessionId, doc.attemptSince ?? stepStart(doc))
     await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { reconnect: { outcome: probe.outcome, message: probe.message, at: new Date() } } })
     if (!probe.follow) {
         // Resposta definitiva: a mesa sai da espera da retomada automática com o motivo na tela.

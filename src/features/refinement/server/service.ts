@@ -474,7 +474,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
     // O runner genérico emite os eventos via `publish`; sem isto a saída não chega ao stream.
     const publish = (event: WorkbenchEventPayload) => publishWorkbenchEvent(id, event)
     // Marco do turno acompanhado (reconexão): delimita o resultado recuperado do histórico.
-    const startedAt = doc.turnStartedAt ? new Date(doc.turnStartedAt).getTime() : 0
+    const startedAt = doc.attemptSince ?? new Date(doc.turnStartedAt ?? 0).getTime()
 
     const attachments = attach ? { files: [], section: "" } : await turnAttachments(doc.taskCode, options.fileIds, controller.signal)
     let prompt = withProtocol(attachments.section ? `${text}\n\n${attachments.section}` : text)
@@ -490,9 +490,9 @@ async function executeTurn(id: string, text: string, controller: AbortController
         const agent = attachThisTurn && saved ? { ...next.agent, agent: saved.agent, model: saved.model, variant: saved.variant } : next.agent
         const origin = attachThisTurn ? (saved?.source ?? null) : next.origin
         const recordRequest = async ({ agent, model, variant }: AgentConfig, fallback: boolean) => {
-            const turnStartedAt = attempt > 0 || fallback ? await nextAttemptStart(client, sessionId) : new Date()
+            const attemptSince = attempt > 0 || fallback ? await nextAttemptStart(client, sessionId) : Date.now()
             const turnModel = { stage: "refining", agent, model, variant, source: next.origin, fallback }
-            await TaskRefinement.updateOne({ _id: id }, { $set: { turnStartedAt, turnModel } })
+            await TaskRefinement.updateOne({ _id: id }, { $set: { attemptSince, turnModel } })
             await publishRefinement(doc.taskId)
             // A ponte de estado não publica quando a mesa continua em "running".
             const { link } = next
@@ -567,7 +567,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
         // Turno terminou sem a especificação: consolida automaticamente (sem novas perguntas), até o limite.
         if (attempt >= REFINEMENT_MAX_RECOVERY_ATTEMPTS) break
         log.warn({ refinementId: id, attempt }, `[refinement] ${doc.taskCode}: turno sem a especificação; consolidando`)
-        await TaskRefinement.updateOne({ _id: id }, { $set: { finalizing: true, turnModel: null, turnStartedAt: new Date(), lastText: textOut, pendingForms: [], pendingPermissions: [] } })
+        await TaskRefinement.updateOne({ _id: id }, { $set: { finalizing: true, turnModel: null, attemptSince: null, lastText: textOut, pendingForms: [], pendingPermissions: [] } })
         await publishRefinement(doc.taskId)
         prompt = withProtocol(buildRefinementFinalizePrompt())
     }
@@ -618,7 +618,7 @@ async function launchTurn(id: string, text: string, options: LaunchOptions = {})
     try {
         // Turno novo começa um episódio novo: marca o início do turno e limpa a causa da parada e o
         // desfecho da reconexão anterior (o ciclo automático do cliente reinicia do zero).
-        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), turnModel: null, runOwner: currentRunOwner(), restart: null, stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
+        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), attemptSince: null, turnModel: null, runOwner: currentRunOwner(), restart: null, stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
     } catch (error) {
         clearWorkbenchActive(id, controller)
         throw error
@@ -871,8 +871,9 @@ async function attemptReconnect(id: string, accepts: (doc: ITaskRefinement) => b
     const availability = await availabilityFor(task)
     if (!availability.available) throw new DomainError(409, availability.reason ?? "Refinar tarefa indisponível", "REFINEMENT_UNAVAILABLE")
     await prepareHub(id)
-    const startedAt = doc.turnStartedAt ? new Date(doc.turnStartedAt).getTime() : 0
-    const probe = await probeReconnect(doc.sessionId, startedAt)
+    const probe = doc.attemptSince === null
+        ? { outcome: "transient" as const, follow: false, message: "Não foi possível identificar a tentativa do Refinador." }
+        : await probeReconnect(doc.sessionId, doc.attemptSince ?? new Date(doc.turnStartedAt ?? 0).getTime())
     await TaskRefinement.updateOne({ _id: doc._id }, { $set: { reconnect: { outcome: probe.outcome, message: probe.message, at: new Date() } } })
     if (!probe.follow) {
         // Resposta definitiva: sai da espera da retomada automática com o motivo na tela.

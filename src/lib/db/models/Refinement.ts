@@ -25,6 +25,7 @@ export interface ITaskRefinement {
     /** Instante em que o último turno começou (delimita a reconexão automática e o attach). */
     turnStartedAt: Date | null
     turnModel?: ITurnModel | null
+    attemptSince?: number | null
     /** Processo que acompanha o turno e a queda por reinício à espera da retomada (OPE-281). */
     runOwner?: IRunOwner | null
     restart?: IRestartMark | null
@@ -76,6 +77,7 @@ const TaskRefinementSchema = new Schema<ITaskRefinement>(
         pendingSessionDeletions: { type: [String], default: [] },
         turnStartedAt: { type: Date, default: null },
         turnModel: { type: Schema.Types.Mixed, default: null },
+        attemptSince: Number,
         runOwner: { type: Schema.Types.Mixed, default: null },
         restart: { type: Schema.Types.Mixed, default: null },
         stopRequestedAt: { type: Date, default: null },

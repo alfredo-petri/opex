@@ -249,9 +249,10 @@ describe('chat durante a execução no fork', () => {
 })
 
 describe('modelos de fallback no fork', () => {
-  it('queda entre gravar e enviar o fallback exclui a resposta do modelo anterior', async () => {
+  it.each([true, false])('queda entre gravar e enviar o fallback exclui a resposta do modelo anterior (marco confirmado: %s)', async (confirmed) => {
     const idle = Date.now() + 5000
-    mocks.client.session.get.mockResolvedValueOnce({ time: { idle } })
+    if (confirmed) mocks.client.session.get.mockResolvedValueOnce({ time: { idle } })
+    else mocks.client.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
     mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
     mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' })
     mocks.publishAgentic.mockImplementation(async () => {
@@ -265,10 +266,11 @@ describe('modelos de fallback no fork', () => {
       mocks.active.delete(id)
       doc.runOwner = { id: 'processo-antigo', preview: false }
       await markLostFork(id)
-      mocks.probe.mockImplementationOnce(async (_id, since) => idle >= since
+      if (confirmed) mocks.probe.mockImplementationOnce(async (_id, since) => idle >= since
         ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
-      expect(await recoverFork(id)).toBe('nothing')
-      expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, idle + 1)
+      expect(await recoverFork(id)).toBe(confirmed ? 'nothing' : 'transient')
+      if (confirmed) expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, idle + 1)
+      else expect(mocks.probe).not.toHaveBeenCalled()
       expect(mocks.runTurn).toHaveBeenCalledOnce()
     } finally {
       mocks.publishAgentic.mockResolvedValue(undefined)
@@ -276,6 +278,7 @@ describe('modelos de fallback no fork', () => {
   })
 
   it('modelo falhou: a mensagem segue com o fallback do papel Fork da conversa (agente do Mode) e avisa', async () => {
+    mocks.client.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
     mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
     let active: unknown
     mocks.runTurn
@@ -292,6 +295,8 @@ describe('modelos de fallback no fork', () => {
     const second = mocks.runTurn.mock.calls[1]![1] as { text: string; agent: unknown }
     expect(second.agent).toEqual({ agent: 'plan', model: 'openai/gpt-5', variant: null })
     expect(active).toMatchObject({ fallback: true, model: 'openai/gpt-5', variant: null })
+    expect(mocks.client.session.get).toHaveBeenCalledTimes(2)
+    expect(fork(dto.id)).toMatchObject({ runState: 'idle', attemptSince: null })
     // OPE-127: o turno do fork desiste da cota/limite do provedor para seguir com o fallback.
     expect((mocks.runTurn.mock.calls[0]![1] as { providerLimit?: unknown }).providerLimit).toEqual({ maxWaitMs: 60_000, maxAttempts: 3 })
     expect(second.text).toContain('A resposta anterior não terminou (cota excedida). Retome de onde parou')

@@ -5,12 +5,12 @@ import { modelChain } from "../logic"
 import type { AgentConfig } from "../schemas"
 import { describeModel } from "./models"
 
-/** A sonda aceita idle >= início. Exclui a resposta anterior mesmo com relógios diferentes.
- * Repete uma leitura transitória antes de gravar o novo modelo e seu marco juntos. */
-export async function nextAttemptStart(client: OpencodeClient, sessionId: string): Promise<Date> {
+/** Limite exclusivo da resposta anterior no relógio do OpenCode. Sem prova, só a retomada fica indeterminada. */
+export async function nextAttemptStart(client: OpencodeClient, sessionId: string): Promise<number | null> {
     const read = async () => client.session.get({ sessionID: sessionId })
-    const previous = await read().catch(() => read())
-    return new Date(Math.max(Date.now(), (previous?.time?.idle ?? 0) + 1))
+    const previous = await read().catch(() => read()).catch(() => null)
+    const idle = previous?.time?.idle
+    return typeof idle === "number" && idle > 0 ? idle + 1 : null
 }
 
 /**
