@@ -3,6 +3,7 @@ import { AgenticWorkbench as Mesa, type IAgenticWorkbench } from "@/lib/db/model
 import { githubRequest } from "@/features/github/client"
 import { publishAgentic } from "./centrals"
 import { cleanHead, contract, publishBranch } from "./verification-branch"
+import { protectedRefs } from "../git-route"
 import { canRetryDispatch, type Verification } from "../verification"
 import type { CentralConfig, VerificationSettings } from "../schemas"
 import { logger } from "@/lib/logger"
@@ -136,9 +137,10 @@ export async function startVerification(
         })
         return
     }
-    if (remote && [spec?.ref, "main", config.git.prTargetBranch, config.git.baseBranch].includes(branch))
+    const reserved = protectedRefs(config.git, doc.gitRoute, spec?.ref).includes(branch)
+    if (remote && reserved)
         throw new Error("A prévia não pode publicar a branch base ou de destino.")
-    if (!spec || !repo || [spec.ref, "main", config.git.prTargetBranch, config.git.baseBranch].includes(branch)) {
+    if (!spec || !repo || reserved) {
         await saveVerification(doc, {
             ...v,
             status: "unavailable",

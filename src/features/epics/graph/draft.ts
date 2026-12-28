@@ -102,7 +102,7 @@ function newDelivery(key: string, label: string, title: string, order: number): 
     }
 }
 
-const satisfiedBy = (node: GraphNodeDto | undefined) => Boolean(node && (node.delivered || (node.task?.isEpic && node.concluded)))
+const satisfiedBy = (node: GraphNodeDto | undefined) => Boolean(node && ((node.integrated ?? node.delivered) || (node.task?.isEpic && node.concluded)))
 
 function newLink(source: GraphNodeDto | undefined, sourceKey: string, target: string): DependencyLink {
     const satisfied = satisfiedBy(source)

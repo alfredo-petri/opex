@@ -2,6 +2,7 @@ import type { IAgenticCentral, IAgenticWorkbench } from "@/lib/db/models/Agentic
 import type { OpencodeFormDto, OpencodePermissionDto } from "@/lib/ai/opencode-events"
 import { PENDING_TURN_ACTIONS, WORKBENCH_STAGES, RUN_STATES, type PendingTurnAction, type RunState, type WorkbenchStage } from "../constants"
 import { parseCentralConfig, asAgenticFlow } from "../logic"
+import { toRouteDto } from "../git-route"
 import { asReconnectOutcome } from "../reconnect"
 import type { CentralDto, SlotQueueDto, WorkbenchDto, WorkbenchSummaryDto } from "../types"
 
@@ -50,6 +51,7 @@ export function toWorkbenchDto(doc: IAgenticWorkbench, buildQueuePosition: numbe
         sessionId: doc.sessionId ?? null,
         sessionDirectory: doc.sessionDirectory ?? null,
         branch: doc.branch ?? null,
+        route: toRouteDto(doc.gitRoute),
         worktreePath: doc.worktreePath ?? null,
         port: doc.port ?? null,
         previewUrl: doc.previewUrl ?? null,

@@ -7,7 +7,9 @@ import { logger } from "@/lib/logger"
 import { EPIC_ERROR } from "@/features/epics/constants"
 import { EPIC_EXECUTION_ERROR, HOLD_REASONS } from "@/features/epics/execution/constants"
 import { holdsFor, recordStartFailure } from "@/features/epics/server/execution/dispatches"
+import { INTEGRATION_ERROR } from "@/features/epics/integration/constants"
 import { blocksFor } from "@/features/epics/server/gate"
+import { recheckFailedRoutes } from "@/features/epics/server/integration/route"
 import { parseCentralConfig, resolveCentralColumns } from "../logic"
 import type { AgenticColumns, CentralConfig } from "../schemas"
 import type { QueueItemDto } from "../types"
@@ -25,10 +27,10 @@ import { startPendingTurn, startWorkbenchFromQueue } from "./workflow"
  */
 
 /** Erros que não devem travar a fila (a tarefa não é mais candidata: segue para a próxima). */
-const SKIP_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_OTHER_PROJECT", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", "REFINEMENT_UNAVAILABLE", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked, EPIC_EXECUTION_ERROR.held])
+const SKIP_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_OTHER_PROJECT", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", "REFINEMENT_UNAVAILABLE", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked, EPIC_EXECUTION_ERROR.held, INTEGRATION_ERROR.unavailable, INTEGRATION_ERROR.changed])
 
 /** Recusas normais da abertura: não contam como tentativa falha do card posto na fila pelo épico (OPE-274). */
-const EXPECTED_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked, EPIC_EXECUTION_ERROR.held])
+const EXPECTED_CODES = new Set<string>(["WORKBENCH_EXISTS", "TASK_NOT_FOUND", "CENTRAL_NOT_FOUND", EPIC_ERROR.rootNotExecutable, EPIC_ERROR.taskBlocked, EPIC_EXECUTION_ERROR.held, INTEGRATION_ERROR.unavailable, INTEGRATION_ERROR.changed])
 
 interface LoadedCentral {
     projectId: string
@@ -142,6 +144,7 @@ async function runPump(centralId: string): Promise<void> {
         const columnKey = central.columns.queue
         if (resumed.blocked || !columnKey || !central.config.enabled) return
         if (open >= central.config.maxConcurrent) return
+        await recheckFailedRoutes(central.projectId)
         for (const item of await waitingTasks(centralId, central.projectId, columnKey)) {
             if (open >= central.config.maxConcurrent) break
             if (item.blocks.length || item.hold) continue

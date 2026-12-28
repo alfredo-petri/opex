@@ -6,6 +6,7 @@ import { CI_CHECK_MERGE_STATES, ciFixDecision, describeCiState, type CiResult } 
 import {fetchCiState} from './ci-state'
 export {fetchCiState}
 import { DEFAULT_AGENTIC_CI, type AgenticCi } from "../schemas"
+import { isIsolated, routeMismatch } from "../git-route"
 import { formatPrFeedback } from "../prompts"
 import { centralLogger } from "./log"
 import { closeOrphanWorkPeriods } from "./timer-sync"
@@ -151,6 +152,19 @@ export function describeChecks(pull: Pick<GithubPull, "mergeable_state">): { tex
 
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+
+/**
+ * CI do PR para a branch do épico (OPE-289). Ela costuma não ter verificações obrigatórias, então o GitHub libera o merge
+ * antes de o CI começar: aqui ele precisa ter passado ou, se nada rodou, continuar assim na varredura seguinte.
+ */
+async function integrationChecks(id: string, repo: string, headSha: string, uncheckedSha: string | null | undefined): Promise<string> {
+    const { state } = await fetchCiState(repo, headSha)
+    if (state === "passed") return "ready"
+    if (state !== "none") return "Merge automático aguardando as verificações (CI) deste commit"
+    if (uncheckedSha === headSha) return "unchecked"
+    await savePrCursors(id, { uncheckedSha: headSha })
+    return "Nenhuma verificação (CI) neste commit: o merge automático espera a próxima varredura"
+}
 
 export async function watchPullRequests(): Promise<string> {
     await dbConnect()
@@ -307,6 +321,14 @@ export async function watchPullRequests(): Promise<string> {
             const headSha = pull.head?.sha
             report.step(describeReviewStatus(await gate.reviewStatus(repo, pr.number, headSha), headSha))
 
+            // Destino diferente do da mesa (OPE-289): nem conflito, nem CI, nem merge automático agem sobre este PR.
+            const mismatch = routeMismatch(doc.gitRoute, pull.base?.ref)
+            if (mismatch) {
+                report.step(mismatch, "error")
+                await idle(`PR aponta para ${pull.base?.ref}, e não para ${doc.gitRoute!.target}`)
+                continue
+            }
+
             // Merge bloqueado por conflito: aciona a resolução automática no próprio PR (sem aprovação).
             if (pullHasConflict(pull)) {
                 if (conflictUntried(pr, pull)) {
@@ -374,6 +396,8 @@ export async function watchPullRequests(): Promise<string> {
                 if (checks) report.step(ci.fixCi ? checks.text : `${checks.text} · correção automática desligada na central`, checks.level)
             }
 
+            const autoMergeable = configOf.get(doc.centralId)?.autoMerge !== false && prMergeReady({ mergeable: pull.mergeable, mergeableState: pull.mergeable_state, draft: pull.draft })
+            const ciGate = autoMergeable && isIsolated(doc.gitRoute) && headSha ? await integrationChecks(id, repo, headSha, pr.uncheckedSha) : null
             // Merge automático (OPE-50): a central pode mandar o agente mergear o próprio PR.
             // Só quando o PR está pronto (sem conflito, sem bloqueios e fora do rascunho); a mesa segue
             // elegível enquanto o GitHub não liberar as verificações/regras.
@@ -384,10 +408,12 @@ export async function watchPullRequests(): Promise<string> {
                 report.step(`Merge automático aguardando: ${mergeWaitReason(pull)}`)
             } else if (await gate.blocksAutoMerge(repo, pr.number, headSha)) {
                 report.step(`Merge automático aguardando a revisão automática${headSha ? ` do commit ${headSha.slice(0, 7)}` : ""}`)
+            } else if (ciGate && ciGate !== "ready" && ciGate !== "unchecked") {
+                report.step(ciGate)
             } else {
                 report.step("PR pronto para o merge automático", "success")
                 await report.finish("action", "PR pronto → merge automático")
-                const started = await handlePrAutoMerge(id, { baseBranch: pull.base?.ref ?? "a branch de destino" })
+                const started = await handlePrAutoMerge(id, { baseBranch: pull.base?.ref ?? "a branch de destino", unchecked: ciGate === "unchecked" })
                 if (started) autoMerges++
                 continue
             }

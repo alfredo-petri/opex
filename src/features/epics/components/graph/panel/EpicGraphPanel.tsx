@@ -121,7 +121,7 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
                 ) : current === "metricas" ? (
                     <EpicMetricsTab epicId={epic.id} />
                 ) : current === "desenvolvimento" ? (
-                    <DevelopmentTab node={node} readOnly={readOnly} />
+                    <DevelopmentTab epicId={epic.id} node={node} readOnly={readOnly} />
                 ) : (
                     <HistoryTab key={node.task!.id} taskId={node.task!.id} />
                 )}

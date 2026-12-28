@@ -1,0 +1,275 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FakeRefs } from '../../helpers/fake-refs'
+import type { MemoryModel } from '../../helpers/memory-model'
+
+/**
+ * Fluxo da mesa com a branch de integração do épico (OPE-289): abertura, turnos, varredura do PR e merge, com o GitHub
+ * simulado e a rota real.
+ */
+
+const mocks = vi.hoisted(() => ({
+  prepareHub: vi.fn(),
+  publish: vi.fn(),
+  publishAgentic: vi.fn(async () => undefined),
+  loadCentral: vi.fn(),
+  repoForProject: vi.fn(async () => ({ repo: 'org/app', repoUrl: 'https://github.com/org/app' })),
+  syncTimer: vi.fn(async () => undefined),
+  pumpQueue: vi.fn(async () => undefined),
+  recordAudit: vi.fn(async () => undefined),
+  runTurn: vi.fn(),
+  refs: null as unknown as FakeRefs,
+  models: {} as Record<string, MemoryModel>,
+  getTask: vi.fn(),
+  /** Relato da varredura: por que ela agiu ou esperou. */
+  step: vi.fn(),
+  recordMerge: vi.fn(async () => undefined),
+  availability: vi.fn(async () => ({ available: true, reason: null })),
+  settings: vi.fn(),
+  moveTask: vi.fn(async () => undefined),
+  blocksAutoMerge: vi.fn(async () => false),
+}))
+
+vi.unmock('@/features/epics/server/integration/route')
+// Métricas dos agentes (OPE-122): o registro dos fatos é mockado (sem banco nem consulta real).
+vi.mock('@/features/agent-metrics/server/record', () => ({ recordWorkbenchEvent: vi.fn(async () => undefined), recordPrReviewReplanned: vi.fn(async () => undefined), recordAgentEvent: vi.fn(), recordAgentRun: vi.fn() }))
+vi.mock('@/features/agentic/server/developer-memories', () => ({ syncDeveloperMemories: async () => ({ applied: true, section: '' }), withDeveloperMemories: (_sync: unknown, text: string) => text }))
+vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.recordAudit, AcaoAuditoria: { ATUALIZAR: 'ATUALIZAR', EXCLUIR: 'EXCLUIR', CRIAR: 'CRIAR' } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
+vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({
+  getOpencodeClient: vi.fn(async () => ({
+    session: {
+      get: async () => ({ id: 'sess-1', location: { directory: '/home/u/app/worktrees/ope-50' } }),
+      create: async () => ({ id: 'sess-1', location: { directory: '/home/u/app' } }),
+    },
+  })),
+}))
+vi.mock('@/features/github/client', async () => {
+  mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
+  return mocks.refs.clientMock()
+})
+vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/features/epics/server/deliveries', () => ({ recordWorkbenchMerge: mocks.recordMerge, refreshDeliveries: vi.fn(async () => undefined) }))
+vi.mock('@/features/refinement/server/service', () => ({ refinementSnapshot: vi.fn(async () => null), releaseRefinementSession: vi.fn(async () => undefined) }))
+vi.mock('@/lib/db/models/Agentic', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  const workbench = memoryModel()
+  const create = workbench.create
+  workbench.create = (doc: Record<string, unknown>) => create({ startedAt: new Date(), updatedAt: new Date(), ...doc })
+  return { AgenticWorkbench: workbench, AgenticCentral: memoryModel(), AgenticEvent: memoryModel(), AgenticBuild: memoryModel() }
+})
+vi.mock('@/features/agentic/server/centrals', () => ({
+  loadCentral: mocks.loadCentral,
+  repoForProject: mocks.repoForProject,
+  publishAgentic: mocks.publishAgentic,
+  entryColumnForProject: vi.fn(async () => null),
+}))
+// Registro de atividade real do hub (OPE-266: a corrida da reserva depende dele); o resto é mockado.
+vi.mock('@/features/agentic/server/hub', async (importOriginal) => {
+  const actual = (await importOriginal()) as typeof import('@/features/agentic/server/hub')
+  return {
+  prepareHub: mocks.prepareHub,
+  publishWorkbenchEvent: mocks.publish,
+  isWorkbenchActive: actual.isWorkbenchActive,
+  markWorkbenchActive: actual.markWorkbenchActive,
+  tryMarkWorkbenchActive: actual.tryMarkWorkbenchActive,
+  clearWorkbenchActive: actual.clearWorkbenchActive,
+  abortWorkbenchRun: vi.fn(),
+  dropWorkbenchEvents: vi.fn(),
+  flushWorkbenchEvents: vi.fn(async () => undefined),
+  subscribeWorkbench: vi.fn(),
+  listWorkbenchEvents: vi.fn(),
+  }
+})
+vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
+vi.mock('@/features/agentic/server/ports', () => ({ releasePreviewPort: vi.fn(async () => undefined), allocatePreviewPort: vi.fn(), waitForPreview: vi.fn() }))
+vi.mock('@/features/agentic/server/timer-sync', () => ({ syncWorkbenchTimer: mocks.syncTimer, accumulateWorkPeriodUsage: vi.fn(), closeOrphanWorkPeriods: vi.fn(async () => 0) }))
+vi.mock('@/features/agentic/server/session-cleanup', () => ({ deleteWorkbenchSession: vi.fn(async () => true), flushPendingSessionDeletions: vi.fn(async () => undefined) }))
+vi.mock('@/features/agentic/server/queue', () => ({ pumpCentralQueue: mocks.pumpQueue }))
+vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: mocks.settings, agenticAvailability: mocks.availability }))
+vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn }))
+vi.mock('@/features/tasks/server/service', () => ({ getTask: mocks.getTask, moveTask: mocks.moveTask }))
+vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
+// Varredura real dos PRs (OPE-266): revisão automática, relato e agenda mockados.
+vi.mock('@/features/pr-review/server/gate', () => ({
+  loadPrReviewGate: async () => ({ replan: () => ({ allowed: true, reason: null }), blocksAutoMerge: mocks.blocksAutoMerge, reviewStatus: async () => ({ enabled: true, state: 'running', verdict: null }) }),
+}))
+vi.mock('@/features/agentic/server/pr-watch-schedule', () => ({ loadPrWatchSchedule: async () => null }))
+vi.mock('@/features/agentic/server/pr-watch-report', () => ({ startPrWatchReport: async () => ({ step: mocks.step, finish: vi.fn(async () => undefined), fail: vi.fn(async () => undefined) }) }))
+// Sem espera real entre as leituras do estado de merge (GitHub calculando).
+vi.mock('@/features/agentic/server/pull-merge-state', async (importOriginal) => {
+  const actual = (await importOriginal()) as typeof import('@/features/agentic/server/pull-merge-state')
+  return { ...actual, readPullMergeState: (repo: string, number: number) => actual.readPullMergeState(repo, number, { delayMs: 0 }) }
+})
+
+import { AgenticCentral, AgenticWorkbench, type IAgenticWorkbench } from '@/lib/db/models/Agentic'
+import { Epic, type IEpic } from '@/lib/db/models/Epic'
+import type { GitRoute } from '@/features/agentic/git-route'
+import { watchPullRequests } from '@/features/agentic/server/pr-watch'
+import { defaultCentralConfig, DEFAULT_AGENTIC_SETTINGS } from '@/features/agentic/schemas'
+import { handlePrAutoMerge, handlePrMerged, implement, retry, startWorkbench } from '@/features/agentic/server/workflow'
+import { integrationOf } from '../../helpers/epic-integration'
+
+const benches = AgenticWorkbench as unknown as MemoryModel
+const centrals = AgenticCentral as unknown as MemoryModel
+const epics = Epic as unknown as MemoryModel
+const REPO = 'org/app'
+const BRANCH = 'epic/x'
+
+let taskId = ''
+let projectId = ''
+
+const bench = () => benches.docs[0] as unknown as IAgenticWorkbench
+const epic = () => epics.docs[0] as unknown as IEpic
+const route = (): GitRoute => ({ mode: 'isolated', epicId: 'e1', integrationId: `int-${BRANCH}`, repo: REPO, base: BRANCH, target: BRANCH, finalTarget: 'main', baseSha: null, at: new Date() })
+const turns = () => mocks.runTurn.mock.calls.map(([, request]) => request as { stage: string; text: string })
+const succeeded = (text = '```json\n{"ok": true}\n```') => ({ outcome: 'succeeded', text, message: null, costUsd: 0, durationMs: 1 })
+const pull = (base: string, fields: Record<string, unknown> = {}) => mocks.refs.pull(REPO, 7, { state: 'open', merged: false, merged_at: null, merge_commit_sha: null, mergeable: true, mergeable_state: 'clean', draft: false, base: { ref: base, sha: 'app-m2' }, head: { ref: 'feat/ope-2', sha: 'h1' }, ...fields })
+/** CI do commit do PR: o GitHub simulado devolve as verificações dadas. */
+const steps = () => mocks.step.mock.calls.map(([text]) => String(text)).join('\n')
+const checks = (...conclusions: (string | null)[]) => mocks.refs.checks(REPO, 'h1', conclusions.map((conclusion, index) => ({ id: index + 1, name: `Vitest ${index}`, status: conclusion ? 'completed' : 'in_progress', conclusion })))
+const open = (fields: Record<string, unknown> = {}) =>
+  benches.create({ centralId: 'c1', taskId, taskCode: 'OPE-2', taskTitle: 'Tela', stage: 'pr_open', runState: 'idle', sessionId: 'sess-1', sessionDirectory: '/home/u/app', branch: 'feat/ope-2', worktreePath: '/home/u/app/worktrees/ope-50', pr: { number: 7, url: 'https://github.com/org/app/pull/7', state: 'open', lastReviewId: 0, lastCommentId: 0, closedNotified: false }, pendingSessionDeletions: [], plans: [{ version: 1, text: '# Plano', feedback: null, createdAt: new Date() }], gitRoute: route(), ...fields })
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  for (const model of [benches, centrals, epics, ...Object.values(mocks.models)]) model.docs.length = 0
+  mocks.refs.reset()
+  mocks.refs.set(REPO, 'main', ['app-m1', 'app-m2'])
+  mocks.refs.set(REPO, BRANCH, ['app-m1', 'app-m2', 'x1'])
+  projectId = String((await mocks.models.project!.create({ name: 'App', repo: REPO }))._id)
+  taskId = String((await mocks.models.task!.create({ code: 'OPE-2', projectId, epicId: 'e1', taskType: 'feature' }))._id)
+  await epics.create({ taskId: 'e1', status: 'active', integrations: [integrationOf(projectId, REPO, BRANCH)] })
+  const base = defaultCentralConfig('/home/u/app')
+  const config = { ...base, git: { ...base.git, autoMerge: true }, cleanup: { teardownEnvironment: false, removeWorktree: false, deleteBranch: false } }
+  await centrals.create({ _id: 'c1', projectId, config })
+  mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId }, config })
+  mocks.settings.mockResolvedValue({ settings: DEFAULT_AGENTIC_SETTINGS })
+  mocks.getTask.mockResolvedValue({ id: taskId, code: 'OPE-2', title: 'Tela', columnId: 'todo', project: { id: projectId }, epicId: 'e1', agenticFlow: null, taskType: 'feature', pluginTarget: null })
+  mocks.runTurn.mockResolvedValue(succeeded())
+})
+
+describe('abertura', () => {
+  it('grava a rota com a mesa e o plano já nasce sobre a branch do épico', async () => {
+    const dto = await startWorkbench('c1', taskId)
+    expect(bench().gitRoute).toMatchObject({ mode: 'isolated', base: BRANCH, target: BRANCH, finalTarget: 'main' })
+    expect(dto.route).toEqual({ mode: 'isolated', base: BRANCH, target: BRANCH, finalTarget: 'main' })
+    await vi.waitFor(() => expect(turns()[0]!.text).toContain(`origin/${BRANCH}`))
+  })
+
+  it('branch removida: nenhuma mesa é criada, nem com outra branch', async () => {
+    mocks.refs.remove(REPO, BRANCH)
+    await expect(startWorkbench('c1', taskId)).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    expect(benches.docs).toHaveLength(0)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+})
+
+describe('turnos da mesa aberta', () => {
+  it('a implementação parte da branch do épico e grava o commit de origem', async () => {
+    await open({ stage: 'plan_review', pr: null })
+    await implement(String(bench()._id))
+    await vi.waitFor(() => expect(turns()[0]!.text).toContain(`origin/${BRANCH}`))
+    expect(bench().gitRoute!.baseSha).toBe('x1')
+  })
+
+  it('branch removida antes de implementar: o turno não começa e a mesa continua onde estava', async () => {
+    await open({ stage: 'plan_review', pr: null })
+    mocks.refs.remove(REPO, BRANCH)
+    await expect(implement(String(bench()._id))).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    expect(bench()).toMatchObject({ stage: 'plan_review', runState: 'idle' })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('trocar a branch do épico não redireciona a mesa aberta', async () => {
+    await open({ stage: 'plan_review', pr: null })
+    epic().integrations = [{ ...epic().integrations![0]!, state: 'retired' }, integrationOf(projectId, REPO, 'epic/y')]
+    await implement(String(bench()._id))
+    await vi.waitFor(() => expect(turns()[0]!.text).toContain(`origin/${BRANCH}`))
+    expect(turns()[0]!.text).not.toContain('epic/y')
+  })
+})
+
+describe('varredura do PR', () => {
+  it('PR redirecionado para main nunca é mergeado sozinho', async () => {
+    await open()
+    pull('main')
+    checks('success')
+    await watchPullRequests()
+    await watchPullRequests()
+    expect(steps()).toContain(`o destino desta mesa é ${BRANCH}`)
+    expect(bench().stage).toBe('pr_open')
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('PR com conflito ou CI com falha, mas com outro destino, também não é tocado', async () => {
+    await open()
+    pull('main', { mergeable: false, mergeable_state: 'dirty' })
+    checks('failure')
+    await watchPullRequests()
+    expect(steps()).toContain(`o destino desta mesa é ${BRANCH}`)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('espera o CI mesmo com o GitHub liberando o merge, e segue quando passa', async () => {
+    await open()
+    pull(BRANCH)
+    checks(null)
+    await watchPullRequests()
+    expect(steps()).toContain('aguardando as verificações (CI) deste commit')
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    checks('success')
+    await watchPullRequests()
+    await vi.waitFor(() => expect(turns()[0]).toMatchObject({ stage: 'merging_pr' }))
+  })
+
+  it('sem nenhuma verificação, só segue na segunda varredura do mesmo commit', async () => {
+    await open()
+    pull(BRANCH)
+    await watchPullRequests()
+    expect(steps()).toContain('Nenhuma verificação (CI) neste commit')
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    pull(BRANCH, { head: { ref: 'feat/ope-2', sha: 'h2' } })
+    await watchPullRequests()
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    await watchPullRequests()
+    await vi.waitFor(() => expect(turns()[0]).toMatchObject({ stage: 'merging_pr' }))
+  })
+
+  it('sem branch de integração, o merge continua como antes: não espera a segunda varredura', async () => {
+    await open({ gitRoute: null })
+    pull('main')
+    await watchPullRequests()
+    await vi.waitFor(() => expect(turns()[0]).toMatchObject({ stage: 'merging_pr' }))
+  })
+})
+
+describe('merge', () => {
+  it('o destino é conferido de novo logo antes do turno', async () => {
+    await open()
+    pull('main')
+    await handlePrAutoMerge(String(bench()._id), { baseBranch: BRANCH }).catch(() => null)
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+    expect(bench().stage).toBe('pr_open')
+  })
+
+  it('tentar de novo com o PR redirecionado é recusado', async () => {
+    await open({ stage: 'merging_pr', runState: 'failed', lastStage: 'merging_pr', lastPrompt: { stage: 'merging_pr', text: 'merge' } })
+    pull('main')
+    await expect(retry(String(bench()._id))).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('o merge confirmado registra a entrega com o destino do GitHub e a rota da mesa', async () => {
+    await open()
+    await handlePrMerged(String(bench()._id), { mergedAt: new Date(), mergeCommitSha: 'm1', baseRef: BRANCH })
+    await vi.waitFor(() => expect(mocks.recordMerge).toHaveBeenCalledWith(taskId, expect.objectContaining({ number: 7, baseRef: BRANCH, mergeCommitSha: 'm1' }), expect.objectContaining({ integrationId: `int-${BRANCH}` })))
+  })
+
+  it('merge que entrou em outra branch avisa que as dependentes continuam esperando', async () => {
+    await open()
+    await handlePrMerged(String(bench()._id), { mergedAt: new Date(), mergeCommitSha: 'm1', baseRef: 'main' })
+    expect(mocks.publish).toHaveBeenCalledWith(String(bench()._id), expect.objectContaining({ level: 'warn', message: expect.stringContaining(`O PR entrou em main, e não em ${BRANCH}`) }))
+  })
+})

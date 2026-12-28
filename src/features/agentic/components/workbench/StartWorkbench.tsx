@@ -5,6 +5,7 @@ import { Info, ListOrdered, Loader2, Play, Wand2 } from "lucide-react"
 import { ReasonButton } from "@/components/ui/reason-button"
 import type { ModelVariantValue } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/model-picker/ModelVariantFields"
 import { useEpics } from "@/features/epics/components/EpicsProvider"
+import { EpicNextRoute } from "@/features/epics/components/integration/CodeRoute"
 import { blockedMessage, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "@/features/epics/constants"
 import { useTaskDetail } from "@/features/tasks/hooks/useTasks"
 import { useRefinementRealtime, useTaskRefinement } from "@/features/refinement/hooks/useRefinement"
@@ -104,9 +105,10 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
                 <p className="text-sm text-muted-foreground">
                     A mesa trabalha no diretório <span className="font-mono text-foreground">{central.config.sessionDirectory}</span>: refine a tarefa com o Agente Refinador ou comece direto pelo plano. Você revisa o plano antes de qualquer alteração no código.
                 </p>
+                {task.data?.epicId && task.data.project && task.data.taskType !== "plugin" && <EpicNextRoute epicId={task.data.epicId} projectId={task.data.project.id} className="text-muted-foreground" />}
                 {queueItem?.hold && (
                     <p role="status" className="text-xs text-muted-foreground">
-                        {queueItem.hold.label}. Você ainda pode abrir esta mesa à mão.
+                        {queueItem.hold.label}. {queueItem.hold.reason === "route_unavailable" ? "Corrija a branch nas configurações do épico." : "Você ainda pode abrir esta mesa à mão."}
                     </p>
                 )}
                 {queueItem?.position && (

@@ -12,6 +12,7 @@ import type { EpicExecutionDto } from "../../execution/types"
 import type { GraphNodeDto } from "../../graph/types"
 import { useEpicExecutionMutations } from "../../hooks/useEpicExecution"
 import type { ExecutionDialog } from "../../hooks/useGraphActions"
+import { EpicRouteList } from "../integration/CodeRoute"
 
 interface EpicExecutionDialogsProps {
     dialog: ExecutionDialog
@@ -79,9 +80,12 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
                 </li>
                 <li>{maxParallel === null ? "Sem limite próprio: vale o limite de mesas de cada central." : `Até ${maxParallel} em paralelo neste épico, sem passar do limite de cada central.`}</li>
                 {retained > 0 && <li>{retained === 1 ? "1 tarefa aprovada numa análise continua esperando" : `${retained} tarefas aprovadas em análises continuam esperando`} sua liberação: abra a tarefa no grafo e escolha Liberar para o automático.</li>}
-                <li>Cada entrega libera as próximas só depois do merge na branch de destino.</li>
+                <li>Cada entrega libera as próximas só depois do merge comprovado: na branch do épico, quando o repositório tem uma, ou no destino da central.</li>
                 <li>Você continua aprovando os planos, respondendo às perguntas{flow === "auto_pr" ? "" : ", testando as prévias"} e fazendo o merge dos PRs.</li>
             </Facts>
+            <div className="mt-3">
+                <EpicRouteList epicId={execution.epicId} projectIds={nodes.flatMap((node) => (node.kind === "delivery" && node.counted && !node.concluded && node.projectId ? [node.projectId] : []))} />
+            </div>
         </ConfirmDialog>
     )
 }
@@ -140,6 +144,7 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
         >
             <div className="space-y-3">
                 <Forecast rows={rows} nodes={nodes} />
+                <EpicRouteList epicId={execution.epicId} projectIds={rows.map((row) => row.projectId)} />
                 {chosen.length < taskIds.length && (
                     <p role="status" className="text-sm text-warning">
                         {deliveries(taskIds.length - chosen.length)} deixaram de estar disponíveis e ficaram de fora.

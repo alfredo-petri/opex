@@ -56,6 +56,7 @@ export const HOLD_REASONS = {
     finished: "Entrega já terminada",
     old_cycle: "De um ciclo anterior do épico",
     awaiting_release: "Aguarda sua liberação",
+    route_unavailable: "Branch do épico indisponível",
 } as const
 export type HoldReason = keyof typeof HOLD_REASONS
 

@@ -76,6 +76,7 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
     const [closing, setClosing] = useState<CloseEpicMode | null>(null)
     const { progress, status } = epic
     const active = status === "active"
+    const integrated = epic.children.filter((child) => child.counted && child.integrated && !child.delivered).length
     const remaining = tasks.filter((task) => task.columnId === epic.columnKey && task.id !== epic.id).length
     const waiting = !progress.total ? "O épico ainda não tem tarefas" : !progress.complete ? "Ainda há tarefas do épico em aberto" : null
 
@@ -137,7 +138,8 @@ function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; colum
                 <EpicCounters progress={progress} />
                 {progress.delivered < progress.concluded && (
                     <p className="text-xs text-muted-foreground">
-                        {progress.delivered} de {progress.concluded} concluídas com merge comprovado.
+                        {progress.delivered} de {progress.concluded} concluídas com merge comprovado{integrated ? " no destino final" : ""}.
+                        {integrated > 0 && ` ${integrated === 1 ? "1 está" : `${integrated} estão`} só na branch do épico.`}
                     </p>
                 )}
                 {epic.checkError && <p className="text-xs text-destructive">Não foi possível comparar com o GitHub: {epic.checkError}</p>}

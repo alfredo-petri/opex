@@ -1,4 +1,5 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
+import type { GitRoute } from "@/features/agentic/git-route"
 
 /**
  * Desenvolvimento agêntico (Integrações › Agentes › Agente Desenvolvedor):
@@ -74,6 +75,8 @@ export interface IWorkbenchPr {
     ciFixHeadSha?: string | null
     /** Falhas tratadas na última correção (`sha:ids das verificações`): o mesmo conjunto não é tratado de novo; uma reexecução gera ids novos. */
     ciFixKey?: string | null
+    /** Commit visto sem nenhuma verificação: o merge automático na branch do épico espera a varredura seguinte (OPE-289). */
+    uncheckedSha?: string | null
     /** Correções de CI seguidas (zera quando o CI do PR fica verde); limite opcional na central. */
     ciFixAttempts?: number
     /** Aviso de limite de correções de CI já dado para a sequência atual. */
@@ -288,6 +291,8 @@ export interface IAgenticWorkbench {
     forkNotesSynced: boolean
     /** Mesa concluída com forks em aberto aguardando a decisão do usuário (política "Sempre perguntar"). */
     forksDonePrompt: { count: number; at: Date } | null
+    /** Base e destino do código, gravados na abertura (OPE-289); ausente = os da central, lidos na hora. */
+    gitRoute?: GitRoute | null
     pr: IWorkbenchPr | null
     pastPrs: IWorkbenchPr[]
     /** Conclusão manual (sem PR) pela ação "Definir etapa": motivo e etapa de origem; `null` na conclusão pelo merge. */
@@ -372,6 +377,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         forkNotes: { type: [Schema.Types.Mixed] as unknown as IForkNote[], default: [] },
         forkNotesSynced: { type: Boolean, default: true },
         forksDonePrompt: { type: Schema.Types.Mixed, default: null },
+        gitRoute: { type: Schema.Types.Mixed, default: null },
         pr: { type: Schema.Types.Mixed, default: null },
         pastPrs: { type: [Schema.Types.Mixed] as unknown as IWorkbenchPr[], default: [] },
         manualCompletion: { type: Schema.Types.Mixed, default: null },

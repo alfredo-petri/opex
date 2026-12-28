@@ -163,6 +163,10 @@ export function toSummary(item: EpicData, context: EpicContext): EpicSummaryDto 
         checkedAt: checkedAt?.toISOString() ?? null,
         concludedAt: item.epic.concludedAt ? new Date(item.epic.concludedAt).toISOString() : null,
         execution: toExecutionSummary(item.epic),
+        awaitingFinal: item.children.filter((child) => {
+            const state = context.states.get(taskKey(String(child._id)))
+            return Boolean(state?.integrated?.delivered && !state.proof.delivered)
+        }).length,
     }
 }
 
@@ -251,6 +255,7 @@ export async function getEpic(epicId: string): Promise<EpicDetailDto> {
                 cancelled: flags.cancelled,
                 counted: countsInProgress(flags),
                 delivered: flags.delivered,
+                integrated: state?.integrated?.delivered ?? null,
                 pr: state?.proof.pr ?? null,
                 workbench: workbench ? { id: String(workbench._id), stage: workbench.stage, running: workbench.runState === "running" } : null,
                 blocked: flags.blocked,

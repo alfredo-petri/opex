@@ -6,11 +6,13 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('framer-motion', async () => (await import('../../helpers/framer-motion')).framerMotionMock())
 vi.mock('@/features/color-palette/components/ColorPaletteField', () => ({ ColorPaletteField: () => null }))
+// A branch de cada repositório lê a API por conta própria (epic-integration-screen.test.tsx).
+vi.mock('@/features/epics/components/integration/EpicIntegrationSection', () => ({ EpicIntegrationSection: ({ epicId }: { epicId: string }) => <section aria-label="Branch de cada repositório">{epicId}</section> }))
 
 import { EpicEditDialog } from '@/features/epics/components/dialogs/EpicEditDialog'
 import type { EpicSummaryDto } from '@/features/epics/types'
 
-const epic = { code: 'OPE-1', title: 'Campanhas', color: '#A78BFA', icon: 'star', columnName: 'Campanhas', execution: { mode: 'assisted', maxParallel: null, flow: null, state: 'idle' } } as unknown as EpicSummaryDto
+const epic = { id: 'e1', code: 'OPE-1', title: 'Campanhas', color: '#A78BFA', icon: 'star', columnName: 'Campanhas', execution: { mode: 'assisted', maxParallel: null, flow: null, state: 'idle' } } as unknown as EpicSummaryDto
 
 function show(onSubmit = vi.fn()) {
   render(<EpicEditDialog epic={epic} open submitting={false} onSubmit={onSubmit} onClose={vi.fn()} />)
@@ -24,6 +26,7 @@ describe('EpicEditDialog', () => {
     const body = screen.getByLabelText('Título').closest('.overflow-y-auto')
     expect(body).not.toBeNull()
     expect(body!.contains(screen.getByLabelText('Limite de tarefas em paralelo'))).toBe(true)
+    expect(body!.contains(screen.getByRole('region', { name: 'Branch de cada repositório' }))).toBe(true)
     expect(body!.contains(screen.getByRole('heading', { name: 'Editar o épico OPE-1' }))).toBe(false)
     expect(body!.contains(screen.getByRole('button', { name: 'Salvar' }))).toBe(false)
     expect(body!.contains(screen.getByRole('button', { name: 'Cancelar' }))).toBe(false)

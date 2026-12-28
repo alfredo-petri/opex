@@ -84,7 +84,7 @@ export function EpicGraphDialogs({ dialog, graph, draft, execution, onStarted, o
         case "start-tasks":
             return execution ? <EpicExecutionDialogs dialog={dialog} execution={execution} nodes={nodes} onClose={onClose} onDone={onStarted} onFailure={onFailure} /> : null
         case "start":
-            return <StartWorkbenchDialog node={dialog.node} onClose={onClose} />
+            return <StartWorkbenchDialog epicId={epic.id} node={dialog.node} onClose={onClose} />
         case "transfer":
             return (
                 <TransferDialog

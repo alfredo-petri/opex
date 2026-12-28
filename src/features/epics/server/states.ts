@@ -6,6 +6,7 @@ import { Project, type IProject } from "@/lib/db/models/Project"
 import { parseCentralConfig } from "@/features/agentic/logic"
 import { DEPENDENCY_REASONS } from "../constants"
 import { proofOf, type DeliveryProof } from "../delivery-proof"
+import { activeIntegration, awaitingFinal, integrationProofOf } from "../integration/rules"
 import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
 
 /**
@@ -24,7 +25,10 @@ export interface NodeState {
     /** Na coluna de conclusão do projeto (épico: concluído). */
     concluded: boolean
     cancelled: boolean
+    /** Entrega no destino final: vale para quem está fora do épico. */
     proof: DeliveryProof
+    /** Entrega na branch de integração do épico (OPE-289); `null` = o repositório herda da central. */
+    integrated: DeliveryProof | null
     checkedAt: Date | null
 }
 
@@ -74,7 +78,9 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
     const projectByRepo = new Map(projects.map((project) => [project.repo.toLowerCase(), project as LeanProject]))
     const linkByTask = new Map(links.map((link) => [link.taskId, link]))
     const deliveryByKey = new Map(deliveries.map((delivery) => [delivery.key, delivery as ITaskDelivery]))
-    const targets = await targetBranchesByProject([...projectById.keys()])
+    const parentIds = [...new Set([...tasks.values()].flatMap((task) => (task.epicId ? [task.epicId] : [])))]
+    const [targets, parents] = await Promise.all([targetBranchesByProject([...projectById.keys()]), parentIds.length ? Epic.find({ taskId: { $in: parentIds }, "integrations.0": { $exists: true } }).select({ taskId: 1, integrations: 1 }).lean() : []])
+    const integrationsOf = new Map(parents.map((epic) => [epic.taskId, epic.integrations ?? []]))
 
     const taskState = (task: LeanTask): NodeState => {
         const id = String(task._id)
@@ -82,7 +88,10 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
         const link = linkByTask.get(id)
         const issue = link ? { repo: link.repo, number: link.number, url: link.url, state: link.issueState, stateReason: link.issueStateReason ?? null } : null
         const delivery = deliveryByKey.get(taskKey(id))
-        const proof = proofOf(delivery, targets.get(task.projectId) ?? null)
+        const target = targets.get(task.projectId) ?? null
+        const integration = task.epicId && task.taskType !== "plugin" ? activeIntegration(integrationsOf.get(task.epicId), task.projectId) : null
+        const integrated = integration ? integrationProofOf(delivery, integration) : null
+        const proof = awaitingFinal(proofOf(delivery, target), integrated, target)
         const cancelled = isCancelledIssue(issue)
         return {
             key: taskKey(id),
@@ -92,6 +101,7 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
             concluded: Boolean(project?.closedColumnKey) && project?.closedColumnKey === task.columnId,
             cancelled,
             proof: !proof.delivered && cancelled ? undelivered("cancelled") : !proof.delivered && task.taskType === "plugin" ? undelivered("no_pr_possible") : proof,
+            integrated: integrated && !integrated.delivered && cancelled ? undelivered("cancelled") : integrated,
             checkedAt: delivery?.checkedAt ?? null,
         }
     }
@@ -110,7 +120,7 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
         const issue = { repo: ref.repo, number: ref.number, url: `https://github.com/${ref.repo}/issues/${ref.number}`, state: delivery?.issueState ?? ("open" as const), stateReason: delivery?.issueStateReason ?? null }
         const proof = proofOf(delivery, project ? (targets.get(String(project._id)) ?? null) : null)
         const cancelled = isCancelledIssue(issue)
-        states.set(key, { key, task: null, project, issue, concluded: false, cancelled, proof: !proof.delivered && cancelled ? undelivered("cancelled") : proof, checkedAt: delivery?.checkedAt ?? null })
+        states.set(key, { key, task: null, project, issue, concluded: false, cancelled, proof: !proof.delivered && cancelled ? undelivered("cancelled") : proof, integrated: null, checkedAt: delivery?.checkedAt ?? null })
     }
     return states
 }

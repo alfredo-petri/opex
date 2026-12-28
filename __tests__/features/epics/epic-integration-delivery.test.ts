@@ -1,0 +1,183 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FakeRefs } from '../../helpers/fake-refs'
+import type { MemoryModel } from '../../helpers/memory-model'
+
+/** Entregas com branch de integração (OPE-289): o que libera as outras filhas do épico e o que libera quem está fora. */
+
+const mocks = vi.hoisted(() => ({
+  refs: null as unknown as FakeRefs,
+  models: {} as Record<string, MemoryModel>,
+  pending: [] as Promise<unknown>[],
+  audit: vi.fn(),
+  publish: vi.fn(),
+  queue: vi.fn(),
+}))
+
+vi.unmock('@/features/epics/server/gate')
+vi.unmock('@/features/epics/server/integration/route')
+vi.unmock('@/features/epics/server/deliveries')
+vi.mock('@/lib/db', async () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, recordAuditStrict: vi.fn(), AcaoAuditoria: (await import('../../helpers/epic-integration')).auditActions }))
+vi.mock('@/lib/logger', async () => (await import('../../helpers/epic-integration')).quietLogger())
+vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: mocks.publish }))
+vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () => Promise<unknown>) => void mocks.pending.push(task()) }))
+vi.mock('@/features/tasks/server/service', () => ({ TASK_AUDIT_ENTITY: 'Tarefa', publishTasksUpdated: vi.fn() }))
+vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue }))
+vi.mock('@/features/github/client', async () => {
+  mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
+  return mocks.refs.clientMock()
+})
+vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/lib/db/models/Github', async () => ({ GithubIssueLink: (mocks.models.link = (await import('../../helpers/memory-model')).memoryModel()) }))
+vi.mock('@/lib/db/models/Agentic', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  mocks.models.central = memoryModel()
+  mocks.models.workbench = memoryModel()
+  return { AgenticCentral: mocks.models.central, AgenticWorkbench: mocks.models.workbench }
+})
+
+import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
+import '@/features/epics/server/execution/reconcile'
+import { recordWorkbenchMerge, refreshDeliveries } from '@/features/epics/server/deliveries'
+import { dependencyStatesFor } from '@/features/epics/server/gate'
+import { integrationOf, integrationScene, mergeOf } from '../../helpers/epic-integration'
+
+const epicModels = [Epic, EpicLock, TaskDelivery, TaskDependency] as unknown as MemoryModel[]
+const scene = integrationScene(mocks, Epic)
+const REPO = 'o/app'
+const BRANCH = 'epic/x'
+
+let projectId = ''
+let epicId = ''
+let a = ''
+let b = ''
+let outside = ''
+
+const depend = (taskId: string, blocker: string) => (TaskDependency as unknown as MemoryModel).create({ taskId, blockerKey: `task:${blocker}`, exception: null, parked: null, createdAt: new Date() })
+const deliveryOf = (taskId: string) => (TaskDelivery as unknown as MemoryModel).docs.find((doc) => doc.key === `task:${taskId}`) as unknown as { prs: { baseRef: string }[]; evidence: { routes: unknown[]; contained: { branch: string; via: string; pr: unknown }[]; error: string | null } | null }
+/** `inside`: outra filha do mesmo épico; `outside`: tarefa fora dele. */
+const satisfied = async () => {
+  const states = await dependencyStatesFor([b, outside])
+  return { inside: states.get(b)![0]!, outside: states.get(outside)![0]! }
+}
+const integrate = (fields = {}) => {
+  scene.epicDoc(epicId).integrations = [integrationOf(projectId, REPO, BRANCH, fields)]
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  mocks.pending.length = 0
+  for (const model of [...Object.values(mocks.models), ...epicModels]) model.docs.length = 0
+  mocks.refs.reset()
+  projectId = await scene.project('app', REPO)
+  epicId = await scene.epic('OPE-1', projectId)
+  a = await scene.task('OPE-2', projectId, { epicId })
+  b = await scene.task('OPE-3', projectId, { epicId })
+  outside = await scene.task('OPE-9', projectId)
+  await depend(b, a)
+  await depend(outside, a)
+  mocks.refs.set(REPO, BRANCH, ['app-m1', 'app-m2'])
+})
+
+describe('merge na branch do épico', () => {
+  beforeEach(async () => {
+    integrate()
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+  })
+
+  it('libera a filha do mesmo épico e mantém a tarefa de fora esperando, com o motivo', async () => {
+    const states = await satisfied()
+    expect(states.inside).toMatchObject({ satisfied: true, via: 'delivery', pr: { number: 7 } })
+    expect(states.outside).toMatchObject({ satisfied: false, reason: 'integrated_only' })
+    expect(mocks.queue).toHaveBeenCalledWith(expect.arrayContaining([b]))
+  })
+
+  it('merge commit no destino final: o commit original aparece no histórico', async () => {
+    mocks.refs.commit(REPO, 'main', 'entrega')
+    mocks.queue.mockClear()
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).outside).toMatchObject({ satisfied: true, pr: { number: 7 } })
+    expect(deliveryOf(a).evidence!.contained).toEqual([expect.objectContaining({ branch: 'main', via: 'ancestor' })])
+    expect(mocks.queue).toHaveBeenCalledWith(expect.arrayContaining([outside]))
+  })
+
+  it('squash da integração: a prova é o PR consolidado, mesmo com a branch já apagada', async () => {
+    mocks.refs.squash(REPO, 30, BRANCH, 'main')
+    mocks.refs.remove(REPO, BRANCH)
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).outside.satisfied).toBe(true)
+    expect(deliveryOf(a).evidence!.contained).toEqual([expect.objectContaining({ branch: 'main', via: 'consolidated', pr: expect.objectContaining({ number: 30 }) })])
+  })
+
+  it('PR consolidado feito antes da entrega não a comprova', async () => {
+    mocks.refs.squash(REPO, 30, BRANCH, 'main')
+    mocks.refs.commit(REPO, BRANCH, 'depois')
+    const c = await scene.task('OPE-4', projectId, { epicId })
+    await recordWorkbenchMerge(c, mergeOf(REPO, 8, BRANCH, 'depois'))
+    await refreshDeliveries([`task:${c}`])
+    expect(deliveryOf(c).evidence?.contained ?? []).toEqual([])
+  })
+
+  it('sem resposta do GitHub, nada é comprovado e o motivo fica gravado; depois se recupera', async () => {
+    mocks.refs.commit(REPO, 'main', 'entrega')
+    mocks.refs.failWhen((path) => (path.includes('/git/ref/') ? { code: 'UNAVAILABLE', status: 503 } : null))
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).outside.satisfied).toBe(false)
+    expect(deliveryOf(a).evidence!.error).toBeTruthy()
+    mocks.refs.failWhen(null)
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).outside.satisfied).toBe(true)
+    expect(deliveryOf(a).evidence!.error).toBeNull()
+  })
+
+  it('branch parada não é comparada de novo', async () => {
+    await refreshDeliveries([`task:${a}`])
+    mocks.refs.calls.length = 0
+    await refreshDeliveries([`task:${a}`])
+    expect(mocks.refs.calls.filter((call) => call.path.includes('/compare/'))).toHaveLength(0)
+  })
+})
+
+describe('merge em outro lugar', () => {
+  it('PR mergeado na branch errada não libera ninguém', async () => {
+    integrate()
+    mocks.refs.set(REPO, 'develop', ['app-m1', 'perdido'])
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, 'develop', 'perdido'))
+    await refreshDeliveries([`task:${a}`])
+    const states = await satisfied()
+    expect([states.inside.satisfied, states.outside.satisfied]).toEqual([false, false])
+  })
+
+  it('entrega em main antes da configuração: a filha espera até o commit chegar à branch do épico', async () => {
+    mocks.refs.commit(REPO, 'main', 'antiga')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, 'main', 'antiga'))
+    expect((await satisfied()).inside.satisfied).toBe(true)
+    integrate()
+    await refreshDeliveries([`task:${a}`])
+    expect(await satisfied()).toMatchObject({ inside: { satisfied: false, reason: 'not_in_integration' }, outside: { satisfied: true } })
+    mocks.refs.commit(REPO, BRANCH, 'antiga')
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).inside.satisfied).toBe(true)
+  })
+})
+
+describe('histórico', () => {
+  it('a rota da mesa fica na entrega e não muda com a configuração do épico', async () => {
+    integrate()
+    const route = { mode: 'isolated' as const, epicId, integrationId: `int-${BRANCH}`, repo: REPO, base: BRANCH, target: BRANCH, finalTarget: 'main', baseSha: 'app-m2', at: new Date() }
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)
+    scene.epicDoc(epicId).integrations = []
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), { ...route, base: 'main', target: 'main' })
+    expect(deliveryOf(a).evidence!.routes).toEqual([expect.objectContaining({ pr: 7, base: BRANCH, target: BRANCH, finalTarget: 'main' })])
+  })
+
+  it('sem integração, nada é consultado nem gravado além do PR', async () => {
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, 'main', 'x'))
+    await refreshDeliveries([`task:${a}`])
+    expect(deliveryOf(a).evidence ?? null).toBeNull()
+    expect(mocks.refs.calls).toHaveLength(0)
+    expect(await satisfied()).toMatchObject({ inside: { satisfied: true }, outside: { satisfied: true } })
+  })
+})

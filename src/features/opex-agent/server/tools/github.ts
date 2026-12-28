@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { integrationBranchesOf } from "@/features/epics/server/integration/route"
 import { GithubError, githubPaginate, githubRequest } from "@/features/github/client"
 import { listGithubRepos } from "@/features/github/server/lookups"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
@@ -98,11 +99,11 @@ async function audit(actorId: string, repoName: string, acao: (typeof AcaoAudito
     await recordAudit({ userId: actorId, entidade: OPEX_GITHUB_AUDIT_ENTITY, entidadeId: repoName, acao, depois: { ...depois, via: "opex" } })
 }
 
-/** Branches que o agente nunca exclui: a padrão e as da central. */
+/** Branches que o agente nunca exclui: a padrão, as da central e as de integração dos épicos. */
 async function protectedBranches(repoName: string, signal?: AbortSignal): Promise<Set<string>> {
-    const [defaultBranch, centrals] = await Promise.all([defaultBranchOf(repoName, signal), centralsByRepo()])
+    const [defaultBranch, centrals, integrations] = await Promise.all([defaultBranchOf(repoName, signal), centralsByRepo(), integrationBranchesOf(repoName)])
     const central = centrals.get(repoName)
-    return new Set([defaultBranch, ...(central ? [central.baseBranch, central.prTargetBranch] : [])])
+    return new Set([defaultBranch, ...(central ? [central.baseBranch, central.prTargetBranch] : []), ...integrations])
 }
 
 const readTools = [
@@ -381,7 +382,7 @@ const writeTools = [
         summarize: (input) => `Excluir a branch ${input.name} de ${input.repo}`,
         execute: async ({ repo: rawRepo, name }, context) => {
             const repoName = parseRepo(rawRepo)
-            if ((await protectedBranches(repoName, context.signal)).has(name)) throw new OpexToolError(`A branch "${name}" é a padrão do repositório ou da central: não pode ser excluída pelo agente.`)
+            if ((await protectedBranches(repoName, context.signal)).has(name)) throw new OpexToolError(`A branch "${name}" é a padrão do repositório, da central ou de um épico: não pode ser excluída pelo agente.`)
             await withContext(`Branch ${name}`, () => githubRequest(`/repos/${repoName}/git/refs/heads/${encodePath(name)}`, { method: "DELETE", signal: context.signal, label: "opex: excluir branch" }))
             await audit(context.actorId, repoName, AcaoAuditoria.EXCLUIR, { branch: name })
             return { repo: repoName, branch: name, deleted: true }

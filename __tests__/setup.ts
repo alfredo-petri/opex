@@ -109,6 +109,11 @@ vi.mock('@/features/epics/server/execution/reconcile', async (importOriginal) =>
   const idle = () => vi.fn(async () => undefined)
   return { ...actual, reconcileEpicExecution: idle(), reconcileEpics: idle(), reconcileTaskEpic: idle(), reconcileRunningEpics: idle(), reconcileEpicsLater: vi.fn() }
 })
+// Branch de integração dos épicos (OPE-289): sem rota por padrão; os testes dela usam a real (`vi.unmock`).
+vi.mock('@/features/epics/server/integration/route', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>
+  return { ...actual, prepareRoute: vi.fn(async () => ({ route: null, confirm: async () => null })), assertWorkbenchRoute: vi.fn(async () => undefined), integrationBranchesOf: vi.fn(async () => []), routeImpediments: vi.fn(async () => new Map()), recheckFailedRoutes: vi.fn(async () => 0) }
+})
 vi.mock('@/features/epics/server/gate', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>
   return { ...actual, isEpicRoot: vi.fn(async () => false), assertNotEpicRoot: vi.fn(async () => undefined), assertTaskStartable: vi.fn(async () => undefined), withStartableTask: vi.fn(async (_taskId: string, create: () => Promise<unknown>) => create()) }

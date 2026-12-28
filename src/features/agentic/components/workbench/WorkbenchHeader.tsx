@@ -3,10 +3,11 @@
 import { useState } from "react"
 import Link from "next/link"
 import { AnimatePresence, motion } from "framer-motion"
-import { ChevronDown, ExternalLink, FolderTree, GitBranch, GitPullRequest, Plug, Trash2 } from "lucide-react"
+import { ChevronDown, ExternalLink, FolderTree, GitBranch, GitPullRequest, Plug, Route, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { taskPathOrId } from "@/features/tasks/constants"
+import { routeText } from "../../git-route"
 import type { CentralDto, WorkbenchDto } from "../../types"
 import { QueueBadge } from "../QueueBadge"
 import { WorkbenchStageBadge } from "../WorkbenchStageBadge"
@@ -39,6 +40,11 @@ function WorkbenchResources({ workbench, links, className }: { workbench: Workbe
             {workbench.branch && (
                 <span className="flex min-w-0 items-center gap-1 font-mono">
                     <GitBranch className="h-3 w-3 shrink-0" aria-hidden /> <span className="truncate">{workbench.branch}</span>
+                </span>
+            )}
+            {workbench.route && (
+                <span className="flex min-w-0 items-start gap-1 font-mono" title="Base do código e destino do PR, gravados na abertura da mesa">
+                    <Route className="mt-0.5 h-3 w-3 shrink-0" aria-hidden /> <span className="min-w-0 break-words">{routeText(workbench.route)}</span>
                 </span>
             )}
             {workbench.worktreePath && (

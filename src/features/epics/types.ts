@@ -81,6 +81,8 @@ export interface EpicSummaryDto extends EpicRefDto {
     checkedAt: string | null
     concludedAt: string | null
     execution: EpicExecutionSummaryDto
+    /** Concluídas que só chegaram à branch do épico, ainda não ao destino final (OPE-289). */
+    awaitingFinal?: number
     development: DevelopmentState
     /** Acompanhamento contínuo do Agente Prognóstico. */
     monitoring: MonitorState
@@ -98,6 +100,8 @@ export interface EpicChildDto {
     /** Conta no progresso (canceladas e arquivadas sem concluir ficam de fora). */
     counted: boolean
     delivered: boolean
+    /** Merge comprovado na branch de integração do épico; `null` = o repositório herda da central (OPE-289). */
+    integrated?: boolean | null
     pr: DeliveryPrRef | null
     /** Etapa da mesa (`null` = sem mesa). */
     workbench: { id: string; stage: string; running: boolean } | null

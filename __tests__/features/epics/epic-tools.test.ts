@@ -173,6 +173,19 @@ describe('criação e leitura', () => {
   })
 })
 
+describe('branch de integração', () => {
+  it('get_epic traz a rota herdada e o projectId que as ferramentas pedem', async () => {
+    const epic = await seedEpic()
+    expect((await run('get_epic', { epic })).branches).toMatchObject([{ projectId, repo: REPO, mode: 'Herdar da central', suggestion: expect.stringMatching(/^epic\//) }])
+  })
+
+  it('configurar pede confirmação e recusa projeto de fora do épico', async () => {
+    const epic = await seedEpic()
+    expect(epicTools.find((tool) => tool.name === 'configure_epic_branch')!.risk).toBe('destructive')
+    await expect(run('configure_epic_branch', { epic, projectId: 'f'.repeat(24), mode: 'inherit' })).rejects.toThrow('não faz parte do épico')
+  })
+})
+
 describe('vínculos e dependências', () => {
   it('vincular recusa a tarefa de outro épico; transferir leva', async () => {
     const first = await seedEpic()
@@ -245,6 +258,6 @@ describe('conversão', () => {
 })
 
 it('o que muda a estrutura do épico pede confirmação, e a exceção manual não existe para os agentes', () => {
-  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'convert_to_epic', 'reopen_epic', 'resume_epic_execution', 'start_epic_execution', 'start_epic_tasks', 'transfer_epic_tasks', 'unlink_epic_tasks'])
+  expect(epicTools.filter((tool) => needsConfirmation(tool)).map((tool) => tool.name).sort()).toEqual(['archive_epic', 'conclude_epic', 'configure_epic_branch', 'convert_to_epic', 'reopen_epic', 'resume_epic_execution', 'start_epic_execution', 'start_epic_tasks', 'transfer_epic_tasks', 'unlink_epic_tasks'])
   expect(epicTools.some((tool) => /exception|excecao/.test(tool.name))).toBe(false)
 })

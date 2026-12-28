@@ -168,7 +168,7 @@ export async function getTaskDependencies(taskId: string): Promise<TaskDependenc
         }),
         unlocks: unlocking.flatMap((item) => {
             const blocked = tasksById.get(item.taskId)
-            return blocked ? [{ task: toTaskRef(blocked), satisfied: toDependencyState(item, own.get(taskKey(taskId))).satisfied }] : []
+            return blocked ? [{ task: toTaskRef(blocked), satisfied: toDependencyState(item, own.get(taskKey(taskId)), blocked.epicId ?? null).satisfied }] : []
         }),
     }
 }

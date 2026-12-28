@@ -99,6 +99,10 @@ export function waitingReasons({ execution, nodes, attention }: WaitingInput): s
         const affected = having((task) => task.ineligible === problem)
         if (affected.length) reasons.push(`${named(affected)}: ${INELIGIBLE_LABELS[problem].toLowerCase()}.`)
     }
+    const held = having((task) => task.dispatch?.hold === "route_unavailable")
+    if (held.length) reasons.push(`${named(held)}: a branch do épico não pode ser usada agora. Veja o motivo em Configurar a execução.`)
+    const integrated = nodes.filter((node) => node.integrated && !node.delivered)
+    if (integrated.length && tasks.every((task) => task.ineligible === "finished" || task.ineligible === "not_counted")) reasons.push(`Todas as entregas terminaram. ${list(integrated.map((node) => node.label))}: ${integrated.length === 1 ? "falta" : "faltam"} chegar da branch do épico ao destino final.`)
     if (attention) reasons.push(count(attention, "item espera por você.", "itens esperam por você."))
     if (!eligible.length && !queued) {
         const blocked = new Set(having((task) => task.ineligible === "blocked"))

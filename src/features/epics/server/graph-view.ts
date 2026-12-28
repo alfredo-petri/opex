@@ -166,6 +166,7 @@ function taskNode(task: LeanTask, kind: GraphNodeDto["kind"], sources: GraphSour
         cancelled: state?.cancelled ?? false,
         archived: task.archived === true,
         delivered: state?.proof.delivered ?? false,
+        integrated: kind === "delivery" ? (state?.integrated?.delivered ?? null) : null,
         pr: state?.proof.pr ?? null,
         workbench: executable ? (sources.workbenches.get(id) ?? null) : null,
         queue: executable ? (sources.queue.get(id) ?? null) : null,

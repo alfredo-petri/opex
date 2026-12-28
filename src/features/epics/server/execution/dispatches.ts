@@ -11,6 +11,8 @@ import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import { DISPATCH_MAX_ATTEMPTS, DISPATCH_RETRY_MS, EPIC_EXECUTION_ERROR, EPIC_EXECUTION_UPDATED_EVENT, HOLD_REASONS, type EpicExecutionChange, type HoldReason } from "../../execution/constants"
 import { countsTowardLimit, currentCycle, executionOf } from "../../execution/eligibility"
 import { taskKey } from "../../keys"
+import { isDelivered } from "../../integration/rules"
+import { routeImpediments } from "../integration/route"
 import { loadNodeStates } from "../states"
 import { recordExecutionMetric } from "./telemetry"
 
@@ -65,7 +67,9 @@ export const releaseTasks = (taskIds: readonly string[]) => PrognosticProposal.u
 export async function holdsFor(taskIds: readonly string[], now = new Date()): Promise<Map<string, HoldReason>> {
     const holds = new Map<string, HoldReason>()
     if (!taskIds.length) return holds
-    const [open, retained] = await Promise.all([EpicDispatch.find({ taskId: { $in: [...taskIds] }, status: { $in: [...OPEN] } }).lean(), retainedTasks(taskIds)])
+    const [open, retained, blockedRoutes] = await Promise.all([EpicDispatch.find({ taskId: { $in: [...taskIds] }, status: { $in: [...OPEN] } }).lean(), retainedTasks(taskIds), routeImpediments(taskIds)])
+    // Vale também para o card que o dono pôs na fila: sem a branch do épico, nenhuma mesa abre.
+    for (const taskId of blockedRoutes.keys()) holds.set(taskId, "route_unavailable")
     for (const taskId of retained) holds.set(taskId, "awaiting_release")
     const dispatches = (open as LeanDispatch[]).filter(({ taskId }) => !retained.has(taskId))
     if (!dispatches.length) return holds
@@ -86,12 +90,13 @@ export async function holdsFor(taskIds: readonly string[], now = new Date()): Pr
         const execution = epic ? executionOf(epic) : null
         const state = states.get(taskKey(taskId))
         // Entregue ou encerrada enquanto esperava (PR mesclado fora da mesa): não há mais o que abrir.
-        if (state && (state.concluded || state.cancelled || state.proof.delivered || state.task?.archived)) holds.set(taskId, "finished")
+        if (state && (state.concluded || state.cancelled || isDelivered(state) || state.task?.archived)) holds.set(taskId, "finished")
         else if (dispatch.status === "failed") holds.set(taskId, "attempts")
         else if (epic?.status !== "active") holds.set(taskId, "epic_paused")
         // Sobrou de antes do encerramento do épico: a reconciliação devolve o card.
         else if (dispatch.cycle !== currentCycle(epic).number) holds.set(taskId, "old_cycle")
         else if (dispatch.nextAttemptAt && new Date(dispatch.nextAttemptAt) > now) holds.set(taskId, "retry")
+        else if (blockedRoutes.has(taskId)) continue
         // A seleção é uma escolha do dono: só a automação para na pausa e no limite do épico.
         else if (dispatch.origin === "selection") continue
         else if (execution!.state !== "running") holds.set(taskId, "epic_paused")

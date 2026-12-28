@@ -1,4 +1,5 @@
 import type { IAgenticWorkbench, IPreviewBackup } from "@/lib/db/models/Agentic"
+import { protectedRefs } from "../git-route"
 import { backupRemovedCommand, shellQuote } from "../preview-backup"
 import type { WorkbenchContext } from "../prompts"
 import type { CentralConfig } from "../schemas"
@@ -25,7 +26,7 @@ export interface CleanupTargets {
 }
 
 /** Campos da mesa consultados pela limpeza. */
-export type CleanupDoc = Pick<IAgenticWorkbench, "previewBackup" | "previewBuild" | "previewUrl" | "port" | "worktreePath" | "branch">
+export type CleanupDoc = Pick<IAgenticWorkbench, "previewBackup" | "previewBuild" | "previewUrl" | "port" | "worktreePath" | "branch" | "gitRoute">
 
 /**
  * Alvos da limpeza de uma mesa. O worktree e a branch só entram quando foram **registrados** pela
@@ -38,7 +39,7 @@ export function cleanupTargets(config: CentralConfig, doc: CleanupDoc): CleanupT
         backup: doc.previewBackup ?? null,
         teardownEnvironment: config.cleanup.teardownEnvironment && built,
         worktreePath: config.cleanup.removeWorktree ? (doc.worktreePath ?? null) : null,
-        branch: config.cleanup.deleteBranch ? (doc.branch ?? null) : null,
+        branch: config.cleanup.deleteBranch && doc.branch && !protectedRefs(config.git, doc.gitRoute).includes(doc.branch) ? doc.branch : null,
     }
 }
 

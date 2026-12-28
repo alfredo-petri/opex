@@ -15,6 +15,8 @@ import { getTask, moveTask } from "@/features/tasks/server/service"
 import { EPIC_ERROR } from "@/features/epics/constants"
 import { epicFlowOf } from "@/features/epics/server/execution/dispatches"
 import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
+import { INTEGRATION_ERROR } from "@/features/epics/integration/constants"
+import { assertWorkbenchRoute, prepareRoute, type PreparedRoute } from "@/features/epics/server/integration/route"
 import { githubRequest } from "@/features/github/client"
 import { readPullMergeState, type GithubPullMergeState } from "./pull-merge-state"
 import { accumulateWorkPeriodUsage } from "@/features/time/server/service"
@@ -42,6 +44,7 @@ import {
     prPrompt,
     reopenPrompt,
     revisePlanPrompt,
+    routePlanningNote,
     worktreePathFor,
     conflictPrompt,
     ciFixPrompt,
@@ -53,6 +56,8 @@ import {
 } from "../prompts"
 import {ciFailureState,ciFixDecision,type CiFailure} from '../ci'
 import {canApprove,verificationSettings,type Verification} from '../verification'
+import { applyRoute, isIsolated, protectedRefs, routeMismatch, routeText } from "../git-route"
+import { shellQuote } from "../preview-backup"
 import {validationPrompt,validationPermissions} from '../validation-policy'
 import { PLUGIN_BASE_BRANCH, PLUGIN_COMPILE_ATTEMPTS_MAX, PLUGIN_WORK_BRANCH, pluginTestsDecision } from "../plugin-flow"
 import { buildResultSchema, ciFixResultSchema, conflictResultSchema, prResultSchema, type AgenticCi, type AgenticColumns, type CentralConfig, type FormReplyInput, type PermissionReplyInput, type SetWorkbenchStageInput, type StartWorkbenchModelsInput, type WorkbenchModelInput, type WorkbenchPreviewInput } from "../schemas"
@@ -146,9 +151,9 @@ function restartResets(doc: object, set: Record<string, unknown>): Record<string
     }
 }
 
-async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, values: Record<string, unknown>, extra: Record<string, unknown> = {}, filter: Record<string, unknown> = {}, guard: (write: () => Promise<{ modifiedCount: number }>) => Promise<{ modifiedCount: number }> = (write) => write()): Promise<boolean> {
+async function update(doc: Pick<IAgenticWorkbench, "_id" | "centralId" | "taskId">, values: Record<string, unknown>, extra: Record<string, unknown> = {}, filter: Record<string, unknown> = {}, guard: (write: (late?: Record<string, unknown>) => Promise<{ modifiedCount: number }>) => Promise<{ modifiedCount: number }> = (write) => write()): Promise<boolean> {
     const set = { ...restartResets(doc, values), ...values }
-    const result = await guard(async () => AgenticWorkbench.updateOne({ _id: doc._id, ...filter }, { $set: set, ...extra }))
+    const result = await guard(async (late = {}) => AgenticWorkbench.updateOne({ _id: doc._id, ...filter }, { $set: { ...set, ...late }, ...extra }))
     // Gravação condicional que não casou (OPE-266: reserva do turno perdida): nada mudou, sem efeitos.
     if (Object.keys(filter).length && result.modifiedCount !== 1) return false
     // Observações do Agente Opex (OPE-194): etapa nova ou execução que falhou/foi interrompida. O fato fica
@@ -288,7 +293,8 @@ async function effectivePorts(env: CentralConfig["environment"]): Promise<{ min:
 async function loadAll(id: string): Promise<Loaded> {
     const doc = await loadWorkbench(id)
     const { doc: central, config: saved } = await loadCentral(doc.centralId)
-    const config={...saved,git:{...saved.git}}
+    const routed = applyRoute(saved, doc.gitRoute)
+    const config={...routed,git:{...routed.git}}
     const { settings } = await loadAgenticSettings()
     config.git.verification=verificationSettings(config.git,settings.verification)
     if(config.git.verification.enabled && doc.kind!=='plugin')config.git.validateCommands=''
@@ -305,7 +311,25 @@ function contextOf({ doc, config, projectName, repo }: Loaded): WorkbenchContext
         worktreePath: doc.worktreePath ?? worktreePathFor(config, doc.taskCode),
         branch: doc.branch ?? branchNameFor(config, { code: doc.taskCode, title: doc.taskTitle }),
         composeProject: doc.composeProject ?? composeProjectFor(projectName, doc.taskCode),
+        route: doc.gitRoute ?? null,
     }
+}
+
+const isRouteRefusal = (error: unknown): error is DomainError => error instanceof DomainError && error.code === INTEGRATION_ERROR.unavailable
+
+/** Etapas que mudam o PR ou o mergeiam: o destino dele é conferido no GitHub antes de cada uma. */
+const PR_BASE_STAGES: ReadonlySet<WorkbenchStage> = new Set(["merging_pr", "resolving_conflicts", "fixing_ci"])
+
+/** Antes de cada turno (OPE-289): a branch do épico continua íntegra e o PR ainda aponta para ela. A limpeza nunca espera por isso. */
+async function assertTurnRoute(loaded: Loaded, turn: TurnPlan): Promise<void> {
+    const { doc } = loaded
+    if (!doc.gitRoute || turn.attach || turn.stage === "finishing" || turn.stage === "deleting_pr_branch") return
+    await assertWorkbenchRoute(doc, { implementing: turn.stage === "implementing" })
+    const repo = doc.pr && PR_BASE_STAGES.has(turn.stage) ? prRepoOf(doc.pr, loaded.repo?.repo) : null
+    if (!repo) return
+    const pull = await githubRequest<GithubPullMergeState>(`/repos/${repo}/pulls/${doc.pr!.number}`)
+    const mismatch = pull.merged ? null : routeMismatch(doc.gitRoute, pull.base?.ref)
+    if (mismatch) throw new DomainError(409, mismatch, INTEGRATION_ERROR.unavailable)
 }
 
 function assertAction(doc: IAgenticWorkbench, action: WorkbenchAction): void {
@@ -532,6 +556,15 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
         centralLogger(doc.centralId, doc.taskCode).warn("Reabertura descartada: tarefa bloqueada", { workbenchId: id, motivo: reason })
         return "dropped"
     }
+    const dropRoute = async (reason: string): Promise<"dropped"> => {
+        await update(doc, { pendingTurn: null, ...(pending.action === "verification-fix" ? { "verification.waitingFix": false } : {}) })
+        await restoreSentinelAfterDroppedWait(id, pending)
+        await prepareHub(id)
+        const request = pending.feedback ?? pending.userText
+        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `"${PENDING_TURN_LABELS[pending.action as PendingTurnAction] ?? pending.action}" não começou. ${reason}${request ? ` Pedido: ${request}` : ""}` })
+        centralLogger(doc.centralId, doc.taskCode).warn("Espera por vaga descartada: rota do código indisponível", { workbenchId: id })
+        return "dropped"
+    }
     const blocked = reopening ? await startRefusal(doc.taskId) : null
     if (blocked) return dropBlocked(blocked)
     await assertAgenticReady(loaded.config)
@@ -570,6 +603,8 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     } catch (error) {
         // O bloqueio entrou entre a conferência acima e a gravação do turno.
         if (reopening && error instanceof DomainError && error.code === EPIC_ERROR.taskBlocked) return dropBlocked(error.message)
+        // Só esta mesa sai da espera: a branch dela não pode segurar as outras da central (OPE-289).
+        if (isRouteRefusal(error)) return dropRoute(error.message)
         // Mantém o lugar na fila (mesmo `queuedAt`): o turno não começou e nada da reabertura foi aplicado.
         if(!reserved)await AgenticWorkbench.updateOne({ _id: doc._id, pendingTurn: null }, { $set: { pendingTurn: pending } })
         throw error
@@ -1052,6 +1087,8 @@ interface LaunchOptions {
      * trava dos vínculos. Recusada, nada muda; os efeitos na tarefa vêm depois dela.
      */
     reopen?: boolean
+    /** A rota acabou de ser conferida, na abertura da mesa (OPE-289). */
+    routeChecked?: boolean
     /** Rodada refeita pela retomada no reinício (OPE-281): fica marcada, porque só é refeita uma vez. */
     redo?: boolean
 }
@@ -1121,15 +1158,21 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
     // Reserva identificada (OPE-266): não muda o `runState` (a leitura da mesa não a vê como turno órfão) e só
     // quem a detém faz a transição; uma reserva abandonada (processo caiu) expira em TURN_CLAIM_TTL_MS.
     const claimId = options.claim ? await claimTurn(loaded.doc, options.claim) : null
+    let route: PreparedRoute | null = null
     try {
         // A reconexão não abre uma mesa nova: só a disponibilidade importa (o limite de mesas não se aplica).
         // A limpeza da exclusão também não espera vaga: a mesa precisa terminar de sair.
         if (turn.attach || options.bypassLimit) await assertAgenticReady(loaded.config)
         else await assertAvailable(loaded.doc.centralId, id, loaded.config)
+        // A reabertura escolhe a rota de novo, abaixo; a limpeza não depende dela.
+        if (!options.bypassLimit && !options.reopen && !options.routeChecked) await assertTurnRoute(loaded, turn)
+        route = options.reopen ? await prepareRoute(loaded.doc.taskId) : null
     } catch (error) {
         if (claimId) await releaseTurnClaim(loaded.doc, claimId)
         throw error
     }
+    // A reabertura planeja com a rota nova, conhecida só agora.
+    if (route) turn = { ...turn, text: [turn.text, routePlanningNote(route.route)].filter(Boolean).join("\n") }
     await prepareHub(id)
     const shown = turn.attach ? [] : await fileDtosFor(turn.fileIds)
     const announce = () => {
@@ -1168,7 +1211,8 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
         try {
             // Com reserva, a transição inteira (etapa, estado, SHAs) é uma única gravação condicionada a ela, que também a
             // consome (OPE-266): se falhar, nada mudou e a mesa segue em `merging_pr` + `failed`, elegível à reconferência.
-            started = await update(loaded.doc, set, pastPr, claimId ? { ...(options.claim?.['verification.id']?options.claim:{}),"turnClaim.id": claimId } : {}, options.reopen ? (write) => withStartableTask(loaded.doc.taskId, write) : undefined)
+            started = await update(loaded.doc, set, pastPr, claimId ? { ...(options.claim?.['verification.id']?options.claim:{}),"turnClaim.id": claimId } : {},
+                route ? (write) => withStartableTask(loaded.doc.taskId, async () => write({ gitRoute: await route!.confirm() })) : undefined)
         } catch (error) {
             clearWorkbenchActive(id, controller)
             if (claimId) await releaseTurnClaim(loaded.doc, claimId)
@@ -1219,6 +1263,16 @@ async function executeTurns(id: string, first: TurnPlan, controller: AbortContro
     while (turn) {
         const loaded = await loadAll(id)
         const log = centralLogger(loaded.doc.centralId, loaded.doc.taskCode)
+        if (turn !== first) {
+            try {
+                await assertTurnRoute(loaded, turn)
+            } catch (error) {
+                await prepareHub(id)
+                publishWorkbenchEvent(id, { type: "notice", level: "error", message: errorText(error) })
+                await update(loaded.doc, { stage: turn.stage, runState: "failed", error: errorText(error), lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, pendingPermissions: [], pendingForms: [] })
+                return
+            }
+        }
         if (turn !== first) await update(loaded.doc, { stage: turn.stage, runState: "running", error: null, lastStage: turn.stage, lastPrompt: { stage: turn.stage, text: turn.text }, heartbeatAt: new Date(), stepStartedAt: new Date() })
         let next: TurnPlan | null = null
         // Guia da entrega (OPE-282): gerado junto com a primeira prévia ou o primeiro PR da mesa; nos demais inícios, só conferido.
@@ -2047,6 +2101,14 @@ async function implementTurnPlan(loaded: Loaded, info: string | null, fileIds?: 
     }
 }
 
+/** A branch da tarefa precisa partir da branch do épico: sem isso, o código integrado antes dela ficaria de fora (OPE-289). */
+async function assertBuiltOnRoute(client: OpencodeClient, loaded: Loaded): Promise<void> {
+    const route = loaded.doc.gitRoute
+    if (!isIsolated(route) || !route.baseSha) return
+    const result = await runOpencodeShell(client, contextOf(loaded).worktreePath, `git merge-base --is-ancestor ${shellQuote(route.baseSha)} HEAD`, { timeoutMs: 60_000 })
+    if (result.exitCode !== 0) throw new Error(`A branch da tarefa não contém o código de ${route.base}. Integre com \`git merge origin/${route.base}\` no worktree e use Tentar novamente.`)
+}
+
 /** Resultado de um turno bem-sucedido → próxima etapa (ou o próximo turno encadeado). */
 async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: WorkbenchStage, result: TurnResult, turnStart: { plansAtStart?: number; attach?: boolean } = {}): Promise<TurnPlan | null> {
     const { doc, config } = loaded
@@ -2096,6 +2158,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             }
             await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { sessionDirectory: ctx.worktreePath } })
             if (isPluginDoc(doc)) return pluginCompileTurn(loaded, result.text)
+            await assertBuiltOnRoute(client, loaded)
             return implementationDone(loaded, result.text)
         }
         case "building":
@@ -2105,11 +2168,19 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             const parsed = prResultSchema.safeParse(extractJsonBlock(result.text))
             const found = parsed.success ? { url: parsed.data.url, number: parsed.data.number ?? extractPrUrl(parsed.data.url)?.number } : extractPrUrl(result.text)
             if (!found?.url || !found.number) throw new Error("O agente não informou a URL do Pull Request")
+            const openedIn = repoFromPrUrl(found.url)
+            if (doc.gitRoute && openedIn && openedIn.toLowerCase() !== doc.gitRoute.repo.toLowerCase()) throw new Error(`O PR informado é de ${openedIn}, mas o repositório desta mesa é ${doc.gitRoute.repo}.`)
             const keep = doc.pr && doc.pr.number === found.number
             const pr: IWorkbenchPr = keep ? { ...doc.pr!, url: found.url, state: "open" } : { number: found.number, url: found.url, state: "open", mergedAt: null, mergeCommitSha: null, lastReviewId: 0, lastCommentId: 0, closedNotified: false, conflictBaseSha: null, conflictHeadSha: null }
             notice("success", keep ? `PR #${pr.number} atualizado` : `PR #${pr.number} aberto: ${pr.url}`)
             await update(doc, { stage: "pr_open", runState: "idle", pr }, guideCheckPending())
             refreshDeliveryGuide(id)
+            // Destino errado: o PR fica guardado e nada automático age sobre ele. Sem resposta agora, a verificação do PR confere.
+            if (doc.gitRoute && openedIn) {
+                const opened = await githubRequest<GithubPullMergeState>(`/repos/${openedIn}/pulls/${pr.number}`).catch(() => null)
+                const mismatch = routeMismatch(doc.gitRoute, opened?.base?.ref)
+                if (mismatch) notice("error", mismatch)
+            }
             pumpQueue(doc)
             const prColumn = loaded.columns.onPr
             if (prColumn) {
@@ -2175,6 +2246,11 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
                 throw new Error(refusal ? `${refusal} (${unconfirmed})` : `O merge do PR #${pr.number} não foi confirmado: ${unconfirmed}.`)
             }
             if (!pull.merged) {
+                const mismatch = routeMismatch(doc.gitRoute, pull.base?.ref)
+                if (mismatch) {
+                    await setMergeRecheck(doc, false)
+                    throw new Error(mismatch)
+                }
                 // Recusa por conflito (inclusive surgido depois da checagem da varredura): segue sozinha para a resolução.
                 if (pullHasOpenConflict(pull)) {
                     if (!conflictUntried(pr, pull)) {
@@ -2193,7 +2269,8 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             }
             const merged: IWorkbenchPr = { ...pr, state: "merged", mergedAt: pull.merged_at ? new Date(pull.merged_at) : new Date(), mergeCommitSha: pull.merge_commit_sha, baseRef: pull.base?.ref ?? null, mergeRecheckAt: null }
             const headBranch = pull.head?.ref ?? null
-            if (config.git.autoMerge && doc.branch && headBranch === doc.branch) {
+            const removable = !protectedRefs(config.git, doc.gitRoute).includes(headBranch ?? "")
+            if (config.git.autoMerge && doc.branch && headBranch === doc.branch && removable) {
                 await update(doc, { pr: merged })
                 notice("info", `PR #${pr.number} mergeado; apagando a branch remota ${headBranch}.`)
                 return { stage: "deleting_pr_branch", text: deletePrBranchPrompt(config, ctx, { number: pr.number, url: pr.url, branch: headBranch }) }
@@ -2348,8 +2425,18 @@ export async function startBuildTurn(id: string): Promise<boolean> {
         await launchTurn(loaded, await autoPrTurn(loaded), { extraSet: { buildQueuedAt: null } })
         return true
     }
+    try {
+        // Antes de reservar porta e backup: a branch do épico com problema tira só esta mesa da fila do build (OPE-289).
+        await assertWorkbenchRoute(loaded.doc)
+    } catch (error) {
+        if (!isRouteRefusal(error)) throw error
+        await prepareHub(id)
+        publishWorkbenchEvent(id, { type: "notice", level: "error", message: error.message })
+        await update(loaded.doc, { stage: "building", runState: "failed", error: error.message, buildQueuedAt: null })
+        return false
+    }
     const turn = await prepareBuildTurn(loaded, "local")
-    await launchTurn(loaded, turn, { extraSet: { buildQueuedAt: null } })
+    await launchTurn(loaded, turn, { routeChecked: true, extraSet: { buildQueuedAt: null } })
     return true
 }
 
@@ -2460,13 +2547,15 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     const chosenModels = Object.fromEntries((Object.entries(overrides) as [WorkbenchModelRole, ModelOverride][]).map(([role, value]) => [WORKBENCH_MODEL_ROLE_INFO[role].label, describeModel(value)]))
     const hasModels = Object.keys(chosenModels).length > 0
 
+    const route = await prepareRoute(taskId)
     const kindFields = (await pluginFlow()).workbenchKindFor(task)
     let doc: IAgenticWorkbench
     try {
         // Portão dos épicos (OPE-272): a conferência e a criação da mesa ficam sob a mesma trava.
         doc = (
-            await withStartableTask(taskId, () =>
+            await withStartableTask(taskId, async () =>
                 AgenticWorkbench.create({
+                    gitRoute: await route.confirm(),
                     centralId,
                     taskId,
                     taskCode: task.code,
@@ -2498,13 +2587,13 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Modelos escolhidos na abertura: ${list}.` })
     }
     await applyStartEffects(id, task, columns)
-    const loaded: Loaded = { doc, config, columns, ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId) }
+    const loaded: Loaded = { doc, config: applyRoute(config, doc.gitRoute), columns, ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId) }
     // Informações adicionais digitadas na abertura vão no primeiro prompt (junto da tarefa).
     const additionalInfo = text?.trim() || null
     await launchTurn(
         loaded,
         { stage: "planning", text: await planningText(loaded, task, additionalInfo), ...fileIdsOf(files) },
-        { ...(additionalInfo ? { userText: additionalInfo } : files.length ? { userText: "Informações adicionais (arquivos anexados)" } : {}) },
+        { routeChecked: true, ...(additionalInfo ? { userText: additionalInfo } : files.length ? { userText: "Informações adicionais (arquivos anexados)" } : {}) },
     )
     await claimAgenticFiles(files, { workbenchId: id })
     return getWorkbench(id)
@@ -2583,13 +2672,15 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
     const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow, await epicFlowOf(task.epicId))
     const planAfterRefinement = resolvePlanAfterRefinement(config.environment.planAfterRefinement, task.planAfterRefinement)
     const hasModels = Object.keys(overrides).length > 0
+    const route = await prepareRoute(taskId)
     const kindFields = (await pluginFlow()).workbenchKindFor(task)
     let doc: IAgenticWorkbench
     try {
         // Portão dos épicos (OPE-272): a conferência e a criação da mesa ficam sob a mesma trava.
         doc = (
-            await withStartableTask(taskId, () =>
+            await withStartableTask(taskId, async () =>
                 AgenticWorkbench.create({
+                    gitRoute: await route.confirm(),
                     centralId,
                     taskId,
                     taskCode: task.code,
@@ -3104,6 +3195,10 @@ export async function reopen(id: string, feedback: string, fileIds?: string[]): 
 async function afterReopen(id: string, loaded: Loaded): Promise<void> {
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: loaded.doc.taskCode, reaberta: true } })
     metricEvent(loaded.doc, METRIC_EVENT.reopened)
+    const { gitRoute } = await loadWorkbench(id)
+    const before = loaded.doc.gitRoute
+    if (gitRoute && (before ? before.base !== gitRoute.base || before.target !== gitRoute.target : isIsolated(gitRoute)))
+        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `A rota do código mudou desde a última rodada: ${routeText(gitRoute)}.` })
     try {
         await applyReopenEffects(id, loaded)
     } catch (error) {
@@ -3844,6 +3939,12 @@ export async function handleMergeRecheck(id: string, pull: GithubPullMergeState)
         return "waiting"
     }
     if (pr.state === "closed") await handlePrReopened(id)
+    const mismatch = routeMismatch(doc.gitRoute, pull.base?.ref)
+    if (mismatch) {
+        await setMergeRecheck(doc, false)
+        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: mismatch })
+        return "closed"
+    }
     if (pullHasConflict(pull)) {
         if (!conflictUntried(pr, pull)) {
             await setMergeRecheck(doc, false)
@@ -3955,10 +4056,12 @@ async function afterMerge(loaded: Loaded, pr: IWorkbenchPr): Promise<TurnPlan | 
     const id = String(doc._id)
     await update(doc, { pr })
     publishWorkbenchEvent(id, { type: "notice", level: "success", message: `PR #${pr.number} mergeado` })
+    if (doc.gitRoute && pr.baseRef && pr.baseRef !== doc.gitRoute.target)
+        publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `O PR entrou em ${pr.baseRef}, e não em ${doc.gitRoute.target}. As tarefas que dependem desta só são liberadas quando o código chegar a ${doc.gitRoute.target}.` })
 
     // Prova de entrega (OPE-272): libera as tarefas que dependiam desta. A rotina `epics-sync` recupera uma falha aqui.
     await import("@/features/epics/server/deliveries")
-        .then(({ recordWorkbenchMerge }) => recordWorkbenchMerge(doc.taskId, pr))
+        .then(({ recordWorkbenchMerge }) => recordWorkbenchMerge(doc.taskId, pr, doc.gitRoute ?? null))
         .catch((error: unknown) => centralLogger(doc.centralId, doc.taskCode).warn("Falha ao registrar a entrega do PR", { workbenchId: id, error: errorText(error) }))
     await applyDoneEffects(loaded)
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_WORKBENCH, entidadeId: id, acao: AcaoAuditoria.ATUALIZAR, depois: { tarefa: doc.taskCode, prMergeado: pr.url } })
@@ -4026,7 +4129,7 @@ export async function handlePrMerged(id: string, merge: { mergedAt: Date; mergeC
  * PR aberto e pronto (etapa `merging_pr`, agente da etapa Pull Request), sem nova aprovação. Falha
  * ao iniciar mantém a mesa elegível à próxima varredura.
  */
-export async function handlePrAutoMerge(id: string, info: { baseBranch: string }): Promise<boolean> {
+export async function handlePrAutoMerge(id: string, info: { baseBranch: string; unchecked?: boolean }): Promise<boolean> {
     const loaded = await loadAll(id)
     const { doc, config } = loaded
     const pr = doc.pr
@@ -4043,7 +4146,7 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string }
             loaded,
             "pr-auto-merge",
             { stage: "merging_pr", text: mergePrPrompt(config, contextOf(loaded), { number: pr.number, url: pr.url, baseBranch: info.baseBranch }) },
-            { userText: `Merge automático habilitado na central: mergeando o PR #${pr.number}.` },
+            { userText: `Merge automático habilitado na central: mergeando o PR #${pr.number}.${info.unchecked ? " Nenhuma verificação (CI) rodou neste commit." : ""}` },
         )
         if (started) centralLogger(doc.centralId, doc.taskCode).info(`PR #${pr.number}: merge automático iniciado`, { workbenchId: id })
         return true
@@ -4069,8 +4172,9 @@ export async function handlePrReopened(id: string): Promise<void> {
 }
 
 /** Grava os cursores de acompanhamento do PR (maior id de revisão e de comentário já tratados). */
-export async function savePrCursors(id: string, cursors: { lastReviewId?: number; lastCommentId?: number; autoReviewReplans?: number; ciFixAttempts?: number; ciFixLimitNotified?: boolean }): Promise<void> {
-    const set: Record<string, number | boolean> = {}
+export async function savePrCursors(id: string, cursors: { lastReviewId?: number; lastCommentId?: number; autoReviewReplans?: number; ciFixAttempts?: number; ciFixLimitNotified?: boolean; uncheckedSha?: string }): Promise<void> {
+    const set: Record<string, number | boolean | string> = {}
+    if (cursors.uncheckedSha !== undefined) set["pr.uncheckedSha"] = cursors.uncheckedSha
     if (cursors.ciFixAttempts !== undefined) set["pr.ciFixAttempts"] = cursors.ciFixAttempts
     if (cursors.ciFixLimitNotified !== undefined) set["pr.ciFixLimitNotified"] = cursors.ciFixLimitNotified
     if (cursors.lastReviewId !== undefined) set["pr.lastReviewId"] = cursors.lastReviewId

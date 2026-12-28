@@ -6,10 +6,13 @@ import { GithubIssueLink } from "@/lib/db/models/Github"
 import { Project } from "@/lib/db/models/Project"
 import { logger } from "@/lib/logger"
 import { repoFromPrUrl } from "@/features/agentic/logic"
+import type { GitRoute } from "@/features/agentic/git-route"
 import { GithubError, githubGraphql } from "@/features/github/client"
 import { errorMessage } from "@/features/github/server/errors"
-import { declaresClosing, matchesTaskCode, mergeDeliveryPrs } from "../delivery-proof"
+import { declaresClosing, matchesTaskCode, mergeDeliveryPrs, type DeliveryProof } from "../delivery-proof"
+import { mergedInto } from "../integration/rules"
 import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
+import { noteFirstMerges, refreshEvidence, routeFact } from "./integration/evidence"
 import { publishDependenciesUpdated, publishEpicUpdated, wakeQueues } from "./events"
 import { loadNodeStates, type NodeState } from "./states"
 
@@ -144,7 +147,11 @@ async function readBatch(repo: string, subjects: readonly Subject[]): Promise<vo
     }
 }
 
-const fingerprint = (state: NodeState | undefined) => (!state ? "" : state.proof.delivered ? "ok" : `${state.proof.reason}:${state.proof.message}`)
+const proofText = (proof: DeliveryProof | null) => (!proof ? "" : proof.delivered ? "ok" : `${proof.reason}:${proof.message}`)
+const fingerprint = (state: NodeState | undefined) => (state ? `${proofText(state.proof)}|${proofText(state.integrated)}` : "")
+
+/** Falta comprovar no destino final ou, com branch de integração, nela. */
+const unproven = (state: NodeState | undefined) => !state?.proof.delivered || state.integrated?.delivered === false
 
 /** Dependentes de cada bloqueadora, contando os épicos a que ela pertence (o épico entrega pelas filhas). */
 export async function notifyDeliveriesChanged(keys: readonly string[], released: boolean): Promise<void> {
@@ -184,11 +191,12 @@ export async function refreshDeliveries(keys: readonly string[]): Promise<{ chec
             }
         }
     }
+    await refreshEvidence(subjectKeys)
     const after = await loadNodeStates(subjectKeys)
     const changed = subjectKeys.filter((key) => fingerprint(before.get(key)) !== fingerprint(after.get(key)))
     await notifyDeliveriesChanged(
         changed,
-        changed.some((key) => after.get(key)?.proof.delivered),
+        changed.some((key) => after.get(key)?.proof.delivered || after.get(key)?.integrated?.delivered),
     )
     return result
 }
@@ -209,7 +217,7 @@ export async function epicDeliveryKeys(epicIds: readonly string[]): Promise<stri
 async function unprovenKeys(keys: readonly string[]): Promise<string[]> {
     const unique = [...new Set(keys)].filter((key) => parseBlockerKey(key)?.kind !== "deleted")
     const states = await loadNodeStates(unique)
-    return unique.filter((key) => !states.get(key)?.proof.delivered)
+    return unique.filter((key) => unproven(states.get(key)))
 }
 
 export function refreshEpicDeliveriesLater(epicId: string): void {
@@ -228,7 +236,7 @@ export async function pendingDeliveryKeys(): Promise<string[]> {
 }
 
 /** Merge visto pela mesa: gravado na hora com a branch de destino; sem ela, a entrega é lida do GitHub. */
-export async function recordWorkbenchMerge(taskId: string, pr: { url: string; number: number; mergedAt: Date | null; mergeCommitSha: string | null; baseRef?: string | null }): Promise<void> {
+export async function recordWorkbenchMerge(taskId: string, pr: { url: string; number: number; mergedAt: Date | null; mergeCommitSha: string | null; baseRef?: string | null }, route: GitRoute | null = null): Promise<void> {
     const key = taskKey(taskId)
     const repo = repoFromPrUrl(pr.url)?.toLowerCase()
     if (!repo || !pr.baseRef) {
@@ -237,6 +245,9 @@ export async function recordWorkbenchMerge(taskId: string, pr: { url: string; nu
     }
     const known = await TaskDelivery.findOne({ key }).lean()
     const fact: IDeliveryPr = { repo, number: pr.number, url: pr.url, title: "", state: "merged", baseRef: pr.baseRef, mergeSha: pr.mergeCommitSha, mergedAt: pr.mergedAt, via: "workbench" }
-    await TaskDelivery.updateOne({ key }, { $set: { prs: mergeDeliveryPrs(known?.prs ?? [], [fact]), checkedAt: new Date(), error: null } }, { upsert: true })
+    // A rota com que a mesa abriu, registrada junto do PR: mudar a central ou o épico não reescreve esta entrega.
+    const evidence = routeFact(known?.evidence, route, { repo, number: pr.number })
+    await TaskDelivery.updateOne({ key }, { $set: { prs: mergeDeliveryPrs(known?.prs ?? [], [fact]), checkedAt: new Date(), error: null, ...(evidence ? { evidence } : {}) } }, { upsert: true })
+    await noteFirstMerges(taskId, (integration) => mergedInto(fact, integration))
     await notifyDeliveriesChanged([key], true)
 }

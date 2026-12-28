@@ -47,6 +47,44 @@ export interface IEpicCycle {
     deliveredTaskIds: string[]
 }
 
+/** Referência e commit de que a branch de integração saiu. */
+export interface IIntegrationSource {
+    ref: string
+    sha: string
+}
+
+/**
+ * Branch de integração de um repositório do épico (OPE-289). Ausente = o repositório herda base e destino da central.
+ * Trocar ou remover não apaga a entrada: ela fica `retired`, para as entregas antigas continuarem legíveis.
+ */
+export interface IEpicIntegration {
+    id: string
+    projectId: string
+    /** `dono/nome` no momento da configuração. */
+    repo: string
+    branch: string
+    /** Destino final da central no momento da configuração. */
+    finalBranch: string
+    origin: "existing" | "created"
+    createdFrom: IIntegrationSource | null
+    /** `creating`: reserva gravada antes de criar a branch no GitHub. */
+    state: "creating" | "active" | "retired"
+    by: string
+    at: Date
+    retiredAt: Date | null
+}
+
+export type IntegrationCheckStatus = "ok" | "missing" | "rewritten" | "no_access" | "unavailable" | "conflict"
+
+/** Última conferência da branch no GitHub. */
+export interface IIntegrationCheck {
+    status: IntegrationCheckStatus
+    message: string | null
+    /** Último commit conhecido da branch: ele precisa continuar fazendo parte dela. */
+    headSha: string | null
+    checkedAt: Date
+}
+
 export interface IEpic {
     /** Tarefa principal (raiz). */
     taskId: string
@@ -64,6 +102,12 @@ export interface IEpic {
     checkError: string | null
     execution?: IEpicExecution | null
     cycles?: IEpicCycle[]
+    /** Gravado inteiro, sempre sob a trava dos vínculos. */
+    integrations?: IEpicIntegration[]
+    /** Por id da integração; fora da lista para a conferência não disputar com a configuração. */
+    integrationChecks?: Record<string, IIntegrationCheck>
+    /** Integrações que já receberam o primeiro merge (marca atômica, uma vez por integração). */
+    integrationMerges?: string[]
     createdAt: Date
     updatedAt: Date
 }
@@ -82,6 +126,10 @@ const EpicSchema = new Schema<IEpic>(
         checkError: { type: String, default: null },
         execution: { type: Schema.Types.Mixed, default: null },
         cycles: { type: [Schema.Types.Mixed] as unknown as IEpicCycle[], default: [] },
+        integrations: { type: [Schema.Types.Mixed] as unknown as IEpicIntegration[], default: [] },
+        // Sem padrão: `$set` por id não entra num campo nulo.
+        integrationChecks: { type: Schema.Types.Mixed },
+        integrationMerges: { type: [String], default: [] },
     },
     { collection: "epics", versionKey: false, timestamps: true },
 )
@@ -171,6 +219,42 @@ export interface IDeliveryPr {
     via: "workbench" | "closes" | "code"
 }
 
+/** Rota de uma mesa cujo PR foi mergeado, como estava na abertura dela. */
+export interface IDeliveryRoute {
+    repo: string
+    pr: number
+    epicId: string
+    integrationId: string | null
+    base: string
+    target: string
+    finalTarget: string
+}
+
+/** Commit da entrega comprovadamente contido em outra branch. */
+export interface IDeliveryContainment {
+    /** `null` = destino final da central. */
+    integrationId: string | null
+    repo: string
+    branch: string
+    /** Commit de merge da entrega. */
+    sha: string
+    /** `ancestor`: contido na branch. `consolidated`: no PR mergeado que levou a integração ao destino. */
+    via: "ancestor" | "consolidated"
+    pr: { number: number; url: string; mergedAt: Date | null } | null
+    at: Date
+}
+
+/**
+ * Fatos da rota e da incorporação (OPE-289). Ficam fora de `prs`, que é regravado inteiro a cada consulta ao GitHub.
+ */
+export interface IDeliveryEvidence {
+    routes: IDeliveryRoute[]
+    contained: IDeliveryContainment[]
+    /** Branch (`<repo>:<branch>`) → última ponta em que o commit não estava: só a ponta nova é consultada de novo. */
+    misses: { branch: string; sha: string; head: string }[]
+    error: string | null
+}
+
 export interface ITaskDelivery {
     /** `task:<id>` ou `issue:<repo>#<n>` (a mesma identidade de `ITaskDependency.blockerKey`). */
     key: string
@@ -182,6 +266,7 @@ export interface ITaskDelivery {
     issueStateReason: string | null
     checkedAt: Date | null
     error: string | null
+    evidence?: IDeliveryEvidence | null
     updatedAt: Date
 }
 
@@ -209,6 +294,7 @@ const TaskDeliverySchema = new Schema<ITaskDelivery>(
         issueStateReason: { type: String, default: null },
         checkedAt: { type: Date, default: null },
         error: { type: String, default: null },
+        evidence: { type: Schema.Types.Mixed, default: null },
     },
     { collection: "task_deliveries", versionKey: false, timestamps: true },
 )

@@ -6,6 +6,7 @@ import { blockedMessage, DEPENDENCY_REASONS, EPIC_ERROR, EPIC_ROOT_NOT_EXECUTABL
 import type { DependencyStateDto, TaskBlockDto, TaskRefDto } from "../types"
 import { assertNotHeld, settleOpened } from "./execution/dispatches"
 import { withLinksLock } from "./lock"
+import { siblingProof } from "../integration/rules"
 import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
 /**
@@ -16,7 +17,9 @@ import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 
 export const toTaskRef = (task: LeanTask): TaskRefDto => ({ id: String(task._id), code: task.code, title: task.title, columnId: task.columnId, archived: task.archived === true, isEpic: task.kind === "epic" })
 
-export function toDependencyState(dependency: ITaskDependency & { _id: unknown }, state: NodeState | undefined): DependencyStateDto {
+/** `epicId`: épico da tarefa bloqueada. Entre filhas do mesmo épico vale a prova na branch de integração (OPE-289). */
+export function toDependencyState(dependency: ITaskDependency & { _id: unknown }, state: NodeState | undefined, epicId: string | null = null): DependencyStateDto {
+    const proof = !state ? null : epicId && state.task?.epicId === epicId ? siblingProof(state) : state.proof
     const base = {
         id: String(dependency._id),
         taskId: dependency.taskId,
@@ -27,8 +30,8 @@ export function toDependencyState(dependency: ITaskDependency & { _id: unknown }
         exception: dependency.exception ? { reason: dependency.exception.reason, by: dependency.exception.by, at: new Date(dependency.exception.at).toISOString() } : null,
         checkedAt: state?.checkedAt ? new Date(state.checkedAt).toISOString() : null,
     }
-    if (state?.proof.delivered) return { ...base, satisfied: true, via: state.task?.kind === "epic" ? "epic" : "delivery", reason: null, message: null, pr: state.proof.pr }
-    const missing = state ? { reason: state.proof.delivered ? null : state.proof.reason, message: state.proof.delivered ? null : state.proof.message, pr: state.proof.pr } : { reason: "deleted" as const, message: DEPENDENCY_REASONS.deleted, pr: null }
+    if (proof?.delivered) return { ...base, satisfied: true, via: state?.task?.kind === "epic" ? "epic" : "delivery", reason: null, message: null, pr: proof.pr }
+    const missing = proof ? { reason: proof.reason, message: proof.message, pr: proof.pr } : { reason: "deleted" as const, message: DEPENDENCY_REASONS.deleted, pr: null }
     if (dependency.exception) return { ...base, ...missing, satisfied: true, via: "exception" }
     return { ...base, ...missing, satisfied: false, via: null }
 }
@@ -39,8 +42,9 @@ export async function dependencyStatesFor(taskIds: readonly string[]): Promise<M
     if (!taskIds.length) return result
     const dependencies = await TaskDependency.find({ taskId: { $in: [...taskIds] } }).sort({ createdAt: 1 }).lean()
     if (!dependencies.length) return result
-    const states = await loadNodeStates(dependencies.map((item) => item.blockerKey))
-    for (const dependency of dependencies) result.set(dependency.taskId, [...(result.get(dependency.taskId) ?? []), toDependencyState(dependency, states.get(dependency.blockerKey))])
+    const [states, tasks] = await Promise.all([loadNodeStates(dependencies.map((item) => item.blockerKey)), DevTask.find({ _id: { $in: [...new Set(dependencies.map((item) => item.taskId))] } }).select({ epicId: 1 }).lean()])
+    const epicOf = new Map(tasks.map((task) => [String(task._id), task.epicId ?? null]))
+    for (const dependency of dependencies) result.set(dependency.taskId, [...(result.get(dependency.taskId) ?? []), toDependencyState(dependency, states.get(dependency.blockerKey), epicOf.get(dependency.taskId) ?? null)])
     return result
 }
 

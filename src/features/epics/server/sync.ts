@@ -17,6 +17,7 @@ import { readIssueRelations, type IssueRelations, type RelatedIssue } from "./gi
 import { importIssue } from "./import"
 import { publishRelationsChanged, pushRelations, relationExists, relationReadable, wantRelations, type RelationWish } from "./relation-sync"
 import { concludeEpic, getEpic, reopenEpic } from "./service"
+import { recheckFailedRoutes } from "./integration/route"
 import { applyTaskLinks } from "./task-links"
 
 /**
@@ -257,8 +258,10 @@ export async function runEpicsSync(): Promise<string> {
     const standalone = blocked.length ? (await DevTask.find({ _id: { $in: blocked }, epicId: null, archived: { $ne: true } }).select({ _id: 1 }).lean()).map((task) => String(task._id)) : []
     const compared = await compareEpics(epicIds, standalone)
     const deliveries = await refreshDeliveries(await pendingDeliveryKeys())
+    const routes = await recheckFailedRoutes()
     const parts = [`${epicIds.length} épico(s) conferido(s)`, `${sent} relação(ões) enviada(s)`, `${deliveries.checked} entrega(s) consultada(s)`]
     if (audits) parts.push(`${audits} registro(s) de exceção entregue(s) à auditoria`)
+    if (routes) parts.push(`${routes} branch(es) de épico de volta`)
     if (failed) parts.push(`${failed} envio(s) com falha`)
     if (deliveries.failed) parts.push(`${deliveries.failed} entrega(s) sem resposta`)
     if (compared.error) parts.push(`comparação com falha: ${compared.error}`)

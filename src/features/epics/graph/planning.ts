@@ -8,7 +8,7 @@ import type { GraphEdgeDto, GraphNodeDto } from "./types"
  * de código: a raiz, as externas e as outras relações ficam de fora.
  */
 
-export type PlanningNode = Pick<GraphNodeDto, "key" | "label" | "kind" | "priority" | "order" | "counted" | "concluded" | "delivered" | "estimateHours">
+export type PlanningNode = Pick<GraphNodeDto, "key" | "label" | "kind" | "priority" | "order" | "counted" | "concluded" | "delivered" | "integrated" | "estimateHours">
 export type PlanningEdge = Pick<GraphEdgeDto, "source" | "target" | "type" | "satisfied">
 
 export interface DeliveryPlan {
@@ -42,8 +42,8 @@ export interface EpicPlanning {
 const BOTTLENECK_MIN = 2
 const BOTTLENECK_COUNT = 3
 
-/** Ainda segura quem depende dela: o mesmo critério do portão (merge comprovado). */
-const isPending = (node: PlanningNode) => node.kind === "delivery" && node.counted && !node.delivered
+/** Ainda segura quem depende dela: o mesmo critério do portão (merge comprovado no destino final ou, com ela configurada, na branch do épico). */
+const isPending = (node: PlanningNode) => node.kind === "delivery" && node.counted && !(node.integrated ?? node.delivered)
 
 const rankOf = (priority: string | null) => TASK_PRIORITY_RANK[priority as TaskPriority] ?? TASK_PRIORITY_RANK.medium
 

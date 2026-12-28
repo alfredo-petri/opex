@@ -15,6 +15,7 @@ import { epicIdentitySchema } from "../../schemas"
 import type { EpicSummaryDto } from "../../types"
 import { EpicAppearanceFields, type EpicAppearanceValues } from "../fields/EpicAppearanceFields"
 import { EpicExecutionFields, type EpicExecutionValues } from "../fields/EpicExecutionFields"
+import { EpicIntegrationSection } from "../integration/EpicIntegrationSection"
 
 const schema = epicIdentitySchema.pick({ title: true, color: true, icon: true, columnName: true }).extend({ execution: epicExecutionConfigSchema })
 
@@ -46,6 +47,7 @@ export function EpicEditDialog({ epic, open, submitting, onSubmit, onClose }: { 
                         </Field>
                         <EpicAppearanceFields control={form.control as unknown as Control<EpicAppearanceValues>} errors={errors} idPrefix="epic-edit" />
                         <EpicExecutionFields control={form.control as unknown as Control<EpicExecutionValues>} errors={errors as FieldErrors<EpicExecutionValues>} idPrefix="epic-edit-execution" />
+                        <EpicIntegrationSection epicId={epic.id} />
                     </div>
                     <DialogFooter className="shrink-0 border-t px-6 py-4">
                         <Button type="button" variant="ghost" onClick={onClose} disabled={submitting}>
