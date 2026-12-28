@@ -47,7 +47,7 @@ async function reviewRepo(epicId: string, epicCode: string, projectId: string): 
     const blockers = [hostReason, context.config.environment.previewHost ? null : "A central não tem o endereço da prévia configurado.", env && isEnvironmentBusy(env.status) ? "Há uma operação em andamento neste ambiente." : null].filter((item): item is string => Boolean(item))
     let sharedVariables: string[] = []
     if (!blockers.length) {
-        const plan = planOf(context, epicCode, projectId, env?.port ?? context.ports.max)
+        const plan = planOf(context, epicCode, projectId, env?.port ?? context.ports.max, env)
         const fetched = await runEnvHost(fetchBranchCommand(plan.directory, integration.branch, sha), 120_000)
         if (fetched.exitCode !== 0) blockers.push("O servidor não conseguiu buscar a branch do épico no GitHub.")
         else {

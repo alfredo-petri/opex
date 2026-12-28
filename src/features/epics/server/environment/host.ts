@@ -30,11 +30,22 @@ export interface HostContext {
     ports: { min: number; max: number }
 }
 
+/** Troca `~` pela pasta da conta: os caminhos vão entre aspas nos comandos e para o estado do script da prévia. */
+async function withHome(config: CentralConfig): Promise<CentralConfig> {
+    if (![config.sessionDirectory, config.worktreeRoot].some((path) => path.startsWith("~"))) return config
+    const read = await runEnvHost(`printf '%s' "$HOME"`, 20_000, { quiet: true, retryOnLost: true }).catch(() => null)
+    const home = read?.exitCode === 0 ? read.output.trim() : ""
+    // Sem resposta, a revisão mostra o impedimento do servidor; os comandos seguintes também não passariam.
+    if (!home.startsWith("/")) return config
+    const expand = (path: string) => (path.startsWith("~") ? `${home}${path.slice(1)}` : path)
+    return { ...config, sessionDirectory: expand(config.sessionDirectory), worktreeRoot: expand(config.worktreeRoot) }
+}
+
 export async function hostContext(projectId: string): Promise<HostContext> {
     await dbConnect()
     const central = await AgenticCentral.findOne({ projectId }).lean()
     if (!central) throw new DomainError(409, "O projeto não tem central de desenvolvimento", BRANCHES_ERROR.blocked)
-    const config = parseCentralConfig(central.config)
+    const config = await withHome(parseCentralConfig(central.config))
     return { centralId: String(central._id), projectName: central.projectName, config, ports: resolveCentralPorts(await loadAgenticPorts(), config.environment) }
 }
 
@@ -44,15 +55,18 @@ export async function hostBlocker(): Promise<string | null> {
     return status.available ? null : `O Servidor do Opex não está pronto em Ambientes › Servidores${status.reason ? `: ${status.reason}` : ""}`
 }
 
-export function planOf(context: HostContext, epicCode: string, projectId: string, port: number): EnvironmentPlan {
+type SavedPlan = Pick<IEpicEnvironment, "directory" | "worktreePath" | "helperBranch" | "composeProject">
+
+/** O que o ambiente já usa no servidor vale mais que a configuração atual: um nome novo deixaria containers e pasta sem dono. */
+export function planOf(context: HostContext, epicCode: string, projectId: string, port: number, saved: SavedPlan | null = null): EnvironmentPlan {
     const { config, projectName } = context
     const { environment } = config
     const key = environmentKey(epicCode, projectId)
     return {
-        directory: config.sessionDirectory,
-        worktreePath: `${config.worktreeRoot || `${config.sessionDirectory}/worktrees`}/epic-env-${key}`,
-        helperBranch: environmentBranch(epicCode, projectId),
-        composeProject: composeProjectFor(projectName, `epic-env-${key}`),
+        directory: saved?.directory ?? config.sessionDirectory,
+        worktreePath: saved?.worktreePath ?? `${config.worktreeRoot || `${config.sessionDirectory}/worktrees`}/epic-env-${key}`,
+        helperBranch: saved?.helperBranch ?? environmentBranch(epicCode, projectId),
+        composeProject: saved?.composeProject ?? composeProjectFor(projectName, `epic-env-${key}`),
         composeFile: environment.composeFile.trim() || (environment.previewMethod === "github" ? "docker-compose.yml" : ""),
         services: environment.previewMethod === "github" ? [environment.previewService] : environment.composeServices,
         dockerBuilder: environment.dockerBuilder.trim(),

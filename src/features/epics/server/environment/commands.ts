@@ -19,6 +19,9 @@ export interface EnvironmentPlan {
     previewHost: string
 }
 
+/** Caminho da central para o shell: `~` só vira a pasta da conta fora das aspas. */
+export const hostPath = (path: string) => (path.startsWith("~") ? `"$HOME"${path.length > 1 ? shellQuote(path.slice(1)) : ""}` : shellQuote(path))
+
 /** Variável em que o executor SSH entrega o `.env` pela entrada padrão: o conteúdo nunca entra no comando. */
 export const ENV_SECRET = "OPEX_EPIC_ENV"
 /** Uma variável de ambiente maior que isto impede o Linux de iniciar os comandos. */
