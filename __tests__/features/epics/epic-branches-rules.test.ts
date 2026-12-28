@@ -1,0 +1,154 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { environmentBranch, failedAttempt, isOutdated, syncHelperBranch, syncPullTitle } from '@/features/epics/branches/rules'
+import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
+import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
+import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, teardownCommands, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
+
+/** Regras e comandos da sincronização e do ambiente de teste do épico (OPE-290). */
+
+const plan = (fields: Partial<EnvironmentPlan> = {}): EnvironmentPlan => ({
+  directory: '/srv/app', worktreePath: '/srv/app/worktrees/epic-env-ope-1-abcdef', helperBranch: 'epic-env/ope-1-abcdef', composeProject: 'app-epic-env-ope-1-abcdef',
+  composeFile: '', services: ['app'], dockerBuilder: '', portEnvVar: 'PORT', port: 3170, previewHost: '10.0.0.1', ...fields,
+})
+
+describe('regras', () => {
+  it('nomes auxiliares não parecem código de tarefa nem fecham issue', () => {
+    expect(syncHelperBranch('a'.repeat(40), 'f'.repeat(24))).toBe('epic-sync/aaaaaaaaaaaa-ffffffff')
+    expect(syncPullTitle('main')).not.toMatch(/[A-Z]+-\d+|close|fix|resolve/i)
+    // Dois projetos do mesmo épico podem usar o mesmo repositório.
+    expect(environmentBranch('OPE-1', '1'.repeat(24))).not.toBe(environmentBranch('OPE-1', '2'.repeat(24)))
+  })
+
+  it('falha antes da troca mantém a versão no ar; depois dela, não há versão no ar', () => {
+    const published = { sha: 'a' } as never
+    expect(failedAttempt({ published, offline: false }, false)).toEqual({ status: 'running', offline: false })
+    expect(failedAttempt({ published, offline: false }, true)).toEqual({ status: 'failed', offline: true })
+    expect(failedAttempt({ published: null, offline: false }, false)).toEqual({ status: 'failed', offline: false })
+    expect(failedAttempt({ published, offline: true }, false)).toEqual({ status: 'failed', offline: true })
+  })
+
+  it('desatualizado compara a versão publicada com a ponta da branch', () => {
+    expect(isOutdated({ published: { sha: 'a' } as never, latestSha: 'b' })).toBe(true)
+    expect(isOutdated({ published: { sha: 'a' } as never, latestSha: 'a' })).toBe(false)
+    expect(isOutdated({ published: null, latestSha: 'b' })).toBe(false)
+  })
+
+  it('variáveis: recusa nome repetido, quebra de linha e banco marcado com "não usa banco"', () => {
+    const base = { revision: null, variables: [{ key: 'A', value: '1' }], databaseKeys: [], noDatabase: false, noProduction: false }
+    expect(environmentVariablesSchema.safeParse(base).success).toBe(true)
+    expect(environmentVariablesSchema.safeParse({ ...base, variables: [{ key: 'A', value: '1' }, { key: 'A', value: '2' }] }).success).toBe(false)
+    expect(environmentVariablesSchema.safeParse({ ...base, variables: [{ key: 'A', value: '1\nB=2' }] }).success).toBe(false)
+    expect(environmentVariablesSchema.safeParse({ ...base, databaseKeys: ['A'], noDatabase: true }).success).toBe(false)
+  })
+})
+
+describe('comandos', () => {
+  it('o .env troca {{URL}} e {{PORTA}} e só usa aspas quando precisa', () => {
+    const vars = fillVariables([{ key: 'APP_URL', value: '{{URL}}/x' }, { key: 'P', value: '{{PORTA}}' }, { key: 'T', value: 'a b$c' }], '10.0.0.1', 3170)
+    const file = environmentFile(vars)
+    expect(file).toContain('APP_URL=http://10.0.0.1:3170/x\n')
+    expect(file).toContain('P=3170\n')
+    expect(file).not.toContain('T=a b$c\n')
+  })
+
+  it('constrói antes de trocar o container e leva a marcação de prévia', () => {
+    const { run } = localBuildCommand(plan())
+    expect(run.indexOf(' build ')).toBeLessThan(run.indexOf('up -d --no-build'))
+    expect(run).toContain('OPEX_PREVIEW=1')
+    expect(run.match(/PORT=3170/g)).toHaveLength(2)
+  })
+
+  it('encerrar só alcança o projeto do ambiente, e os volumes só saem quando pedido', () => {
+    const input = { composeProject: 'app-x', directory: '/srv/app', worktreePath: '/srv/app/worktrees/x', helperBranch: 'epic-env/x' }
+    const kept = teardownCommands({ ...input, removeVolumes: false })
+    expect(kept.join('\n')).not.toContain('volume')
+    expect(kept.filter((command) => command.includes('docker')).every((command) => command.includes('app-x'))).toBe(true)
+    expect(teardownCommands({ ...input, removeVolumes: true }).join('\n')).toContain('docker volume ls -q --filter')
+  })
+
+  it('container criado depois do início da tentativa = trocou; nenhum container = fora do ar', () => {
+    const since = new Date('2026-12-28T12:00:00Z')
+    expect(containersSwapped('2026-12-28T11:00:00Z\n', since)).toBe(false)
+    expect(containersSwapped('2026-12-28T11:00:00Z\n2026-12-28T12:01:00.123Z\n', since)).toBe(true)
+    expect(containersSwapped('', since)).toBe(true)
+  })
+
+  it('lê a configuração do Compose, a recusa dele e a resposta ilegível', () => {
+    expect(parseConfigOutput('@@opex-env-ignored yes\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envIgnored: true, config: { services: {} }, error: null })
+    expect(parseConfigOutput('@@opex-env-ignored no\n@@opex-dir /tmp/x\n@@opex-compose-error\nserviço inválido')).toMatchObject({ envIgnored: false, config: null, error: 'serviço inválido' })
+    expect(parseConfigOutput('nada').config).toBeNull()
+  })
+
+  it('caminho com ~ continua sendo expandido pelo shell', () => {
+    expect(hostPath('~/code/app')).toMatch(/^"\$HOME"/)
+    expect(hostPath('/srv/app')).not.toContain('$HOME')
+  })
+})
+
+describe('comandos com Git de verdade', () => {
+  let root = ''
+  let origin = ''
+  let checkout = ''
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const sh = (command: string) => execFileSync('sh', ['-c', command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const commit = (branch: string, file: string, content: string) => {
+    git(origin, 'checkout', '-q', branch)
+    writeFileSync(join(origin, file), content)
+    git(origin, 'add', '-A')
+    git(origin, 'commit', '-qm', `${branch} ${file}`)
+    return git(origin, 'rev-parse', 'HEAD')
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'epic-branches-'))
+    origin = join(root, 'origin')
+    checkout = join(root, 'app')
+    execFileSync('git', ['init', '-q', '-b', 'main', origin])
+    seed()
+    git(root, 'clone', '-q', origin, checkout)
+  })
+  const seed = () => {
+    writeFileSync(join(origin, 'a.txt'), 'base\n')
+    git(origin, 'add', '-A')
+    git(origin, 'commit', '-qm', 'base')
+    git(origin, 'branch', 'epic/x')
+  }
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+  it('lista os arquivos em conflito sem mexer no checkout', () => {
+    const epic = commit('epic/x', 'a.txt', 'épico\n')
+    const final = commit('main', 'a.txt', 'final\n')
+    const before = git(checkout, 'status', '--porcelain', '-b')
+    expect(parseConflicts(sh(conflictsCommand(checkout, epic, final)))).toEqual(['a.txt'])
+    expect(git(checkout, 'status', '--porcelain', '-b')).toBe(before)
+  })
+
+  it('sem conflito, a lista é vazia; saída sem o código do Git não vira "sem conflito"', () => {
+    const epic = commit('epic/x', 'b.txt', 'b\n')
+    const final = commit('main', 'c.txt', 'c\n')
+    expect(parseConflicts(sh(conflictsCommand(checkout, epic, final)))).toEqual([])
+    expect(parseConflicts('')).toBeNull()
+    expect(parseConflicts('opex-merge-tree=128')).toBeNull()
+  })
+
+  it('cria a pasta no commit fixado, atualiza no mesmo lugar e o encerramento remove tudo', () => {
+    const first = commit('epic/x', 'b.txt', '1\n')
+    const own = plan({ directory: checkout, worktreePath: join(root, 'env') })
+    const prepare = (sha: string) => sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
+    prepare(first)
+    const second = commit('epic/x', 'b.txt', '2\n')
+    // A branch já avançou: vale o commit confirmado.
+    prepare(first)
+    expect(readFileSync(join(own.worktreePath, 'b.txt'), 'utf8')).toBe('1\n')
+    prepare(second)
+    expect(readFileSync(join(own.worktreePath, 'b.txt'), 'utf8')).toBe('2\n')
+    expect(git(checkout, 'branch', '--show-current')).toBe('main')
+    for (const command of teardownCommands({ ...own, removeVolumes: false }).filter((item) => !item.includes('docker'))) sh(command)
+    expect(existsSync(own.worktreePath)).toBe(false)
+    expect(git(checkout, 'branch', '--list', own.helperBranch)).toBe('')
+  })
+})

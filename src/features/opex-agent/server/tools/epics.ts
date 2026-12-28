@@ -35,6 +35,7 @@ import { applyTaskLinks } from "@/features/epics/server/task-links"
 import type { ConversionPreviewDto, EpicChildDto, EpicDetailDto, EpicModelsDto, EpicOperationDto, EpicSummaryDto, TaskDependenciesDto } from "@/features/epics/types"
 import { randomId } from "@/lib/random-id"
 import { defineTool, OpexToolError } from "./define"
+import { epicBranchConfirmedTools, epicBranchReadTools } from "./epic-branches"
 import { resolveBlockerKeys, resolveTask, resolveTaskIds, slimTask, taskRefSchema } from "./helpers"
 
 /**
@@ -743,4 +744,4 @@ const confirmedTools = [
     }),
 ]
 
-export const epicTools = [...readTools, ...writeTools, ...confirmedTools]
+export const epicTools = [...readTools, ...epicBranchReadTools, ...writeTools, ...confirmedTools, ...epicBranchConfirmedTools]

@@ -99,6 +99,11 @@ export function fakeRefs() {
       if (!access) throw missing()
       if (!kind) return { default_branch: 'main', permissions: { push } }
       if (kind === 'git/refs') {
+        if (method === 'DELETE') {
+          const own = decodeURIComponent(rest.replace('/heads/', ''))
+          if (!refs.has(repo, own)) throw missing()
+          return void refs.remove(repo, own)
+        }
         const branch = String(options.body!.ref).replace('refs/heads/', '')
         if (branches.has(keyOf(repo, branch))) throw new GithubError('Reference already exists', 'REJECTED', 422)
         const sha = String(options.body!.sha)
@@ -144,6 +149,15 @@ export function fakeRefs() {
       if (kind === 'pulls' && rest) {
         // Sub-recursos (revisões, comentários): listas vazias.
         const [number, sub] = rest.slice(1).split('/')
+        if (sub === 'merge' && method === 'PUT') {
+          const own = refs.pullOf(repo, Number(number))
+          if (!own) throw missing()
+          if (own.mergeable === false) throw new GithubError('Pull Request is not mergeable', 'REJECTED', 405)
+          if (own.head.sha !== options.body!.sha) throw new GithubError('Head branch was modified', 'REJECTED', 409)
+          const sha = refs.mergePull(repo, Number(number))
+          if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
+          return { sha }
+        }
         if (sub) return []
         const pull = opened.get(`${repo}#${number}`)
         if (pull && method === 'PATCH') {
@@ -151,6 +165,8 @@ export function fakeRefs() {
           if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
           return refs.pullOf(repo, Number(number))
         }
+        // PR aberto pela API: a leitura traz a ponta atual da branch.
+        if (pull?.viaApi) return { ...refs.pullOf(repo, Number(number)), merged: Boolean(pull.merged_at), mergeable: pull.mergeable === undefined ? true : pull.mergeable }
         if (pull) return pull
         throw missing()
       }
@@ -163,7 +179,7 @@ export function fakeRefs() {
           const { title, body, head, base } = options.body as Record<string, string>
           if (listed(() => true).some((pr) => pr.state === 'open' && pr.head.ref === head && pr.base.ref === base)) throw new GithubError('A pull request already exists', 'REJECTED', 422)
           const number = nextPull++
-          refs.pull(repo, number, { state: 'open', title, body, head: { ref: head }, base: { ref: base } })
+          refs.pull(repo, number, { state: 'open', title, body, viaApi: true, head: { ref: head }, base: { ref: base } })
           if (problem) throw new GithubError(problem.message ?? 'Tempo esgotado', problem.code, problem.status)
           return refs.pullOf(repo, number)
         }

@@ -69,7 +69,7 @@ function Details({ environment }: { environment: EpicEnvironmentDto }) {
                 )}
                 {message && (
                     <motion.p key="message" role="alert" variants={fadeUp} initial="hidden" animate="visible" exit="exit" className="break-words text-xs text-destructive">
-                        {published && !busy ? `A última tentativa falhou, e a versão anterior continua no ar. ${message}` : message}
+                        {message}
                     </motion.p>
                 )}
             </AnimatePresence>
