@@ -26,6 +26,11 @@ jobs:
     name: Vitest (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      mongo:
+        image: mongo:8.0
+        ports:
+          - 27017/tcp
     strategy:
       fail-fast: true
       matrix:
@@ -52,6 +57,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Testes (shard)
+        env:
+          TEST_MONGO_PORT: ${{ job.services.mongo.ports[27017] }}
         run: pnpm test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
   typecheck:
     name: TypeScript

@@ -269,6 +269,17 @@ describe('Abrir mesa e gerar o plano com refinamento (item 8)', () => {
 })
 
 describe('fila da central e coluna Opencode (item 19)', () => {
+  it.each([true, false])('a central entrou em limpeza após a leitura inicial: recusa a fila (refinamento: %s)', async (refining) => {
+    if (refining) mocks.snapshot.mockResolvedValue(snapshot())
+    const central = { projectId: 'p1', projectName: 'App' }
+    const config = defaultCentralConfig('/home/u/app')
+    mocks.loadCentral.mockResolvedValueOnce({ doc: central, config })
+      .mockResolvedValue({ doc: { ...central, deletion: { phase: 'cleaning' } }, config })
+    await expect(startWorkbenchFromQueue('c1', 't1')).rejects.toMatchObject({ code: 'CENTRAL_DELETING' })
+    expect(byTask('t1')).toBeUndefined()
+    expect(mocks.continueRefinement).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])('confere a rota da seleção antes de criar a mesa (refinamento: %s)', async (refining) => {
     const dispatches = EpicDispatch as unknown as { docs: unknown[] }
     dispatches.docs.push({ taskId: 't1', status: 'queued', expectedRoute: 'rota confirmada' })

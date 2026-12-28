@@ -553,8 +553,9 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     const pending = doc.pendingTurn
     if (!pending) return "dropped"
     await deliverApprovalAudit(doc,pending)
+    const waitFilter = { "pendingTurn.queuedAt": pending.queuedAt, "pendingTurn.action": pending.action }
     if (doc.deletionRequestedAt || asStage(doc.stage) !== pending.fromStage || isWorkbenchActive(id) || (await isEpicRoot(doc.taskId))) {
-        await update(doc, { pendingTurn: null })
+        if (!await update(doc, { pendingTurn: null }, {}, waitFilter)) return "dropped"
         await restoreSentinelAfterDroppedWait(id, pending)
         centralLogger(doc.centralId, doc.taskCode).warn("Espera por vaga descartada: a mesa mudou de etapa", { workbenchId: id })
         return "dropped"
@@ -563,14 +564,16 @@ export async function startPendingTurn(id: string): Promise<"started" | "dropped
     // não segurar as outras mesas, e o pedido fica registrado na mesa.
     const reopening = pending.action === "reopen"
     const dropBlocked = async (reason: string): Promise<"dropped"> => {
-        await update(doc, { pendingTurn: null })
+        if (!await update(doc, { pendingTurn: null }, {}, waitFilter)) return "dropped"
         await prepareHub(id)
         publishWorkbenchEvent(id, { type: "notice", level: "warn", message: `Reabertura cancelada. ${reason}. Reabra a mesa quando a tarefa estiver liberada.${pending.feedback ? ` Pedido: ${pending.feedback}` : ""}` })
         centralLogger(doc.centralId, doc.taskCode).warn("Reabertura descartada: tarefa bloqueada", { workbenchId: id, motivo: reason })
         return "dropped"
     }
     const dropRoute = async (reason: string): Promise<"dropped"> => {
-        await update(doc, { pendingTurn: null, ...(pending.action === "verification-fix" ? { "verification.waitingFix": false } : {}) })
+        // Uma consulta antiga não pode retirar uma reabertura mais recente nem publicar aviso por ela.
+        const removed = await update(doc, { pendingTurn: null, ...(pending.action === "verification-fix" ? { "verification.waitingFix": false } : {}) }, {}, reopening || pending.verificationClaim ? waitFilter : { pendingTurn: null })
+        if (!removed && (reopening || pending.verificationClaim)) return "dropped"
         await restoreSentinelAfterDroppedWait(id, pending)
         await prepareHub(id)
         const request = pending.feedback ?? pending.userText
@@ -2599,6 +2602,14 @@ async function localPreviewTornDown(loaded: Loaded): Promise<boolean> {
     return local ? local.teardownForCleanup(String(loaded.doc._id)) : false
 }
 
+// Chamado dentro de withStartableTask, sob a mesma trava da reserva de exclusão.
+async function confirmOpening(centralId: string, route: Awaited<ReturnType<typeof prepareRoute>>) {
+    const gitRoute = await route.confirm()
+    const { doc } = await loadCentral(centralId)
+    if (doc.deletion) throw new DomainError(409, "A central está em exclusão. Conclua a exclusão antes de abrir outra mesa.", "CENTRAL_DELETING")
+    return gitRoute
+}
+
 export async function startWorkbench(centralId: string, taskId: string, text?: string, fileIds?: string[], modelOverrides?: StartWorkbenchModelsInput, expectedRoute?: string): Promise<WorkbenchDto> {
     return runInCentral(centralId, () => startWorkbenchInCentral(centralId, taskId, text, fileIds, modelOverrides, "manual", expectedRoute))
 }
@@ -2656,7 +2667,7 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
         doc = (
             await withStartableTask(taskId, async () =>
                 AgenticWorkbench.create({
-                    gitRoute: await route.confirm(),
+                    gitRoute: await confirmOpening(centralId, route),
                     centralId,
                     taskId,
                     taskCode: task.code,
@@ -2782,7 +2793,7 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
         doc = (
             await withStartableTask(taskId, async () =>
                 AgenticWorkbench.create({
-                    gitRoute: await route.confirm(),
+                    gitRoute: await confirmOpening(centralId, route),
                     centralId,
                     taskId,
                     taskCode: task.code,

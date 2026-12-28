@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { parse } from "yaml"
 import type { VerificationSettings } from "./schemas"
 
@@ -6,7 +7,7 @@ interface Job {
     if?: string
     "runs-on": string
     strategy?: { matrix?: Record<string, unknown[]> }
-    steps?: { name?: string; run?: string; uses?: string; with?: { ref?: string }; if?: string }[]
+    steps?: { name?: string; run?: string; uses?: string; with?: { ref?: string }; if?: string; env?: Record<string, string> }[]
 }
 interface Workflow {
     on: Record<string, { inputs?: Record<string, { required?: boolean; default?: unknown }>; branches?: string[] } | null>
@@ -72,7 +73,6 @@ export function requiredJobs(
             "environment" in j ||
             "continue-on-error" in j ||
             "container" in j ||
-            "services" in j ||
             "defaults" in j ||
             j.steps.some((s) => "continue-on-error" in s || "shell" in s || "working-directory" in s)
         )
@@ -108,6 +108,11 @@ export function requiredJobs(
         const shards = matrix?.shard
         if (matrix && (!Array.isArray(shards) || !shards.length || Object.keys(matrix).length !== 1 || shards.some((n, i) => n !== i + 1))) return null
         const check = j.steps.find((s) => s.run === command)!
+        if ("services" in j && (
+            key !== settings.tests ||
+            !isDeepStrictEqual(j.services, { mongo: { image: "mongo:8.0", ports: ["27017/tcp"] } }) ||
+            check.env?.TEST_MONGO_PORT !== "${{ job.services.mongo.ports[27017] }}"
+        )) return null
         for (const shard of shards ?? [null]) {
             const expand = (value: string) =>
                 value.replaceAll("${{ matrix.shard }}", String(shard)).replaceAll("${{ strategy.job-total }}", String(shards?.length))

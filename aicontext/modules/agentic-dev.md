@@ -1977,8 +1977,13 @@ subagentes: o turno **espera**.
   a mesa não aceita reabertura. Após 90 s, reabrir ou repetir a exclusão pode cancelar uma reserva abandonada.
   O cancelamento e a entrada em limpeza disputam o mesmo identificador na central. Iniciada a limpeza, as
   mesas continuam protegidas mesmo em caso de falha ou reinício: repetir a exclusão retoma a operação.
-  `central-deletion-mongo.test.ts` usa duas conexões em banco descartável: no CI, o serviço Mongo do job
+  A reserva é gravada sob a mesma trava de banco da abertura. Planejamento e refinamento, manuais ou
+  pela fila, releem a central antes de inserir e recusam novas mesas desde a reserva até o fim da limpeza.
+  A recusa de uma reabertura em espera só remove o pedido e publica o aviso se ação e data da espera ainda coincidirem.
+  `central-deletion-mongo.test.ts` usa duas conexões em banco descartável: no CI e na prévia, o serviço Mongo do job
   (`TEST_MONGO_PORT`); localmente, `mongod` no PATH ou `TEST_MONGOD_BINARY` apontando para o binário.
+  O validador de workflows aceita `services` somente no job de testes com `mongo:8.0`, porta dinâmica
+  `27017/tcp` e a variável do passo de testes vinculada à porta do serviço, sem opções ou serviços extras.
   sem uso, a limpeza oportunista (`cleanupPendingAgenticFilesThrottled`, no máximo 1×/hora, disparada
   pelas reservas) remove os sem dono há mais de 24 h (objeto primeiro, depois o registro).
 

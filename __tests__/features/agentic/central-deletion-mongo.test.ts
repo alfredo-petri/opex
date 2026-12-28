@@ -10,6 +10,9 @@ import mongoose from 'mongoose'
 import { AgenticCentral, AgenticEvent, AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { recoverReservation, reopenFilter } from '@/features/agentic/server/central-deletion'
 import { deleteCentral } from '@/features/agentic/server/centrals'
+import { withLinksLock } from '@/features/epics/server/lock'
+
+vi.unmock('@/lib/db/models/Epic')
 
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: vi.fn(), AcaoAuditoria: { EXCLUIR: 'EXCLUIR' } }))
 vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => undefined) }))
@@ -56,6 +59,27 @@ afterAll(async () => {
     }
     if (directory) await rm(directory, { recursive: true, force: true })
   }
+})
+
+it('a reserva aguarda a inserção em outra conexão e recusa excluir a central da mesa nova', async () => {
+  const central = await AgenticCentral.create({ projectId: randomUUID(), projectName: 'Teste' })
+  const centralId = String(central._id)
+  const deliveries = await import('@/features/epics/server/deliveries')
+  await mongoose.connection.collection('agentic_workbenches').insertOne({
+    centralId, taskId: randomUUID(), stage: 'done', gitRoute: { mode: 'isolated' }, pr: { number: 7 },
+  })
+  const ready = Promise.withResolvers<void>()
+  vi.mocked(deliveries.preserveWorkbenchDelivery).mockImplementationOnce(async () => { ready.resolve() })
+  const remote = other.collection('agentic_workbenches')
+  let deletion: Promise<void> | undefined
+  await withLinksLock(async () => {
+    deletion = deleteCentral(centralId, 'local')
+    await Promise.race([ready.promise, deletion])
+    await remote.insertOne({ centralId, taskId: randomUUID(), stage: 'planning' })
+  })
+  await expect(deletion).rejects.toMatchObject({ code: 'CENTRAL_IN_USE' })
+  expect((await AgenticCentral.findById(centralId).lean())?.deletion).toBeNull()
+  expect(await remote.countDocuments({ centralId })).toBe(2)
 })
 
 it('a recuperação no Mongo impede o executor antigo de entrar em limpeza', async () => {

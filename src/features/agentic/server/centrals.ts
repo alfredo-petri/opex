@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { cancelReservation, recoverReservation, reservationFilter } from "./central-deletion"
+import { withLinksLock } from "@/features/epics/server/lock"
 import { isValidObjectId } from "mongoose"
 import { DomainError } from "@/lib/api/route"
 import { AcaoAuditoria, dbConnect, recordAudit } from "@/lib/db"
@@ -118,7 +119,9 @@ export async function deleteCentral(id: string, actorId: string): Promise<void> 
         if (item.gitRoute?.mode === "isolated" && item.pr) await (await import("@/features/epics/server/deliveries")).preserveWorkbenchDelivery(item)
     }
     if (!cleaning) {
-        const claim = await AgenticCentral.updateOne({ _id: id, deletion: null }, { $set: { deletion: { id: centralDeletionId, phase: "reserving", at: new Date() } } })
+        // A criação relê deletion sob a mesma trava. Se ela venceu, a conferência do lote abaixo
+        // detecta a mesa nova; se a reserva venceu, a abertura não pode inserir.
+        const claim = await withLinksLock(async () => AgenticCentral.updateOne({ _id: id, deletion: null }, { $set: { deletion: { id: centralDeletionId, phase: "reserving", at: new Date() } } }))
         if (!claim.matchedCount) throw changed()
     }
     try {

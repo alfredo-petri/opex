@@ -156,6 +156,12 @@ beforeEach(async () => {
 })
 
 describe('abertura', () => {
+  it('recusa abertura manual durante a limpeza da central', async () => {
+    mocks.loadCentral.mockResolvedValue({ doc: { projectId, projectName: 'App', deletion: { phase: 'cleaning' } }, config: defaultCentralConfig('/home/u/app') })
+    await expect(startWorkbench('c1', taskId)).rejects.toMatchObject({ code: 'CENTRAL_DELETING' })
+    expect(benches.docs).toHaveLength(0)
+  })
+
   it('grava a rota com a mesa e o plano já nasce sobre a branch do épico', async () => {
     const dto = await startWorkbench('c1', taskId)
     expect(bench().gitRoute).toMatchObject({ mode: 'isolated', base: BRANCH, target: BRANCH, finalTarget: 'main' })
@@ -375,6 +381,27 @@ describe('merge', () => {
     await open()
     await expect(deleteWorkbench(String(bench()._id))).rejects.toMatchObject({ status: 409 })
     expect(bench()).toMatchObject({ runState: 'failed', error: expect.stringContaining('org/app#7') })
+  })
+
+  it('falha atrasada do PR preserva a nova reabertura sem publicar aviso', async () => {
+    const pending = { action: 'reopen', stage: 'planning', fromStage: 'done', reopen: true, feedback: 'Antigo', text: 'Plano', queuedAt: new Date(1) }
+    await open({ stage: 'done', pendingTurn: pending })
+    const id = String(bench()._id)
+    const next = { ...pending, queuedAt: new Date(2), feedback: 'Novo' }
+    const deliveries = await import('@/features/epics/server/deliveries')
+    const preserve = deliveries.preserveWorkbenchDelivery
+    const spy = vi.spyOn(deliveries, 'preserveWorkbenchDelivery').mockImplementationOnce(async item => {
+      await benches.updateOne({ _id: id }, { $set: { pendingTurn: next } })
+      return preserve(item)
+    })
+    try {
+      await expect(startPendingTurn(id)).resolves.toBe('dropped')
+      expect(spy).toHaveBeenCalled()
+      expect(bench().pendingTurn).toEqual(next)
+      expect(mocks.publish).not.toHaveBeenCalledWith(id, expect.objectContaining({ type: 'notice' }))
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('a fila real retira a reabertura com PR inacessível e inicia a próxima na mesma vaga', async () => {
