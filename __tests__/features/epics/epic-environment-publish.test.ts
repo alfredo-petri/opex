@@ -101,6 +101,8 @@ let projectId = ''
 let epicId = ''
 let created = ''
 let compose: Record<string, unknown> = {}
+/** Containers no ar a partir do checkout da central. */
+let checkout: Containers = []
 
 const env = (id = projectId) => environments.docs.find((doc) => doc.projectId === id) as unknown as IEpicEnvironment
 const commands = () => mocks.host.mock.calls.map(([command]) => command)
@@ -113,10 +115,17 @@ const publish = async (ids = [projectId], acceptShared = false) => {
   return publishEnvironments(epicId, { projectIds: ids, token, acceptShared }, 'dono')
 }
 
-/** Produção implantada pelos Ambientes, com este serviço no Compose. */
-const deploy = async (service: Record<string, unknown>) => {
-  await deployed.create({ projectId, name: 'Produção', deployedOn: { serverId: null, runOn: 'server', at: new Date() } })
-  const access = { run: async () => ({ exitCode: 0, output: JSON.stringify({ services: { app: service } }) }), settings: {}, access: { targets: { server: { machine: 'server', context: '', builder: '' } } } }
+type Containers = { service: string; env: Record<string, string> }[]
+const containersOutput = (items: Containers) => [...items.map(({ service, env }) => `@@opex-container ${JSON.stringify([service, Object.entries(env).map(([key, value]) => `${key}=${value}`)])}`), '@@opex-containers-end'].join('\n')
+
+/** Produção implantada pelos Ambientes, com este serviço no Compose em disco e, se diferentes, estes containers no ar. */
+const deploy = async (service: Record<string, unknown>, containers: Containers | null = [{ service: 'app', env: (service.environment ?? {}) as Record<string, string> }], fields: Record<string, unknown> = {}) => {
+  await deployed.create({ projectId, name: 'Produção', deployedOn: { serverId: null, runOn: 'server', at: new Date() }, ...fields })
+  const run = async (command: string) => {
+    if (!command.includes('@@opex-containers-end')) return { exitCode: 0, output: JSON.stringify({ services: { app: service } }) }
+    return containers ? { exitCode: 0, output: containersOutput(containers) } : { exitCode: 1, output: 'Cannot connect to the Docker daemon' }
+  }
+  const access = { run, settings: {}, access: { targets: { server: { machine: 'server', context: '', builder: '' } } } }
   vi.mocked(envServerAccess).mockResolvedValue(access as unknown as EnvServerAccess)
   vi.mocked(composePlanOf).mockReturnValue({ projectName: 'app', dir: '/srv/app', filesOn: 'server', composeFiles: ['docker-compose.yml'], services: [] })
 }
@@ -142,9 +151,11 @@ beforeEach(async () => {
   mocks.destination.current = 'opex@servidor (senha)'
   created = '2026-01-01T00:00:00Z'
   compose = { services: { app: { environment: {} } } }
+  checkout = []
   mocks.host.mockImplementation(async (command: string) => {
     if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env written\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
     if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
+    if (command.includes('@@opex-containers-end')) return { exitCode: 0, output: containersOutput(checkout) }
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
     return { exitCode: 0, output: '' }
   })
@@ -277,6 +288,81 @@ describe('publicar', () => {
     expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain(text)
     await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
     expect(mocks.build).not.toHaveBeenCalled()
+  })
+
+  describe('container da produção com variáveis diferentes das do disco', () => {
+    const uri = (name: string) => `postgresql://app@postgres/${name}`
+    const app = (env: Record<string, string>) => [{ service: 'app', env }]
+    /** Revisa com a produção em ordem, troca a produção e exige o bloqueio na tentativa e numa revisão nova. */
+    const blockedBy = async (change: () => Promise<unknown>, text: string) => {
+      await saveVariables({ DATABASE_URL: uri('producao') })
+      await deploy({ environment: { DATABASE_URL: uri('outro') } })
+      await publish()
+      deployed.docs.length = 0
+      await change()
+      await settle()
+      const { message, status } = (await view()).environment!
+      expect(status).toBe('failed')
+      expect(message).toContain(text)
+      const blockers = (await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()
+      expect(blockers).toContain(text)
+      expect(`${message}${blockers}`).not.toContain('postgresql://app@')
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    }
+    const edited = { environment: { DATABASE_URL: uri('producao_nova') } }
+
+    it('o banco do container vale mesmo depois de o Compose apontar para outro', () => blockedBy(() => deploy(edited, app({ DATABASE_URL: uri('producao') })), 'Banco igual ao da produção em DATABASE_URL'))
+
+    it('o banco novo do Compose também não pode ser usado, antes de recriar o container', () => blockedBy(() => deploy({ environment: { DATABASE_URL: uri('producao') } }, app({ DATABASE_URL: uri('producao_antiga') })), 'Banco igual ao da produção em DATABASE_URL'))
+
+    it.each([
+      ['o Docker não responde', null, 'Não foi possível ler o ambiente Produção'],
+      ['não há container', [], 'não tem containers'],
+      ['o container não mostra o banco do Compose', app({ PATH: '/bin' }), 'O banco de app em Produção está no Compose, mas não no container'],
+      ['só outro serviço mostra um banco', [...app({ PATH: '/bin' }), { service: 'logs', env: { MONGODB_URI: 'mongodb://h/logs' } }], 'O banco de app em Produção está no Compose, mas não no container'],
+    ] as [string, Containers | null, string][])('não confirma o banco ativo quando %s', (_, containers, text) => blockedBy(() => deploy(edited, containers), text))
+
+    it('origem de um mover que falhou continua contando', async () => {
+      const moved = deploy(edited, undefined, { pendingOrigin: { serverId: 'antigo', runOn: 'server' } })
+      await moved
+      const dest = await vi.mocked(envServerAccess)(null)
+      const origin = { ...dest, run: async () => ({ exitCode: 0, output: containersOutput(app({ DATABASE_URL: uri('producao') })) }) } as unknown as EnvServerAccess
+      vi.mocked(envServerAccess).mockImplementation(async (id) => (id === 'antigo' ? origin : dest))
+      await saveVariables({ DATABASE_URL: uri('producao') })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain('Banco igual ao da produção')
+    })
+
+    it('containers do checkout da central valem mais que o .env dela', async () => {
+      await saveVariables({ MONGODB_URI: 'mongodb://mongodb:27017/antigo' })
+      const blockers = async () => (await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()
+      expect(await blockers()).toBe('')
+      checkout = app({ MONGODB_URI: 'mongodb://mongodb:27017/antigo' })
+      expect(await blockers()).toContain('Banco igual ao da produção')
+      checkout = app({ PATH: '/bin' })
+      expect(await blockers()).toContain('não aparece nos containers')
+      expect(commands().some((command) => command.includes('label=com.docker.compose.project.working_dir=/srv/app'))).toBe(true)
+    })
+
+    it('pasta da central com ~ acha os containers pelo caminho absoluto; sem saber qual é, bloqueia', async () => {
+      Object.assign((mocks.models.central!.docs[0] as { config: Record<string, unknown> }).config, { sessionDirectory: '~/app' })
+      await saveVariables({ MONGODB_URI: 'mongodb://mongodb:27017/antigo' })
+      const blockers = async () => (await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()
+      expect(await blockers()).toContain('Não foi possível ler os containers')
+      const answer = mocks.host.getMockImplementation()!
+      mocks.host.mockImplementation(async (command: string) => (command.startsWith('printf') && command.includes('"$HOME"') ? { exitCode: 0, output: '/home/opex\n' } : answer(command)))
+      checkout = app({ MONGODB_URI: 'mongodb://mongodb:27017/antigo' })
+      expect(await blockers()).toContain('Banco igual ao da produção')
+      expect(commands().some((command) => command.includes('working_dir=/home/opex/app'))).toBe(true)
+    })
+
+    it('container igual ao Compose e banco de teste próprio liberam', async () => {
+      await saveVariables({ DATABASE_URL: uri('teste') })
+      await deploy(edited)
+      await publish()
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'running' })
+    })
   })
 
   it('Postgres com dbname diferente do caminho bloqueia a revisão e, se aparecer depois dela, a tentativa antes do build', async () => {

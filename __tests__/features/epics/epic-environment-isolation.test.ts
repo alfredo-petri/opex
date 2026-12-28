@@ -7,7 +7,7 @@ const PROD = { MONGODB_URI: 'mongodb://u:segredo@mongodb:27017/app?authSource=ad
 const config = (service: NonNullable<IsolationConfig['services']>[string] = {}, volumes?: IsolationConfig['volumes']): IsolationConfig => ({ services: { app: { ports: [{ published: '3170' }], ...service } }, volumes })
 const check = (fields: Partial<IsolationInput> = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: [PROD], productionBuild: [],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: [PROD], productionFiles: [],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -111,11 +111,11 @@ describe('banco', () => {
   })
 
   it('banco reconhecido só no build da produção não vale pelo que ela usa em execução', () => {
-    const fields = { production: [{ BANCO_HOST: 'postgres' }], productionBuild: [{ MONGODB_URI: 'mongodb://h/outro' }] }
+    const fields = { production: [{ BANCO_HOST: 'postgres' }], productionFiles: [{ MONGODB_URI: 'mongodb://h/outro' }] }
     expect(check(fields).blockers.join()).toContain('em execução não foi reconhecido')
     expect(check({ ...fields, production: [], noProduction: true }).blockers.join()).toContain('em execução não foi reconhecido')
     expect(check({ ...fields, production: [{ MONGODB_URI: 'mongodb://h/app' }] }).blockers).toEqual([])
-    expect(check({ productionBuild: [{ X: 'mongodb://h/app_teste' }] }).blockers[0]).toContain('Banco igual')
+    expect(check({ productionFiles: [{ X: 'mongodb://h/app_teste' }] }).blockers[0]).toContain('Banco igual')
   })
 
   it('PGHOST e PGUSER sem PGDATABASE são o banco com o nome do usuário', () => {
@@ -139,7 +139,7 @@ describe('banco', () => {
       { fileEnv: own, production: [env] },
       // Outro banco reconhecido na produção não esconde este, nem marcar a variável.
       { fileEnv: own, production: [PROD, env], databaseKeys: ['PGSERVICE'] },
-      { fileEnv: own, production: [PROD], productionBuild: [env] },
+      { fileEnv: own, production: [PROD], productionFiles: [env] },
       { fileEnv: env, production: [PROD] },
       { fileEnv: { ...own, ...env }, production: [PROD] },
       { config: config({ build: { args: env } }), production: [PROD] },

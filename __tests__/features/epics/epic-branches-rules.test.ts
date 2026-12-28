@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { environmentBranch, failedAttempt, isOutdated, syncHelperBranch, syncPullTitle } from '@/features/epics/branches/rules'
 import { checkIsolation } from '@/features/epics/branches/isolation'
 import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
+import { containerEnvsCommand, parseContainerEnvs } from '@/features/environments/commands'
 import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
 import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, reviewConfigCommand, teardownCommands, worktreeConfigCommand, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
 
@@ -224,6 +225,23 @@ describe('comandos com Git de verdade', () => {
     })
   })
 
+  it('lê as variáveis dos containers e distingue nenhum container de leitura incompleta', () => {
+    const bin = join(root, 'docker-bin')
+    mkdirSync(bin)
+    const read = (list: string, inspect: string) => {
+      writeFileSync(join(bin, 'docker'), `#!/bin/sh\ncase "$1" in ps) ${list} ;; inspect) ${inspect} ;; esac\n`)
+      chmodSync(join(bin, 'docker'), 0o755)
+      const command = `${containerEnvsCommand({ machine: 'server', context: '' }, 'com.docker.compose.project=app')} || true`
+      return parseContainerEnvs(execFileSync('bash', ['-c', command], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }))
+    }
+    writeFileSync(join(root, 'saida'), '@@opex-container ["app",["URL=postgresql://h/x?a=b","VAZIA="]]\n@@opex-container ["",null]\n')
+    const inspect = `cat ${join(root, 'saida')}`
+    expect(read('echo a1; echo b2', inspect)).toEqual([{ service: 'app', env: { URL: 'postgresql://h/x?a=b', VAZIA: '' } }, { service: '', env: {} }])
+    expect(read('true', inspect)).toEqual([])
+    expect(read('exit 1', inspect)).toBeNull()
+    expect(read('echo a1', `${inspect}; exit 1`)).toBeNull()
+  })
+
   it('resolve os links simbólicos da pasta e acha o que sai dela por outro link', () => {
     const folder = join(root, 'links')
     mkdirSync(join(folder, 'dentro'), { recursive: true })
@@ -233,7 +251,7 @@ describe('comandos com Git de verdade', () => {
     const read = () => parseConfigOutput(execFileSync('bash', ['-c', linksCommand], { cwd: folder, encoding: 'utf8' })).links
     expect(read()).toEqual({ 'dentro/externo': null, atalho: 'dentro', raiz: '' })
     const blocked = (source: string) =>
-      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], productionBuild: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
+      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], productionFiles: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
     expect([blocked('atalho'), blocked('atalho/externo'), blocked('raiz/atalho/externo')]).toEqual([false, true, true])
     // Um nome que não cabe numa linha não pode esconder um destino de fora.
     symlinkSync(join(root, 'app'), join(folder, 'dois\nnomes'))

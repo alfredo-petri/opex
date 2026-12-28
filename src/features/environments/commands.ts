@@ -107,6 +107,40 @@ export function mountedVolumesCommand(plan: Pick<ComposePlan, "projectName" | "d
     ].join("; ")
 }
 
+const CONTAINER_MARK = "@@opex-container "
+const CONTAINERS_END = "@@opex-containers-end"
+
+export interface ContainerEnv {
+    service: string
+    env: Record<string, string>
+}
+
+/**
+ * Variáveis com que cada container (no ar ou parado) foi criado, pela etiqueta do Compose (`chave=valor`). A saída traz
+ * segredos: rode com `quiet`. Falha do Docker, ou container que some no meio, sai sem a marca do fim.
+ */
+export function containerEnvsCommand(target: Pick<DockerTarget, "machine" | "context">, label: string): string {
+    const cli = docker(target.machine, target.context)
+    const format = `${CONTAINER_MARK}[{{json (index .Config.Labels "${COMPOSE_LABELS.service}")}},{{json .Config.Env}}]`
+    return `ids=$(${cli} ps -aq --filter ${quote(`label=${label}`)}) && { [ -z "$ids" ] || printf '%s\\n' "$ids" | xargs ${cli} inspect --format ${quote(format)}; } && echo ${CONTAINERS_END}`
+}
+
+/** `null` = leitura incompleta: não vale como "sem containers". */
+export function parseContainerEnvs(output: string): ContainerEnv[] | null {
+    const lines = output.split(/\r?\n/)
+    if (!lines.includes(CONTAINERS_END)) return null
+    try {
+        return lines
+            .filter((line) => line.startsWith(CONTAINER_MARK))
+            .map((line) => {
+                const [service, vars] = JSON.parse(line.slice(CONTAINER_MARK.length)) as [string | null, string[] | null]
+                return { service: service ?? "", env: Object.fromEntries((vars ?? []).map((item) => [item.split("=", 1)[0]!, item.slice(item.indexOf("=") + 1)])) }
+            })
+    } catch {
+        return null
+    }
+}
+
 /** Os volumes de `mountedVolumesCommand`. */
 export function parseMountedVolumes(output: string): KnownVolume[] {
     return output

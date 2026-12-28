@@ -206,7 +206,10 @@ para o banco da produção. O valor só sai pelo Visualizar (auditado como `REVE
 padrão do SSH do Servidor do Opex. Sem esse SSH configurado em Ambientes › Servidores, a publicação é bloqueada.
 
 **Isolamento** (`branches/isolation.ts`, puro), na revisão e de novo antes do build, comparando a configuração final do Compose com a
-produção (o `.env` da central e, nos Ambientes implantados do projeto, o `environment` e o `build.args` do Compose):
+produção. O banco **em uso** vem das variáveis dos containers (`containerEnvsCommand`, no ar ou parados): os dos Ambientes implantados do
+projeto, os da origem de um mover que não terminou e os que subiram da pasta do Compose no checkout da central. O `.env` da central e, nos
+Ambientes, o `environment` e o `build.args` do Compose em disco também entram na comparação, mas não confirmam o banco em uso, porque podem ter
+mudado depois que o container subiu. Só sem nenhum container o `.env` da central vale como a produção. As regras:
 
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (no Redis, o mesmo índice, porque dois nomes de host podem ser o mesmo servidor), no `.env`,
   no `environment` ou no `build.args` dos serviços (o Dockerfile pode usar o banco já no build); Redis
@@ -215,7 +218,8 @@ produção (o `.env` da central e, nos Ambientes implantados do projeto, o `envi
   Postgres que vem do arquivo de serviços (`PGSERVICE`, ou `?service=` numa URL sem nome de banco), no teste ou na produção, mesmo com
   outro banco reconhecido, porque o Opex não lê esse arquivo; banco que a
   produção usa em execução não reconhecido, mesmo que o `build.args` dela tenha um; banco ou produção não reconhecidos,
-  sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; volume com `driver`
+  sem a pessoa marcar que não existem; produção ilegível, inclusive o Docker dela; Ambiente implantado sem containers; serviço com banco no
+  Compose (ou no `.env` da central) que não aparece no container dele; volume externo ou de nome fixo; volume com `driver`
   próprio ou com qualquer `driver_opts`, inclusive `type: tmpfs` (com `o: bind`, o Linux ignora o tipo e monta a pasta do `device`; nem a
   pasta do ambiente serve, porque ela sai ao atualizar e ao encerrar, e o volume perderia os dados; memória só pelo `tmpfs` do serviço); volumes de um container de fora; pasta do
   servidor fora do ambiente, inclusive por link simbólico do repositório, seguido até o destino final mesmo quando passa por outro link;

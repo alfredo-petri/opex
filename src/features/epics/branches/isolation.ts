@@ -28,10 +28,10 @@ export interface IsolationInput {
     worktreePath: string
     links: WorktreeLinks
     port: number
-    /** Variáveis da produção em execução, uma por origem. Vazio aqui e em `productionBuild` = produção não encontrada. */
+    /** Variáveis da produção em execução, uma por origem. Vazio aqui e em `productionFiles` = produção não encontrada. */
     production: readonly Env[]
-    /** `build.args` da produção: entram na comparação, mas não dizem qual banco ela usa em execução. */
-    productionBuild: readonly Env[]
+    /** O que os arquivos da produção declaram, inclusive `build.args`: entra na comparação, mas não diz qual banco ela usa em execução. */
+    productionFiles: readonly Env[]
     databaseKeys: readonly string[]
     noDatabase: boolean
     noProduction: boolean
@@ -182,7 +182,7 @@ export const composeEnvs = (config: IsolationConfig) => {
 const unique = (items: string[]) => [...new Set(items)].sort()
 
 export function checkIsolation(input: IsolationInput): IsolationReport {
-    const { config, production, productionBuild, databaseKeys } = input
+    const { config, production, productionFiles, databaseKeys } = input
     const blockers: string[] = []
     const services = Object.entries(config.services ?? {})
     if (!services.length) blockers.push("A configuração do Compose não tem serviços para publicar.")
@@ -210,7 +210,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
     const live = production.flatMap((env) => databasesOf(env, databaseKeys))
-    const known = [...live, ...productionBuild.flatMap((env) => databasesOf(env, databaseKeys))]
+    const known = [...live, ...productionFiles.flatMap((env) => databasesOf(env, databaseKeys))]
     const isLive = (item: Database) => !item.service && known.some((other) => !other.service && sameDatabase(item, other))
     const keysWhere = (test: (item: Database) => boolean) => unique([...databases.filter(test).map((item) => item.key), ...buildDatabases.filter(test).map((item) => `${item.key} (build.args do Compose)`)])
     const service = keysWhere((item) => item.service === true)
@@ -224,7 +224,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const same = keysWhere((item) => !item.ambiguous && isLive(item))
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
-    if (!production.length && !productionBuild.length) {
+    if (!production.length && !productionFiles.length) {
         if (!input.noProduction) blockers.push('A configuração de produção não foi encontrada: vincule o projeto a um Ambiente ou marque "Este projeto não tem produção".')
     } else if ((databases.length || buildDatabases.length) && !live.length) blockers.push("O banco que a produção usa em execução não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
 
@@ -232,7 +232,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const shared = unique(
         [...environments, ...buildArgs].flatMap((env) =>
             Object.entries(env)
-                .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && [...production, ...productionBuild].some((other) => other[key] === value))
+                .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && [...production, ...productionFiles].some((other) => other[key] === value))
                 .map(([key]) => key),
         ),
     )
