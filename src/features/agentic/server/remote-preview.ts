@@ -13,6 +13,19 @@ export function remotePreviewTimeoutMinutes(buildTimeoutMinutes: number): number
     return Math.max(REMOTE_BUILD_MIN_MINUTES, buildTimeoutMinutes)
 }
 
+/** Reserva de uma tentativa: o estado que o `scripts/preview-github.ts` lê e o comando que o grava sob a trava da publicação. */
+export function remoteReservation(environment: CentralConfig["environment"], input: { attempt: string; repo: string; port: number; range: { min: number; max: number }; dir: string; backupPath: string; dumpRequired: boolean; branch: string; worktreePath: string; composeProject: string }): { statePath: string; command: string } {
+    const { attempt, repo, port, range, dir, backupPath, dumpRequired, branch, worktreePath, composeProject } = input
+    const statePath = `${dir}/remote-preview-${attempt}.json`
+    const currentPath = `${dir}/remote-current`
+    const state = { attempt, currentPath, active: true, repo, port, min: range.min, max: range.max, workflow: environment.githubWorkflow, service: environment.previewService, composeFile: environment.composeFile || "docker-compose.yml", portEnvVar: environment.portEnvVar, previewHost: environment.previewHost, healthPath: environment.healthPath || "/", timeoutMinutes: remotePreviewTimeoutMinutes(environment.buildTimeoutMinutes), backupPath, dumpRequired, branch, worktreePath, composeProject }
+    const write = `printf '%s' ${shellQuote(JSON.stringify(state))} > ${shellQuote(statePath)} && printf '%s' ${shellQuote(attempt)} > ${shellQuote(currentPath)}`
+    return { statePath, command: `mkdir -p ${shellQuote(dir)} && flock ${shellQuote(`${dir}/preview-publish.lock`)} sh -c ${shellQuote(write)}` }
+}
+
+/** Apaga a reserva sob a mesma trava: o script passa a recusar a tentativa. */
+export const dropReservationCommand = (statePath: string) => `test ! -e ${shellQuote(statePath)} || flock ${shellQuote(`${dirname(statePath)}/preview-publish.lock`)} rm -f ${shellQuote(statePath)}`
+
 /**
  * Estado fora do worktree: o runner retoma a mesma execução após reconexão. `range` é a faixa efetiva
  * de portas da central (a padrão global ou a própria — `resolveCentralPorts`).
@@ -20,11 +33,8 @@ export function remotePreviewTimeoutMinutes(buildTimeoutMinutes: number): number
 export async function reserveRemotePreview(client: OpencodeClient, doc: IAgenticWorkbench, config: CentralConfig, repo: string, port: number, range: { min: number; max: number }, backup: { dir: string; path: string }, context: { branch: string; worktreePath: string; composeProject: string }) {
     const attempt = randomId()
     const dumpRequired = config.environment.backupDatabase
-    const statePath = `${backup.dir}/remote-preview-${attempt}.json`
-    const currentPath = `${backup.dir}/remote-current`
-    const state = { attempt, currentPath, active: true, repo, port, min: range.min, max: range.max, workflow: config.environment.githubWorkflow, service: config.environment.previewService, composeFile: config.environment.composeFile || "docker-compose.yml", portEnvVar: config.environment.portEnvVar, previewHost: config.environment.previewHost, healthPath: config.environment.healthPath || "/", timeoutMinutes: remotePreviewTimeoutMinutes(config.environment.buildTimeoutMinutes), backupPath: backup.path, dumpRequired, ...context }
-    const write = `printf '%s' ${shellQuote(JSON.stringify(state))} > ${shellQuote(statePath)} && printf '%s' ${shellQuote(attempt)} > ${shellQuote(currentPath)}`
-    const result = await runOpencodeShell(client, config.sessionDirectory, `mkdir -p ${shellQuote(backup.dir)} && flock ${shellQuote(`${backup.dir}/preview-publish.lock`)} sh -c ${shellQuote(write)}`, { timeoutMs: 150_000 })
+    const { statePath, command } = remoteReservation(config.environment, { attempt, repo, port, range, dir: backup.dir, backupPath: backup.path, dumpRequired, branch: context.branch, worktreePath: context.worktreePath, composeProject: context.composeProject })
+    const result = await runOpencodeShell(client, config.sessionDirectory, command, { timeoutMs: 150_000 })
     if (result.exitCode !== 0) throw new Error("Não foi possível reservar a tentativa da prévia remota")
     const build = { method: "github" as const, attempt, statePath, dumpRequired }
     await AgenticWorkbench.updateOne({ _id: doc._id }, { $set: { previewBuild: build, buildQueuedAt: null } })
@@ -41,7 +51,7 @@ export async function reserveRemotePreview(client: OpencodeClient, doc: IAgentic
 export async function invalidateRemotePreview(client: OpencodeClient, doc: IAgenticWorkbench, directory: string, expected?: { attempt?: string | null }): Promise<void> {
     if (doc.previewBuild?.method !== "github" || !doc.previewBuild.statePath) return
     if (expected?.attempt && doc.previewBuild.attempt !== expected.attempt) return
-    const result = await runOpencodeShell(client, directory, `test ! -e ${shellQuote(doc.previewBuild.statePath)} || flock ${shellQuote(`${dirname(doc.previewBuild.statePath)}/preview-publish.lock`)} rm -f ${shellQuote(doc.previewBuild.statePath)}`, { timeoutMs: 150_000 })
+    const result = await runOpencodeShell(client, directory, dropReservationCommand(doc.previewBuild.statePath), { timeoutMs: 150_000 })
     if (result.exitCode !== 0) throw new Error("Não foi possível invalidar a tentativa remota; publicação não cancelada")
 }
 

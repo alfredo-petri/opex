@@ -19,6 +19,8 @@ export interface IsolationConfig {
 
 export interface IsolationInput {
     config: IsolationConfig
+    /** O `.env` do ambiente: a imagem pode lê-lo sem passar pelo `environment` do Compose. */
+    fileEnv: Env
     composeProject: string
     worktreePath: string
     port: number
@@ -126,7 +128,7 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
         else if (volume?.name && volume.name !== `${input.composeProject}_${key}`) blockers.push(`O volume ${key} tem nome fixo e pode ser o da produção.`)
     }
 
-    const environments = services.map(([, service]) => textEnv(service.environment))
+    const environments = [input.fileEnv, ...services.map(([, service]) => textEnv(service.environment))]
     const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
     const live = production.flatMap((env) => databasesOf(env, databaseKeys))
     const same = unique(databases.filter((item) => live.some((other) => sameDatabase(item, other))).map((item) => item.key))
