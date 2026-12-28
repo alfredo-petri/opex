@@ -455,6 +455,29 @@ describe('motor Opex — uma ferramenta por vez depois de encerrar o turno', () 
     expect(holder.executed).toEqual([])
   })
 
+  it('texto da confirmação montado no servidor: duas em paralelo deixam só a primeira, e a que falha não vira pendência', async () => {
+    const described = (name: string, describe: () => Promise<string>) => Object.assign(tool(name, 'destructive'), { describeConfirmation: describe })
+    holder.catalog = new Map([described('delete_task', async () => 'Apagar a APP-1'), described('update_task', async () => 'Mudar a APP-2')].map((item) => [item.name, item]))
+    holder.parallel = true
+    holder.calls = [
+      { name: 'delete_task', args: { x: 1 } },
+      { name: 'update_task', args: { x: 2 } },
+    ]
+    const both = engineInput(['delete_task', 'update_task'])
+    await runOpexEngine(both.input)
+    expect(both.activation.outcome).toMatchObject({ kind: 'confirmation', action: { toolName: 'delete_task', summary: 'Apagar a APP-1' } })
+    expect(holder.results[1]).toEqual(TURN_ALREADY_CLOSED)
+
+    holder.results = []
+    holder.calls = [{ name: 'delete_task', args: { x: 1 } }]
+    holder.catalog = new Map([['delete_task', described('delete_task', async () => Promise.reject(new Error('A prévia mudou')))]])
+    const refused = engineInput(['delete_task'])
+    await runOpexEngine(refused.input)
+    expect(refused.activation.outcome).toBeNull()
+    expect(refused.steps).toEqual(['delete_task'])
+    expect(holder.executed).toEqual([])
+  })
+
   it('escrita chamada depois de uma confirmação no mesmo passo não roda', async () => {
     holder.calls = [
       { name: 'delete_task', args: {} },

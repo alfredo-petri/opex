@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyRoute, protectedRefs, routeMismatch, routeText, toRouteDto, type GitRoute } from '@/features/agentic/git-route'
+import { applyRoute, protectedRefs, prRouteProblem, routeMismatch, routeText, toRouteDto, workbenchRepo, type GitRoute } from '@/features/agentic/git-route'
 import { cleanupPrompt, deletePrBranchPrompt, implementPrompt, mergePrPrompt, planPrompt, prPrompt, routePlanningNote, type WorkbenchContext } from '@/features/agentic/prompts'
 import { defaultCentralConfig } from '@/features/agentic/schemas'
 
@@ -37,6 +37,22 @@ describe('travas', () => {
   it('PR com outro destino é recusado; sem rota ou sem resposta do GitHub, não há o que conferir', () => {
     expect(routeMismatch(isolated, 'main')).toContain('O PR aponta para main, mas o destino desta mesa é epic/x')
     expect([routeMismatch(isolated, 'epic/x'), routeMismatch(null, 'main'), routeMismatch(isolated, null)]).toEqual([null, null, null])
+  })
+
+  it('o PR da mesa é o do repositório, da branch e do destino gravados', () => {
+    const doc = { gitRoute: isolated, branch: 'feat/ope-2' }
+    const pull = { base: { ref: 'epic/x' }, head: { ref: 'feat/ope-2' } }
+    expect(prRouteProblem(doc, pr.url, pull)).toBeNull()
+    expect(prRouteProblem(doc, 'https://github.com/o/outro/pull/7', pull)).toContain('o repositório desta mesa é o/app')
+    expect(prRouteProblem(doc, pr.url, { ...pull, head: { ref: 'outra' } })).toContain('sai da branch outra')
+    expect(prRouteProblem(doc, pr.url, { ...pull, base: { ref: 'main' } })).toContain('aponta para main')
+    expect(prRouteProblem({ gitRoute: null }, 'https://github.com/o/outro/pull/7', pull)).toBeNull()
+  })
+
+  it('o repositório gravado vence o vínculo atual do projeto', () => {
+    const linked = { repo: 'o/novo', repoUrl: 'https://github.com/o/novo' }
+    expect(workbenchRepo(isolated, linked)).toEqual({ repo: 'o/app', repoUrl: 'https://github.com/o/app' })
+    expect(workbenchRepo(null, linked)).toBe(linked)
   })
 
   it('a tela recebe só o necessário', () => {

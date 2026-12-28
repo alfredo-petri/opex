@@ -1,6 +1,6 @@
 import { toolConfirms } from "@/features/opex-agent/tool-tree"
 import { redactToolInput, stringifyForDisplay } from "@/features/opex-agent/server/tool-display"
-import type { OpexTool } from "@/features/opex-agent/server/tools/define"
+import { confirmationSummary, type OpexTool } from "@/features/opex-agent/server/tools/define"
 import type { Activation } from "../hub"
 
 /** Resposta às ferramentas chamadas depois que o turno já foi encerrado no mesmo passo. */
@@ -23,10 +23,13 @@ export function guardedRoutineTool(def: OpexTool, env: { activation: Activation;
         execute: async (input, context) => {
             if (env.activation.outcome !== null) return TURN_ALREADY_CLOSED
             if (env.confirmIrreversible && toolConfirms(def, env.overrides)) {
+                const summary = await confirmationSummary(def, input, `Executar "${def.label}"`)
+                // Enquanto o texto era montado, outra ferramenta do passo pode ter encerrado o turno.
+                if (env.activation.outcome !== null) return TURN_ALREADY_CLOSED
                 env.activation.outcome = {
                     kind: "confirmation",
                     action: {
-                        summary: def.summarize?.(input) ?? `Executar "${def.label}"`,
+                        summary,
                         kind: "tool",
                         toolName: def.name,
                         toolLabel: def.label,

@@ -159,7 +159,7 @@ export async function getTaskDependencies(taskId: string): Promise<TaskDependenc
     return {
         taskId,
         enforced,
-        blocked: enforced && blockers.some((item) => !item.satisfied),
+        blocked: task.kind !== "epic" && blockers.some((item) => !item.satisfied && item.enforced),
         workbenchActive: active.has(taskId),
         blockers: blockers.map((item) => {
             const relation = relationByKey.get(blockedByRelationKey(taskId, item.blockerKey))
@@ -203,7 +203,7 @@ export async function deliverPendingExceptionAudits(): Promise<number> {
 
 /**
  * Exceção manual de UMA dependência: libera a filha mesmo sem o merge comprovado. Só a interface do dono chama; vale só
- * para filhas de épico (na avulsa a dependência não trava nada). A auditoria recebe a decisão **pedida** antes (sem esse
+ * para a dependência que trava o início (na avulsa, a que espera o destino final; nas outras não há o que liberar). A auditoria recebe a decisão **pedida** antes (sem esse
  * registro ela não é aplicada) e o desfecho depois. O registro "aplicada" é gravado junto com a exceção e entregue em
  * seguida ou pela rotina: a trilha nunca afirma o que não aconteceu. (A coleção de auditoria é `capped`: sem transação.)
  */
@@ -211,9 +211,11 @@ export async function setDependencyException(taskId: string, dependencyId: strin
     const epicId = await withLinksLock(async () => {
         const task = await DevTask.findById(taskId).lean()
         if (!task) throw new DomainError(404, "Tarefa não encontrada", "TASK_NOT_FOUND")
-        if (task.kind === "epic" || !task.epicId) throw new DomainError(400, "A exceção vale só para tarefas de um épico", EPIC_ERROR.childInvalid)
         const dependency = await TaskDependency.findOne({ _id: dependencyId, taskId }).lean()
         if (!dependency) throw new DomainError(404, "Dependência não encontrada", EPIC_ERROR.dependencyNotFound)
+        // Desfazer vale sempre: na avulsa a entrega pode ter chegado ao destino depois da exceção.
+        const applies = task.kind !== "epic" && (Boolean(task.epicId) || Boolean(dependency.exception && !reason) || Boolean((await dependencyStatesFor([taskId])).get(taskId)?.some((item) => item.id === String(dependency._id) && item.enforced)))
+        if (!applies) throw new DomainError(400, "A exceção vale só para dependências que travam o início da tarefa", EPIC_ERROR.childInvalid)
         await deliverExceptionAudit(dependency)
         const previous = dependency.exception ? `${dependency.blockerLabel}: ${dependency.exception.reason}` : null
         const next = reason ? `${dependency.blockerLabel}: ${reason}` : null
@@ -238,7 +240,7 @@ export async function setDependencyException(taskId: string, dependencyId: strin
         return task.epicId
     })
     await publishDependenciesUpdated([taskId])
-    await publishEpicUpdated(epicId, "updated")
+    if (epicId) await publishEpicUpdated(epicId, "updated")
     if (reason) wakeQueues([taskId])
     return getTaskDependencies(taskId)
 }

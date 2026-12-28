@@ -1,3 +1,4 @@
+import { repoFromPrUrl } from "./logic"
 import type { CentralConfig } from "./schemas"
 
 /**
@@ -41,6 +42,26 @@ export function protectedRefs(git: Pick<CentralConfig["git"], "baseBranch" | "pr
 export function routeMismatch(route: GitRoute | null | undefined, prBase: string | null | undefined): string | null {
     if (!route || !prBase || prBase === route.target) return null
     return `O PR aponta para ${prBase}, mas o destino desta mesa é ${route.target}. Corrija a branch base do PR no GitHub: o Opex não faz o merge nem altera o PR enquanto o destino estiver diferente.`
+}
+
+/**
+ * Por que o PR não é o desta mesa: outro repositório, outra branch de origem ou outro destino. O repositório vale o gravado
+ * na rota, mesmo que o projeto tenha mudado de repositório depois da abertura.
+ */
+export function prRouteProblem(doc: { gitRoute?: GitRoute | null; branch?: string | null }, prUrl: string, pull: { base?: { ref: string } | null; head?: { ref: string } | null } | null | undefined): string | null {
+    const route = doc.gitRoute
+    if (!route) return null
+    const repo = repoFromPrUrl(prUrl)
+    if (repo && repo.toLowerCase() !== route.repo.toLowerCase()) return `O PR é de ${repo}, mas o repositório desta mesa é ${route.repo}. O Opex não publica nem altera nada nele.`
+    const head = pull?.head?.ref
+    if (head && doc.branch && head !== doc.branch) return `O PR sai da branch ${head}, mas a branch desta mesa é ${doc.branch}. O Opex não publica nem altera nada nele.`
+    return routeMismatch(route, pull?.base?.ref)
+}
+
+/** Repositório da mesa: o gravado na rota ou, sem ela, o vínculo atual do projeto. */
+export function workbenchRepo<T extends { repo: string; repoUrl: string }>(route: GitRoute | null | undefined, linked: T | null): { repo: string; repoUrl: string } | null {
+    if (!route || route.repo === linked?.repo) return linked
+    return { repo: route.repo, repoUrl: `https://github.com/${route.repo}` }
 }
 
 /** `epic/x → PR para epic/x → final: main`; no modo herdado, só base e destino. */

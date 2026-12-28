@@ -39,7 +39,7 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
 import '@/features/epics/server/execution/reconcile'
 import { recordWorkbenchMerge, refreshDeliveries } from '@/features/epics/server/deliveries'
-import { dependencyStatesFor } from '@/features/epics/server/gate'
+import { assertTaskStartable, dependencyStatesFor } from '@/features/epics/server/gate'
 import { integrationOf, integrationScene, mergeOf } from '../../helpers/epic-integration'
 
 const epicModels = [Epic, EpicLock, TaskDelivery, TaskDependency] as unknown as MemoryModel[]
@@ -136,6 +136,78 @@ describe('merge na branch do épico', () => {
     mocks.refs.calls.length = 0
     await refreshDeliveries([`task:${a}`])
     expect(mocks.refs.calls.filter((call) => call.path.includes('/compare/'))).toHaveLength(0)
+  })
+})
+
+describe('tarefa avulsa', () => {
+  it('espera a entrega que ainda está só na branch do épico e é liberada na chegada ao destino final', async () => {
+    integrate()
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+    await expect(assertTaskStartable(outside)).rejects.toMatchObject({ status: 409, code: 'TASK_BLOCKED' })
+    mocks.refs.commit(REPO, 'main', 'entrega')
+    await refreshDeliveries([`task:${a}`])
+    await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
+  })
+
+  it('sem entrega na branch do épico, a dependência continua só informando', async () => {
+    integrate()
+    expect((await satisfied()).outside).toMatchObject({ satisfied: false, enforced: false })
+    await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
+  })
+})
+
+describe('branch que voltou a um ponto anterior', () => {
+  it('o merge antigo deixa de liberar as dependentes, e volta a liberar com a branch corrigida', async () => {
+    integrate()
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).inside.satisfied).toBe(true)
+    mocks.refs.set(REPO, BRANCH, ['app-m1', 'app-m2'])
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).inside).toMatchObject({ satisfied: false, reason: 'not_in_integration' })
+    await expect(assertTaskStartable(b)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).inside.satisfied).toBe(true)
+  })
+
+  it('sem resposta do GitHub, a prova que já valia não se perde', async () => {
+    integrate()
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+    mocks.refs.failWhen(() => ({ code: 'UNAVAILABLE', status: 503 }))
+    await refreshDeliveries([`task:${a}`])
+    expect((await satisfied()).inside.satisfied).toBe(true)
+  })
+})
+
+describe('gravações ao mesmo tempo', () => {
+  it('o merge gravado pela mesa durante a conferência não apaga a chegada ao destino, nem o contrário', async () => {
+    integrate()
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    mocks.refs.commit(REPO, 'main', 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+    const route = { mode: 'isolated' as const, epicId, integrationId: `int-${BRANCH}`, repo: REPO, base: BRANCH, target: BRANCH, finalTarget: 'main', baseSha: null, at: new Date() }
+    // A mesa lê a entrega, a conferência grava a chegada, e só então a mesa grava.
+    const model = TaskDelivery as unknown as MemoryModel
+    const { updateOne } = model
+    let raced = false
+    model.updateOne = async (filter, update, options) => {
+      if (!raced) {
+        raced = true
+        await refreshDeliveries([`task:${a}`])
+      }
+      return updateOne(filter, update, options)
+    }
+    try {
+      await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'), route)
+    } finally {
+      model.updateOne = updateOne
+    }
+    expect(deliveryOf(a).evidence).toMatchObject({ routes: [{ pr: 7 }], contained: [{ branch: 'main', via: 'ancestor' }] })
+    expect((await satisfied()).outside.satisfied).toBe(true)
   })
 })
 

@@ -36,7 +36,7 @@ const MODES = INTEGRATION_MODES.map((value) => ({ value, label: INTEGRATION_MODE
 const HINTS: Record<IntegrationMode, (repo: EpicRepoIntegrationDto) => string> = {
     inherit: ({ central }) => (central ? `As mesas saem de ${central.base} e os PRs vão para ${central.target}, como na central.` : "Usa a base e o destino da central."),
     existing: () => "Escolha uma branch que já existe no GitHub.",
-    create: ({ central }) => `O Opex cria a branch no GitHub a partir de ${central?.base ?? "a base da central"}.`,
+    create: ({ central }) => `O Opex cria a branch no GitHub a partir de ${central?.target ?? "o destino da central"}.`,
 }
 
 const choiceOf = ({ mode, branch }: FormValues): IntegrationChoice => (mode === "inherit" ? { mode } : { mode, branch: branch.trim() })
@@ -72,12 +72,22 @@ export function IntegrationDialog({ epicId, repo, onClose }: { epicId: string; r
     const confirm = () => {
         if (!review) return
         configure.mutate(
-            { choice: review.choice, current: review.current, confirmations: accepted },
+            { choice: review.choice, current: review.current, confirmations: accepted, preview: review.preview.token },
             {
                 onSuccess: onClose,
-                // Um aviso novo apareceu depois da prévia: mostra para a pessoa decidir.
+                // Algo mudou depois da prévia (rota ou avisos): mostra de novo para a pessoa decidir.
                 onError: (error) => {
-                    if (apiErrorCode(error) === INTEGRATION_ERROR.confirm) preview.mutate({ choice: review.choice, current: review.current }, { onSuccess: (result) => setReview({ ...review, preview: result }) })
+                    const code = apiErrorCode(error)
+                    if (code !== INTEGRATION_ERROR.confirm && code !== INTEGRATION_ERROR.changed) return
+                    preview.mutate(
+                        { choice: review.choice, current: review.current },
+                        {
+                            onSuccess: (result) => {
+                                setAccepted([])
+                                setReview({ ...review, preview: result })
+                            },
+                        },
+                    )
                 },
             },
         )

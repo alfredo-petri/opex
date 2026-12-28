@@ -380,9 +380,9 @@ const readTools = [
             const blockingOf = (key: string) => relationKeys(graph.nodes.get(key)?.blocking ?? [])
             const label = (key: string, baseRepo: string) => issueLabel(key.slice(0, key.lastIndexOf("#")), Number(key.slice(key.lastIndexOf("#") + 1)), baseRepo)
 
-            // Filha de épico: vale o portão do Opex (merge comprovado ou exceção), o mesmo que decide se a mesa abre.
-            const gated = candidates.filter((task) => task.epicId)
-            const gate = gated.length ? await blocksFor(gated.map((task) => task.id)) : new Map()
+            // Filha de épico: vale o portão do Opex (merge comprovado ou exceção), o mesmo que decide se a mesa abre. Na avulsa
+            // ele só trava a entrega que ainda está só na branch de um épico.
+            const gate = await blocksFor(candidates.map((task) => task.id))
 
             const rows = [...byIssue.entries()]
                 .map(([key, task]) => {
@@ -392,7 +392,7 @@ const readTools = [
                     const own = delivery(key)
                     const blockers = relationKeys(node?.blockedBy ?? [])
                     const issueVerdict: Verdict = node ? verdictOf(own.state, node.subIssues.total > 0, blockers.map((item) => delivery(item).state), mode) : "unknown"
-                    const verdict: Verdict = task.kind === "epic" ? "epic" : !task.epicId || issueVerdict === "delivered" ? issueVerdict : gate.has(task.id) ? (issueVerdict === "partial" ? "partial" : "blocked") : "ready"
+                    const verdict: Verdict = task.kind === "epic" ? "epic" : (!task.epicId && !gate.has(task.id)) || issueVerdict === "delivered" ? issueVerdict : gate.has(task.id) ? (issueVerdict === "partial" ? "partial" : "blocked") : "ready"
                     const unlocks = unlocksOf(key, blockingOf, resolved)
                     return { key, task, node, repoName, number, own, blockers, verdict, unlocks }
                 })

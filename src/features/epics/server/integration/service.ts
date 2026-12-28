@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { DomainError } from "@/lib/api/route"
 import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
@@ -14,7 +14,7 @@ import { toGithubDomainError } from "@/features/github/server/errors"
 import { EPIC_AUDIT_ENTITY } from "../../constants"
 import { proofOf } from "../../delivery-proof"
 import { CREATION_GRACE_MS, INTEGRATION_ERROR } from "../../integration/constants"
-import { currentIntegration, integrationConflict, integrationProofOf, routeOf } from "../../integration/rules"
+import { activeIntegration, currentIntegration, integrationConflict, integrationRecordOf, routeOf } from "../../integration/rules"
 import type { ConfigureIntegrationInput, IntegrationChoice, PreviewIntegrationInput } from "../../integration/schemas"
 import type { BranchListDto, EpicIntegrationsDto, EpicRepoIntegrationDto, IntegrationDto, IntegrationPreviewDto } from "../../integration/types"
 import { taskKey } from "../../keys"
@@ -134,13 +134,17 @@ async function sharedWith(epicId: string, repo: string, branch: string): Promise
     return others.length ? (await DevTask.find({ _id: { $in: others.map((epic) => epic.taskId) } }).select({ code: 1 }).lean()).map((task) => task.code) : []
 }
 
+const sharedNotice = (branch: string, epics: readonly string[]) => (epics.length ? `${branch} já é usada por ${[...epics].sort().join(", ")}: as entregas dos épicos vão se misturar nela.` : null)
+
 /** Impedimentos que dependem só do banco: valem na prévia e, de novo, na gravação sob a trava. */
 async function changeBlockers(context: RepoContext): Promise<string[]> {
     const { epic, projectId, current } = context
     if (!current) return []
     const blockers: string[] = []
-    const open = await AgenticWorkbench.find({ "gitRoute.integrationId": current.id, stage: { $ne: "done" } }).select({ taskCode: 1 }).lean()
-    if (open.length) blockers.push(`Há mesas abertas usando ${current.branch}: ${open.map((doc) => doc.taskCode).join(", ")}. Conclua ou exclua essas mesas antes.`)
+    // Numa troca pendente há duas entradas: a que está sendo criada e a que ela vai substituir.
+    const live = (epic.integrations ?? []).filter((item) => item.projectId === projectId && item.state !== "retired")
+    const open = await AgenticWorkbench.find({ "gitRoute.integrationId": { $in: live.map((item) => item.id) }, stage: { $ne: "done" } }).select({ taskCode: 1 }).lean()
+    if (open.length) blockers.push(`Há mesas abertas usando ${(activeIntegration(live, projectId) ?? current).branch}: ${open.map((doc) => doc.taskCode).join(", ")}. Conclua ou exclua essas mesas antes.`)
     if (current.state === "creating" && Date.now() - new Date(current.at).getTime() < CREATION_GRACE_MS) blockers.push(`A branch ${current.branch} está sendo criada agora. Aguarde um minuto.`)
     if (!(await AgenticCentral.exists({ projectId }))) blockers.push(`O projeto não tem central`)
     return epic.status === "active" ? blockers : [...blockers, "O épico não está ativo"]
@@ -148,16 +152,17 @@ async function changeBlockers(context: RepoContext): Promise<string[]> {
 
 /** Entregas que só existem na integração atual e ficariam de fora da próxima rota. */
 async function strandedDeliveries(context: RepoContext, nextHead: string | null): Promise<string[]> {
-    const { current, projectId, git, epic, repo } = context
-    if (!current || current.state !== "active") return []
+    const { projectId, git, epic, repo } = context
+    const active = activeIntegration(epic.integrations, projectId)
+    if (!active) return []
     const children = await DevTask.find({ epicId: epic.taskId, projectId }).select({ code: 1 }).lean()
     const deliveries = new Map((await TaskDelivery.find({ key: { $in: children.map((child) => taskKey(String(child._id))) } }).lean()).map((delivery) => [delivery.key, delivery]))
     const stranded: string[] = []
     for (const child of children) {
         const delivery = deliveries.get(taskKey(String(child._id)))
-        const proof = integrationProofOf(delivery, current)
-        if (!proof.delivered || proofOf(delivery, git.prTargetBranch).delivered) continue
-        const sha = delivery?.prs.find((pr) => pr.number === proof.pr.number && pr.repo === proof.pr.repo)?.mergeSha
+        const record = integrationRecordOf(delivery, active)
+        if (!record || proofOf(delivery, git.prTargetBranch).delivered) continue
+        const sha = record.mergeSha
         if (!nextHead || !sha || !(await containsCommit(repo, sha, nextHead))) stranded.push(child.code)
     }
     return stranded
@@ -187,12 +192,13 @@ async function evaluate(context: RepoContext, choice: IntegrationChoice): Promis
         } else {
             if (head) blockers.push(`A branch ${branch} já existe em ${repo}. Escolha "Usar branch existente" ou outro nome.`)
             if (noPush(repository)) blockers.push(`O token do GitHub não pode criar branches em ${repo}.`)
-            sha = await branchHead(repo, git.baseBranch).catch((error: unknown) => (isNotFound(error) ? null : Promise.reject(error)))
-            if (sha) consequences.push(`${branch} será criada no GitHub a partir de ${git.baseBranch} (${sha.slice(0, 7)}).`)
-            else blockers.push(`A branch base da central (${git.baseBranch}) não existe em ${repo}.`)
+            // Sai do destino final, não da base: a base pode ter commits que ainda não deviam entrar no épico.
+            sha = await branchHead(repo, git.prTargetBranch).catch((error: unknown) => (isNotFound(error) ? null : Promise.reject(error)))
+            if (sha) consequences.push(`${branch} será criada no GitHub a partir de ${git.prTargetBranch} (${sha.slice(0, 7)}).`)
+            else blockers.push(`O destino final da central (${git.prTargetBranch}) não existe em ${repo}.`)
         }
-        const shared = await sharedWith(epicId, repo, branch)
-        if (shared.length) confirmations.push({ id: "shared", message: `${branch} já é usada por ${shared.join(", ")}: as entregas dos épicos vão se misturar nela.` })
+        const shared = sharedNotice(branch, await sharedWith(epicId, repo, branch))
+        if (shared) confirmations.push({ id: "shared", message: shared })
         consequences.push(`As próximas mesas saem de ${branch} e abrem o PR para ${branch}.`, `O código só chega a ${git.prTargetBranch} quando a branch do épico for levada para lá.`)
     } else {
         consequences.push(`As próximas mesas saem de ${git.baseBranch} e abrem o PR para ${git.prTargetBranch}.`)
@@ -204,16 +210,24 @@ async function evaluate(context: RepoContext, choice: IntegrationChoice): Promis
         consequences.push("Uma entrega feita antes só libera as próximas quando o código dela estiver na branch do épico.")
     }
     const stranded = await strandedDeliveries(context, choice.mode === "inherit" ? null : sha)
-    if (stranded.length) blockers.push(`Entregas que só estão em ${current!.branch}: ${stranded.join(", ")}. Leve-as para ${git.prTargetBranch}${branch ? ` ou para ${branch}` : ""} antes de mudar.`)
+    if (stranded.length) blockers.push(`Entregas que só estão em ${activeIntegration(epic.integrations, context.projectId)!.branch}: ${stranded.join(", ")}. Leve-as para ${git.prTargetBranch}${branch ? ` ou para ${branch}` : ""} antes de mudar.`)
+    const route = toRouteDto(routeOf({ epicId, repo, git, integration: branch ? { id: "", branch } : null, at: new Date() }))!
+    const from = choice.mode === "create" && sha ? { ref: git.prTargetBranch, sha } : null
     return {
-        route: toRouteDto(routeOf({ epicId, repo, git, integration: branch ? { id: "", branch } : null, at: new Date() }))!,
-        from: choice.mode === "create" && sha ? { ref: git.baseBranch, sha } : null,
+        repo,
+        current: { id: current?.id ?? null, label: describe(current) },
+        token: previewToken([epicId, context.projectId, repo, current?.id ?? null, choice, route, from?.ref ?? null, confirmations]),
+        route,
+        from,
         consequences,
         confirmations,
         blockers,
         sha,
     }
 }
+
+/** Identifica o que a prévia mostrou: repositório, configuração anterior, rota e avisos. O commit de origem pode avançar sem invalidar. */
+const previewToken = (shown: unknown[]) => createHash("sha256").update(JSON.stringify(shown)).digest("hex").slice(0, 32)
 
 const noPush = (repository: RepositoryInfo) => repository.permissions?.push === false
 
@@ -230,20 +244,26 @@ export async function previewIntegration(epicId: string, projectId: string, inpu
     return preview
 }
 
-/** Troca a entrada em vigor do repositório. Rode sob a trava. */
+/** Troca a entrada em vigor do repositório. Uma reserva (`creating`) não aposenta a ativa: isso só acontece quando a branch existir. Rode sob a trava. */
 async function replaceCurrent(epicId: string, projectId: string, next: IEpicIntegration | null): Promise<void> {
     const { epic } = await loadActiveEpic(epicId)
     const now = new Date()
-    const kept = (epic.integrations ?? []).map((item) => (item.projectId === projectId && item.state !== "retired" ? { ...item, state: "retired" as const, retiredAt: now } : item))
+    const kept = (epic.integrations ?? []).map((item) => (item.projectId === projectId && (item.state === "creating" || (item.state === "active" && next?.state !== "creating")) ? { ...item, state: "retired" as const, retiredAt: now } : item))
     await Epic.updateOne({ taskId: epicId }, { $set: { integrations: next ? [...kept, next] : kept } })
 }
 
-const setState = async (epicId: string, id: string, state: "active" | "retired"): Promise<boolean> =>
+/** Encerra a reserva: promovida, aposenta a anterior na mesma gravação; desfeita, a anterior continua valendo. */
+const settleReserved = async (epicId: string, id: string, state: "active" | "retired"): Promise<boolean> =>
     withLinksLock(async () => {
         const { epic } = await loadEpic(epicId)
         const item = epic.integrations?.find((entry) => entry.id === id)
         if (item?.state !== "creating") return item?.state === state
-        await Epic.updateOne({ taskId: epicId }, { $set: { integrations: epic.integrations!.map((entry) => (entry.id === id ? { ...entry, state, retiredAt: state === "retired" ? new Date() : null } : entry)) } })
+        const now = new Date()
+        const integrations = epic.integrations!.map((entry) => {
+            if (entry.id === id) return { ...entry, state, retiredAt: state === "retired" ? now : null }
+            return state === "active" && entry.projectId === item.projectId && entry.state === "active" ? { ...entry, state: "retired" as const, retiredAt: now } : entry
+        })
+        await Epic.updateOne({ taskId: epicId }, { $set: { integrations } })
         return true
     })
 
@@ -258,11 +278,11 @@ async function createReserved(epicId: string, item: IEpicIntegration): Promise<v
         if (error instanceof GithubError && error.code === "UNAVAILABLE") {
             throw new DomainError(502, `O GitHub não confirmou a criação de ${item.branch}. Confira em instantes: se a branch existir, escolha "Usar branch existente"; se não, crie de novo.`, INTEGRATION_ERROR.uncertain)
         }
-        await setState(epicId, item.id, "retired")
+        await settleReserved(epicId, item.id, "retired")
         if (error instanceof GithubError && error.status === 422) throw new DomainError(409, `O GitHub não criou ${item.branch}: ${error.message}`, INTEGRATION_ERROR.exists)
         toGithubDomainError(error)
     }
-    if (!(await setState(epicId, item.id, "active"))) throw new DomainError(409, `A branch ${item.branch} foi criada, mas a configuração do épico mudou no caminho. Confira e escolha a branch de novo.`, INTEGRATION_ERROR.changed)
+    if (!(await settleReserved(epicId, item.id, "active"))) throw new DomainError(409, `A branch ${item.branch} foi criada, mas a configuração do épico mudou no caminho. Confira e escolha a branch de novo.`, INTEGRATION_ERROR.changed)
 }
 
 const describe = (item: IEpicIntegration | null) => (item ? `${item.branch} (destino final: ${item.finalBranch})` : "herda da central")
@@ -273,7 +293,8 @@ async function applyChoice(epicId: string, projectId: string, input: ConfigureIn
     const { choice } = input
     const { current, repo, git, root } = context
     if (choice.mode === "inherit" && !current) return
-    const { blockers, confirmations, sha } = await evaluate(context, choice).catch(toGithubDomainError)
+    const { blockers, confirmations, sha, token } = await evaluate(context, choice).catch(toGithubDomainError)
+    if (input.preview && input.preview !== token) throw new DomainError(409, "O que a prévia mostrou mudou (rota, configuração ou avisos). Veja a prévia de novo antes de confirmar.", INTEGRATION_ERROR.changed)
     if (blockers.length) throw new DomainError(409, blockers.join(" "), INTEGRATION_ERROR.blocked, { blockers })
     const pending = confirmations.filter((item) => !input.confirmations.includes(item.id))
     if (pending.length) throw new DomainError(409, pending.map((item) => item.message).join(" "), INTEGRATION_ERROR.confirm, { confirmations: pending })
@@ -288,7 +309,7 @@ async function applyChoice(epicId: string, projectId: string, input: ConfigureIn
                   branch: choice.branch,
                   finalBranch: git.prTargetBranch,
                   origin: choice.mode === "create" ? "created" : "existing",
-                  createdFrom: choice.mode === "create" ? { ref: git.baseBranch, sha: sha! } : null,
+                  createdFrom: choice.mode === "create" ? { ref: git.prTargetBranch, sha: sha! } : null,
                   state: choice.mode === "create" ? "creating" : "active",
                   by: actorId,
                   at: new Date(),
@@ -300,7 +321,9 @@ async function applyChoice(epicId: string, projectId: string, input: ConfigureIn
         assertUnchanged(fresh, input.current)
         if (fresh.repo !== repo || fresh.git.baseBranch !== git.baseBranch || fresh.git.prTargetBranch !== git.prTargetBranch) throw new DomainError(409, "A central mudou enquanto a branch era conferida. Tente de novo.", INTEGRATION_ERROR.changed)
         const late = await changeBlockers(fresh)
-        if (next && !input.confirmations.includes("shared") && (await sharedWith(epicId, repo, next.branch)).length) late.push(`${next.branch} acabou de ser escolhida por outro épico.`)
+        // O aceite vale para os épicos que a conferência citou, não para outro que chegou depois.
+        const shared = next ? sharedNotice(next.branch, await sharedWith(epicId, repo, next.branch)) : null
+        if (shared && !confirmations.some((item) => item.message === shared)) late.push(`${next!.branch} acabou de ser escolhida por outro épico.`)
         if (late.length) throw new DomainError(409, late.join(" "), INTEGRATION_ERROR.blocked, { blockers: late })
         await replaceCurrent(epicId, projectId, next)
     })
@@ -313,7 +336,16 @@ async function applyChoice(epicId: string, projectId: string, input: ConfigureIn
         depois: { codigo: root.code, repositorio: repo, branch: describe(next), ...(next?.createdFrom ? { criadaDe: `${next.createdFrom.ref} (${next.createdFrom.sha.slice(0, 7)})` } : {}) },
     })
     try {
-        if (next?.state === "creating") await createReserved(epicId, next)
+        if (next?.state === "creating") {
+            await createReserved(epicId, next).catch(async (error: unknown) => {
+                const { epic } = await loadEpic(epicId)
+                if (epic.integrations?.find((item) => item.id === next.id)?.state === "retired") {
+                    const kept = describe(currentIntegration(epic.integrations, projectId))
+                    await recordAudit({ userId: actorId, entidade: EPIC_AUDIT_ENTITY, entidadeId: epicId, acao: AcaoAuditoria.ATUALIZAR, antes: { codigo: root.code, repositorio: repo, branch: describe(next) }, depois: { codigo: root.code, repositorio: repo, branch: kept, motivo: "A branch não foi criada no GitHub" } })
+                }
+                throw error
+            })
+        }
         if (next) await checkIntegration(epicId, next, { status: "ok", message: null, headSha: sha, checkedAt: new Date() })
     } finally {
         await publishEpicUpdated(epicId, "updated")

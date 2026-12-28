@@ -1,7 +1,7 @@
 import type { GitRoute } from "@/features/agentic/git-route"
 import type { IEpicIntegration } from "@/lib/db/models/Epic"
-import { DEPENDENCY_REASONS } from "../constants"
-import { proofOf, type DeliveryFacts, type DeliveryProof } from "../delivery-proof"
+import { DEPENDENCY_REASONS, type DependencyReason } from "../constants"
+import { proofOf, type DeliveryFacts, type DeliveryPrFact, type DeliveryPrRef, type DeliveryProof } from "../delivery-proof"
 import { BRANCH_NAME_MAX } from "./constants"
 
 /** Regras puras da branch de integração (OPE-289). */
@@ -44,13 +44,25 @@ type IntegrationIdentity = Pick<IEpicIntegration, "id" | "branch" | "at">
 /** O PR entrou direto na integração depois de ela ser configurada (antes disso, só a comparação dos commits comprova). */
 export const mergedInto = (pr: { state: string; baseRef: string; mergedAt: Date | string | null }, integration: IntegrationIdentity) => pr.state === "merged" && pr.baseRef === integration.branch && pr.mergedAt !== null && new Date(pr.mergedAt).getTime() >= new Date(integration.at).getTime()
 
-/** Prova para as outras filhas do mesmo épico: o código está na branch de integração. */
+/** Fato histórico: o PR mais recente da entrega que entrou na integração, direto ou já contido nela. Não diz se ele continua lá. */
+export function integrationRecordOf<T extends DeliveryPrFact>(facts: (Omit<DeliveryFacts, "prs"> & { prs: readonly T[] }) | null | undefined, integration: IntegrationIdentity): T | null {
+    const inside = (pr: T) => mergedInto(pr, integration) || (pr.state === "merged" && Boolean(facts!.evidence?.contained.some((item) => item.integrationId === integration.id && item.sha === pr.mergeSha)))
+    const time = (pr: T) => (pr.mergedAt ? new Date(pr.mergedAt).getTime() : 0)
+    return (facts?.prs ?? []).filter(inside).reduce<T | null>((last, pr) => (last && time(last) > time(pr) ? last : pr), null)
+}
+
+/**
+ * Prova para as outras filhas do mesmo épico: o código está na branch de integração **em vigor**. O merge é só o registro
+ * do que aconteceu; se a última conferência não achou mais o commit na branch, ele deixa de liberar.
+ */
 export function integrationProofOf(facts: DeliveryFacts | null | undefined, integration: IntegrationIdentity): DeliveryProof {
-    const direct = facts?.prs.find((pr) => mergedInto(pr, integration))
-    if (direct) return proofOf({ ...facts!, prs: [direct], evidence: null }, integration.branch)
-    const contained = facts?.evidence?.contained.find((item) => item.integrationId === integration.id)
-    const origin = contained && facts!.prs.find((pr) => pr.mergeSha === contained.sha)
-    if (origin) return { delivered: true, pr: { repo: origin.repo, number: origin.number, url: origin.url, baseRef: origin.baseRef, mergedAt: origin.mergedAt ? new Date(origin.mergedAt).toISOString() : null } }
+    const record = integrationRecordOf(facts, integration)
+    if (record) {
+        const pr: DeliveryPrRef = { repo: record.repo, number: record.number, url: record.url, baseRef: record.baseRef, mergedAt: record.mergedAt ? new Date(record.mergedAt).toISOString() : null }
+        if (!record.mergeSha) return { delivered: false, reason: "not_in_integration", message: `O commit do PR #${record.number} ainda não foi lido do GitHub`, pr }
+        const lost = facts!.evidence?.presence?.some((item) => item.integrationId === integration.id && item.sha === record.mergeSha && !item.ok)
+        return lost ? { delivered: false, reason: "not_in_integration", message: `O commit do PR #${record.number} não está mais na branch do épico (${integration.branch}): restaure a branch no GitHub`, pr } : { delivered: true, pr }
+    }
     // Sem prova na integração: nenhum destino casa, e o motivo sai dos próprios PRs.
     const missing = proofOf(facts ? { ...facts, evidence: null, prs: facts.prs.map((pr) => (pr.baseRef === integration.branch && pr.state === "merged" ? { ...pr, baseRef: "" } : pr)) } : facts, integration.branch)
     if (missing.delivered || missing.reason !== "wrong_branch") return missing
@@ -64,8 +76,17 @@ export const isDelivered = (state: { proof: DeliveryProof; integrated: DeliveryP
 /** A prova que vale entre filhas do mesmo épico: a da integração, quando o repositório da bloqueadora tem uma. */
 export const siblingProof = (state: { proof: DeliveryProof; integrated: DeliveryProof | null }): DeliveryProof => state.integrated ?? state.proof
 
-/** A entrega já chegou à integração, mas ainda não ao destino final: é o que o consumidor de fora do épico precisa saber. */
-export function awaitingFinal(final: DeliveryProof, integrated: DeliveryProof | null, target: string | null): DeliveryProof {
-    if (final.delivered || !integrated?.delivered) return final
+/**
+ * A entrega entrou na integração (`record`), mas ainda não chegou ao destino final: é o que o consumidor de fora do épico
+ * precisa saber, mesmo que a branch tenha perdido o commit depois.
+ */
+export function awaitingFinal(final: DeliveryProof, integrated: DeliveryProof | null, record: DeliveryPrFact | null, target: string | null): DeliveryProof {
+    if (final.delivered || !integrated || !record) return final
     return { delivered: false, reason: "integrated_only", message: `${DEPENDENCY_REASONS.integrated_only}${target ? ` (${target})` : ""}`, pr: integrated.pr }
 }
+
+/**
+ * A dependência trava o início? Sempre na filha de épico. Na tarefa avulsa ela é informativa, exceto quando a entrega só
+ * entrou na branch de um épico: o código ainda não está onde a avulsa começa.
+ */
+export const dependencyEnforced = (epicId: string | null | undefined, reason: DependencyReason | null): boolean => Boolean(epicId) || reason === "integrated_only"

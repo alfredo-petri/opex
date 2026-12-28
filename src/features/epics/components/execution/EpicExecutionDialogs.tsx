@@ -11,6 +11,7 @@ import { retainedIds, startableIds, startForecast, type StartForecast } from "..
 import type { EpicExecutionDto } from "../../execution/types"
 import type { GraphNodeDto } from "../../graph/types"
 import { useEpicExecutionMutations } from "../../hooks/useEpicExecution"
+import { useStartRoute } from "../../hooks/useEpicIntegrations"
 import type { ExecutionDialog } from "../../hooks/useGraphActions"
 import { EpicRouteList } from "../integration/CodeRoute"
 
@@ -63,6 +64,8 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
     const now = total(rows, "now")
     const later = total(rows, "later")
     const retained = retainedIds(execution).length
+    const routed = nodes.flatMap((node) => (node.kind === "delivery" && node.counted && !node.concluded && node.projectId ? [node.projectId] : []))
+    const { block } = useStartRoute(execution.epicId, routed)
     return (
         <ConfirmDialog
             open
@@ -71,6 +74,7 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
             description="O Opex abre as mesas das entregas liberadas, na ordem recomendada, até o épico terminar ou você pausar."
             confirmLabel={resume ? "Retomar" : "Iniciar épico"}
             pending={mutation.isPending}
+            confirmDisabled={Boolean(block)}
             onConfirm={() => mutation.mutate(undefined, { onSuccess: onClose, onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível iniciar o épico")) })}
         >
             <Facts label="O que acontece">
@@ -84,7 +88,7 @@ function StartEpicDialog({ resume, execution, nodes, onClose, onFailure }: { res
                 <li>Você continua aprovando os planos, respondendo às perguntas{flow === "auto_pr" ? "" : ", testando as prévias"} e fazendo o merge dos PRs.</li>
             </Facts>
             <div className="mt-3">
-                <EpicRouteList epicId={execution.epicId} projectIds={nodes.flatMap((node) => (node.kind === "delivery" && node.counted && !node.concluded && node.projectId ? [node.projectId] : []))} />
+                <EpicRouteList epicId={execution.epicId} projectIds={routed} />
             </div>
         </ConfirmDialog>
     )
@@ -121,6 +125,8 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
     const chosen = startableIds(execution, nodes).filter((id) => taskIds.includes(id))
     const rows = startForecast(chosen.flatMap((id) => byTask.get(id)?.projectId ?? []), execution.centrals)
     const later = total(rows, "later")
+    const routed = rows.map((row) => row.projectId)
+    const { block } = useStartRoute(execution.epicId, routed)
     const impeded = execution.tasks.flatMap((task) => (task.ineligible && EXPLAINED.has(task.ineligible) && !chosen.includes(task.taskId) && byTask.has(task.taskId) ? [{ node: byTask.get(task.taskId)!, reason: task.ineligible }] : []))
     return (
         <ConfirmDialog
@@ -131,6 +137,7 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
             items={chosen.flatMap((id) => (byTask.has(id) ? [`${byTask.get(id)!.label} ${byTask.get(id)!.title}`] : []))}
             confirmLabel={chosen.length ? "Iniciar" : "Nada para iniciar"}
             pending={startTasks.isPending}
+            confirmDisabled={Boolean(block)}
             onConfirm={() => {
                 if (!chosen.length) return onClose()
                 startTasks.mutate(chosen, {
@@ -144,7 +151,7 @@ function StartTasksDialog({ taskIds, execution, nodes, onClose, onDone, onFailur
         >
             <div className="space-y-3">
                 <Forecast rows={rows} nodes={nodes} />
-                <EpicRouteList epicId={execution.epicId} projectIds={rows.map((row) => row.projectId)} />
+                <EpicRouteList epicId={execution.epicId} projectIds={routed} />
                 {chosen.length < taskIds.length && (
                     <p role="status" className="text-sm text-warning">
                         {deliveries(taskIds.length - chosen.length)} deixaram de estar disponíveis e ficaram de fora.

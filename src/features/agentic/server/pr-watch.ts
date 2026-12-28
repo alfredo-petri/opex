@@ -6,7 +6,7 @@ import { CI_CHECK_MERGE_STATES, ciFixDecision, describeCiState, type CiResult } 
 import {fetchCiState} from './ci-state'
 export {fetchCiState}
 import { DEFAULT_AGENTIC_CI, type AgenticCi } from "../schemas"
-import { isIsolated, routeMismatch } from "../git-route"
+import { isIsolated, prRouteProblem } from "../git-route"
 import { formatPrFeedback } from "../prompts"
 import { centralLogger } from "./log"
 import { closeOrphanWorkPeriods } from "./timer-sync"
@@ -322,10 +322,10 @@ export async function watchPullRequests(): Promise<string> {
             report.step(describeReviewStatus(await gate.reviewStatus(repo, pr.number, headSha), headSha))
 
             // Destino diferente do da mesa (OPE-289): nem conflito, nem CI, nem merge automático agem sobre este PR.
-            const mismatch = routeMismatch(doc.gitRoute, pull.base?.ref)
+            const mismatch = prRouteProblem(doc, pr.url, pull)
             if (mismatch) {
                 report.step(mismatch, "error")
-                await idle(`PR aponta para ${pull.base?.ref}, e não para ${doc.gitRoute!.target}`)
+                await idle("PR fora da rota desta mesa: nada automático age sobre ele")
                 continue
             }
 

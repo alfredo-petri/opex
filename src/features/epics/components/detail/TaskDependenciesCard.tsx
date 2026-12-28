@@ -58,7 +58,7 @@ export function TaskDependenciesCard({ taskId, onEdit }: { taskId: string; onEdi
                                         <motion.li key={item.id} variants={listItem} initial="hidden" animate="visible" exit="exit">
                                             <DependencyRow
                                                 dependency={item}
-                                                enforced={data.enforced}
+                                                enforced={item.enforced}
                                                 pending={pending}
                                                 onRemove={() => set.mutate(data.blockers.filter((other) => other.id !== item.id).map((other) => other.blockerKey))}
                                                 onException={() => setExcepting(item)}
@@ -68,7 +68,7 @@ export function TaskDependenciesCard({ taskId, onEdit }: { taskId: string; onEdi
                                     ))}
                                 </AnimatePresence>
                             </ul>
-                            {!data.enforced && data.blockers.length > 0 && <p className="text-[11px] text-muted-foreground">Fora de um épico, as dependências são só informativas.</p>}
+                            {!data.enforced && data.blockers.length > 0 && <p className="text-[11px] text-muted-foreground">{data.blockers.some((item) => item.enforced) ? "Fora de um épico, só trava a entrega que ainda não chegou ao destino final." : "Fora de um épico, as dependências são só informativas."}</p>}
                             {data.blocked && data.workbenchActive && <p className="text-[11px] text-warning">A mesa já está aberta e não foi interrompida.</p>}
                         </section>
                         {data.unlocks.length > 0 && (

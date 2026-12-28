@@ -14,7 +14,7 @@ import { findOpexClientServerTool } from "./client-tools/registry"
 import { OWNER_SCOPE, type OpexServerScope } from "./scope"
 import { chatToolOutput, stringifyForDisplay } from "./tool-runtime"
 import type { AgentFileCardRef } from "@/features/agent-documents/chat-files"
-import { OpexToolError, toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/define"
+import { confirmationSummary, OpexToolError, toolErrorMessage, type OpexTool, type OpexToolContext } from "./tools/define"
 import { findOpexTool } from "./tools/registry"
 
 /** Ação pendente expira depois disso (o card some como "Expirada"). */
@@ -58,7 +58,7 @@ export async function requestConfirmation(
 ): Promise<OpexConfirmationDto> {
     await opexDb()
     const parsed = tool.input.parse(input)
-    const summary = approval ? approvalSummary(approval) : (tool.summarize?.(parsed) ?? tool.label)
+    const summary = approval ? approvalSummary(approval) : await confirmationSummary(tool, parsed, tool.label)
     const doc = await OpexPendingAction.create({
         sessionId: new Types.ObjectId(sessionId),
         messageId: new Types.ObjectId(messageId),
@@ -175,7 +175,7 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
             // do Opex responde sozinha "Permitir uma vez" (`auto`).
             // A escolha só vale para o mesmo pedido, da mesma conexão (`expected`): mudou → nada é aprovado.
             const mcpApproval = approvalChoice && claimed.approval ? { mcpApproval: { mode: "answer" as const, choice: approvalChoice, expected: claimed.approval } } : {}
-            ;({ output, files } = chatToolOutput(target, await target.execute(target.input.parse(openInput(claimed.input)), { sessionId, actorId, scope: executionScope, ...(secrets ? { secrets } : {}), ...mcpApproval })))
+            ;({ output, files } = chatToolOutput(target, await target.execute(target.input.parse(openInput(claimed.input)), { sessionId, actorId, scope: executionScope, confirmed: true, ...(secrets ? { secrets } : {}), ...mcpApproval })))
             final = (await OpexPendingAction.findByIdAndUpdate(claimed._id, { $set: { result: JSON.stringify(output ?? null), input: null } }, { new: true }).lean<ActionDoc>())!
             followUp = `O usuário CONFIRMOU a ação "${claimed.summary}" (actionId ${actionId}) e ela foi executada. Resultado: ${files.length && typeof output === "string" ? output : JSON.stringify(output)}`
         } catch (error) {

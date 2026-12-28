@@ -51,6 +51,11 @@ export interface EpicIntegrationsDto {
 }
 
 export interface IntegrationPreviewDto {
+    /** Repositório (`dono/nome`) e o que está configurado nele hoje. */
+    repo: string
+    current: { id: string | null; label: string }
+    /** Identifica o que esta prévia mostrou: a gravação que o envia é recusada se algo mudou. */
+    token: string
     /** Rota das próximas mesas depois da mudança. */
     route: GitRouteDto
     /** De onde a branch nova sai. */

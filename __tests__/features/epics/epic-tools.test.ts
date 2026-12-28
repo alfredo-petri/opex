@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FakeGithub } from '../../helpers/fake-github'
+import type { FakeRefs } from '../../helpers/fake-refs'
 import type { MemoryModel } from '../../helpers/memory-model'
 
 /** Ferramentas de épicos e dependências dos agentes sobre os serviços reais, com o GitHub simulado. */
 
 const mocks = vi.hoisted(() => ({
   github: null as unknown as FakeGithub,
+  refs: null as unknown as FakeRefs,
   models: {} as Record<string, MemoryModel>,
   pending: [] as Promise<unknown>[],
   audit: vi.fn(),
@@ -34,9 +36,9 @@ vi.mock('@/features/github/server/events', () => ({ publishGithubUpdated: vi.fn(
 vi.mock('@/features/github/server/mappings', () => ({ getMapping: async () => ({ typeLabels: {}, priorityLabels: {} }) }))
 vi.mock('@/features/github/logic', async (original) => ({ ...(await original<object>()), reverseLabels: () => [], issueTaskType: () => null, mapTaskType: () => ({ value: null }), mapPriority: () => ({ value: 'medium' }) }))
 vi.mock('@/features/github/client', async () => {
-  const { fakeGithub } = await import('../../helpers/fake-github')
-  mocks.github = fakeGithub()
-  return mocks.github.clientMock()
+  mocks.refs = (await import('../../helpers/fake-refs')).fakeRefs()
+  mocks.github = mocks.refs.github
+  return mocks.refs.clientMock()
 })
 vi.mock('@/lib/db/models/DevTask', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -120,7 +122,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   mocks.pending.length = 0
   for (const item of [...Object.values(mocks.models), ...epicModels]) item.docs.length = 0
-  mocks.github.reset()
+  mocks.refs.reset()
   const project = await mocks.models.project!.create({ name: 'app', repo: REPO, sigla: 'APP', closedColumnKey: 'done', entryColumnKey: 'todo', enabled: true, taskSeq: 100 })
   projectId = String((project as unknown as { _id: string })._id)
   await mocks.models.central!.create({ projectId, config: { enabled: true, columns: { inheritQueue: true, inheritMovement: true, queue: null, onStart: null, onPr: null, onDone: null } } })
@@ -182,7 +184,51 @@ describe('branch de integração', () => {
   it('configurar pede confirmação e recusa projeto de fora do épico', async () => {
     const epic = await seedEpic()
     expect(epicTools.find((tool) => tool.name === 'configure_epic_branch')!.risk).toBe('destructive')
-    await expect(run('configure_epic_branch', { epic, projectId: 'f'.repeat(24), mode: 'inherit' })).rejects.toThrow('não faz parte do épico')
+    await expect(run('configure_epic_branch', { epic, projectId: 'f'.repeat(24), mode: 'inherit', preview: 'x' })).rejects.toThrow('não faz parte do épico')
+  })
+
+  const tool = () => epicTools.find((item) => item.name === 'configure_epic_branch')!
+  const saved = () => (Epic as unknown as MemoryModel).docs[0]!.integrations as { state: string; branch: string }[] | undefined
+
+  it('o card traz repositório, rota e avisos do servidor, e só a confirmação do dono os aceita', async () => {
+    mocks.refs.set(REPO, 'main', ['app-m1'])
+    mocks.refs.set(REPO, 'epic/x', ['app-m1', 'x1'])
+    mocks.refs.protect(REPO, 'epic/x')
+    const choice = { epic: await seedEpic(), projectId, mode: 'existing', branch: 'epic/x' }
+    const { token } = await run('preview_epic_branch', choice)
+    const input = tool().input.parse({ ...choice, preview: token }) as never
+    const summary = await tool().describeConfirmation!(input)
+    for (const text of [`em ${REPO}`, 'Hoje:', 'epic/x → PR para epic/x → final: main', 'Ao confirmar, você aceita:', 'protegida']) expect(summary).toContain(text)
+    // Confirmação desligada na ferramenta: ninguém leu o aviso.
+    await expect(run('configure_epic_branch', input)).rejects.toThrow('Só o dono aceita')
+    expect(saved() ?? []).toEqual([])
+    await tool().execute(input, { sessionId: 's1', actorId: 'local', confirmed: true } as never)
+    expect(saved()).toMatchObject([{ state: 'active', branch: 'epic/x' }])
+  })
+
+  it('o que muda entre o card e a confirmação cancela a gravação', async () => {
+    mocks.refs.set(REPO, 'main', ['app-m1'])
+    const choice = { epic: await seedEpic(), projectId, mode: 'create', branch: 'epic/x' }
+    const { token } = await run('preview_epic_branch', choice)
+    const input = tool().input.parse({ ...choice, preview: token }) as never
+    await tool().describeConfirmation!(input)
+    mocks.refs.set(REPO, 'develop', ['app-m1'])
+    mocks.models.central!.docs[0]!.config = { git: { baseBranch: 'develop', prTargetBranch: 'develop' } }
+    await expect(tool().execute(input, { sessionId: 's1', actorId: 'local', confirmed: true } as never)).rejects.toThrow('preview_epic_branch')
+    expect(saved() ?? []).toEqual([])
+    expect(mocks.refs.has(REPO, 'epic/x')).toBe(false)
+  })
+
+  it('sem o token da prévia, ou com um que não vale mais, nada é gravado', async () => {
+    const epic = await seedEpic()
+    mocks.refs.set(REPO, 'main', ['app-m1'])
+    await expect(run('configure_epic_branch', { epic, projectId, mode: 'inherit' })).rejects.toThrow()
+    await expect(run('configure_epic_branch', { epic, projectId, mode: 'inherit', preview: 'inventado' })).rejects.toThrow('preview_epic_branch')
+  })
+
+  it('o modelo não tem como aceitar avisos nem pular a prévia pela entrada', () => {
+    const shape = epicTools.find((tool) => tool.name === 'configure_epic_branch')!.input as unknown as { shape: Record<string, unknown> }
+    expect(Object.keys(shape.shape).sort()).toEqual(['branch', 'epic', 'mode', 'preview', 'projectId'])
   })
 })
 

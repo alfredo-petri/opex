@@ -38,6 +38,18 @@ describe("reserva da verificação", () => {
         await start(doc)
         expect(doc.verification?.runId).toBe(7)
     })
+    it("PR redirecionado depois da abertura: não publica a branch nem dispara a verificação", async () => {
+        Object.assign(doc, {
+            gitRoute: { mode: "isolated", epicId: "e1", integrationId: "i1", repo: "org/app", base: "epic/x", target: "epic/x", finalTarget: "main", baseSha: null, at: new Date() },
+            pr: { number: 7, url: "https://github.com/org/app/pull/7", state: "open" },
+        })
+        mock.request.mockResolvedValue({ number: 7, state: "open", base: { ref: "main" }, head: { ref: "feat/abc" } })
+        await start(doc)
+        await start(doc)
+        expect(mock.publish).not.toHaveBeenCalled()
+        expect(mock.request.mock.calls.filter(([, opts]) => opts?.method === "POST")).toHaveLength(0)
+        expect(doc.verification).toMatchObject({ status: "failed", message: expect.stringContaining("aponta para main") })
+    })
     it("recupera o disparo tardio sem outro POST ao pedir nova prévia", async () => {
         mock.request.mockRejectedValueOnce(new Error("timeout"))
         await start(doc)

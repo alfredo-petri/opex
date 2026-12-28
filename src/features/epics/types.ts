@@ -34,6 +34,8 @@ export interface DependencyStateDto {
     task: TaskRefDto | null
     issue: ExternalIssueDto | null
     satisfied: boolean
+    /** Impede o início enquanto não for satisfeita; na tarefa avulsa, só a entrega que ainda está só na branch de um épico. */
+    enforced: boolean
     via: "delivery" | "epic" | "exception" | null
     reason: DependencyReason | null
     message: string | null
@@ -51,7 +53,7 @@ export interface DependencyWithSyncDto extends DependencyStateDto {
 /** Dependências de uma tarefa: o que a bloqueia e o que ela desbloqueia. */
 export interface TaskDependenciesDto {
     taskId: string
-    /** Só filha de épico tem o início travado; na avulsa as dependências são informativas. */
+    /** Filha de épico: toda dependência trava o início. Na avulsa, veja `enforced` de cada uma. */
     enforced: boolean
     blocked: boolean
     /** Mesa em andamento (a dependência nova só avisa, não interrompe). */

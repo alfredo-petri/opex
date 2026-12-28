@@ -32,6 +32,8 @@ export const configureIntegrationSchema = z.object({
     ...requestShape,
     /** Avisos da prévia que a pessoa aceitou. */
     confirmations: z.array(z.enum(INTEGRATION_CONFIRMATIONS)).default([]),
+    /** `token` da prévia que a pessoa viu; diferente do estado atual, a gravação é recusada. */
+    preview: z.string().max(64).optional(),
 })
 export type ConfigureIntegrationInput = z.infer<typeof configureIntegrationSchema>
 

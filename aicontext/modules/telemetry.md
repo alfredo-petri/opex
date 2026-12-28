@@ -30,7 +30,7 @@ fala com o Prometheus.
 | `epics.health.read` | Servidor | Consulta da saúde de um épico | — |
 | `epics.integration.configure` | Servidor | Escolha, criação, troca ou remoção da branch de um repositório do épico | — |
 | `epics.route.resolve` | Servidor | Base e destino de uma filha de épico ao abrir a mesa, com a conferência no GitHub | — |
-| `epics.integration.confirm` | Servidor | Conferência dos commits das entregas na branch do épico e no destino final | — |
+| `epics.integration.confirm` | Servidor | Conferência do commit de uma entrega na branch do épico ou no destino final, uma por consulta: `ok` = está lá, `cancelled` = ainda não, `error` = branch ausente ou GitHub sem resposta | — |
 | `epics.integration.first_merge` | Servidor | Primeira entrega em cada branch configurada, contada uma vez; o tempo não se aplica | — |
 | `prognostic.findings.open` | Navegador | Da abertura da aba Saúde de uma entrega até os achados aparecerem | `prognostic_findings_open` |
 | `prognostic.proposal.convert` | Servidor | Criação da tarefa e da issue de uma proposta aprovada; a nova tentativa conta de novo | — |

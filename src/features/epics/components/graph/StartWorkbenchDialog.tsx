@@ -15,8 +15,8 @@ import { TASK_AGENTIC_FLOW_LABELS } from "@/features/tasks/constants"
 import { useMoveTask, useTaskDetail } from "@/features/tasks/hooks/useTasks"
 import { blockedMessage } from "../../constants"
 import type { GraphNodeDto } from "../../graph/types"
-import { useEpicIntegrations } from "../../hooks/useEpicIntegrations"
-import { CodeRoute } from "../integration/CodeRoute"
+import { useStartRoute } from "../../hooks/useEpicIntegrations"
+import { EpicNextRoute } from "../integration/CodeRoute"
 import { PanelField } from "./panel/PanelFields"
 
 interface StartWorkbenchDialogProps {
@@ -35,7 +35,8 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
     const move = useMoveTask()
     const [modelOverrides, setModelOverrides] = useState<Partial<Record<WorkbenchModelRole, ModelOverride>>>({})
     const central = centrals.data?.find((item) => item.projectId === node.projectId) ?? null
-    const code = useEpicIntegrations(epicId).data?.repos.find((repo) => repo.projectId === node.projectId)
+    const projectId = node.projectId && node.taskType !== "plugin" ? node.projectId : null
+    const code = useStartRoute(epicId, projectId ? [projectId] : [])
     const availability = settings.data?.availability
     const loading = centrals.isLoading || settings.isLoading || detail.isLoading
     const pending = start.isPending || move.isPending
@@ -54,7 +55,7 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
                 ? availability.reason
                 : node.blockers.length
                   ? blockedMessage(node.blockers)
-                  : null
+                  : code.block
 
     const confirm = () => {
         if (!central) return
@@ -74,9 +75,9 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
                 <dl className="space-y-4">
                     <PanelField label="Central">{central ? central.projectName : loading ? "Carregando…" : "Nenhuma"}</PanelField>
                     {central && <PanelField label="Fluxo">{TASK_AGENTIC_FLOW_LABELS[resolveCentralFlow(central.config.environment.publishPreview, detail.data?.agenticFlow)]}</PanelField>}
-                    {central && code?.route && (
+                    {central && projectId && (code.block || code.repos[0]?.route) && (
                         <PanelField label="Código">
-                            <CodeRoute route={code.route} />
+                            <EpicNextRoute epicId={epicId} projectId={projectId} />
                         </PanelField>
                     )}
                     {central && settings.data && (
@@ -97,7 +98,7 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
                         </PanelField>
                     )}
                 </dl>
-                {!loading && block && (
+                {!loading && block && block !== code.block && (
                     <p role="alert" className="text-sm text-warning">
                         {block}.{" "}
                         {!central && !failure && (
@@ -107,9 +108,9 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
                         )}
                     </p>
                 )}
-                {!loading && !block && !start.isError && code?.impediment && (
-                    <p role="alert" className="text-sm text-warning">
-                        {code.impediment} O Opex confere a branch de novo ao iniciar.
+                {!loading && !block && !start.isError && code.repos[0]?.impediment && (
+                    <p className="text-sm text-muted-foreground">
+                        O Opex confere a branch de novo ao iniciar.
                     </p>
                 )}
                 {start.isError && (
@@ -130,7 +131,7 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
                         Cancelar
                     </Button>
                     {busy && queueColumn ? (
-                        <Button type="button" onClick={enqueue} disabled={pending}>
+                        <Button type="button" onClick={enqueue} disabled={pending || Boolean(code.block)}>
                             {pending && <Loader2 className="animate-spin" aria-hidden />} Colocar na fila
                         </Button>
                     ) : (

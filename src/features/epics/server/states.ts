@@ -6,7 +6,7 @@ import { Project, type IProject } from "@/lib/db/models/Project"
 import { parseCentralConfig } from "@/features/agentic/logic"
 import { DEPENDENCY_REASONS } from "../constants"
 import { proofOf, type DeliveryProof } from "../delivery-proof"
-import { activeIntegration, awaitingFinal, integrationProofOf } from "../integration/rules"
+import { activeIntegration, awaitingFinal, integrationProofOf, integrationRecordOf } from "../integration/rules"
 import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
 
 /**
@@ -49,7 +49,10 @@ const undelivered = (reason: keyof typeof DEPENDENCY_REASONS): DeliveryProof => 
  */
 function epicProof(epic: IEpic | undefined, children: readonly NodeState[]): DeliveryProof {
     if (epic?.status !== "concluded" && !epic?.concludedAt) return undelivered("epic_open")
-    if (!children.length || children.some((child) => !child.proof.delivered)) return undelivered("epic_unproven")
+    const missing = children.map((child) => child.proof).filter((proof) => !proof.delivered)
+    // Tudo pronto, mas só na branch do épico: quem está fora espera o destino final.
+    if (missing.length && missing.every((proof) => proof.reason === "integrated_only")) return undelivered("integrated_only")
+    if (!children.length || missing.length) return undelivered("epic_unproven")
     const last = children.map((child) => child.proof).findLast((proof) => proof.delivered)
     return last?.delivered ? { delivered: true, pr: last.pr } : undelivered("epic_unproven")
 }
@@ -91,7 +94,7 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
         const target = targets.get(task.projectId) ?? null
         const integration = task.epicId && task.taskType !== "plugin" ? activeIntegration(integrationsOf.get(task.epicId), task.projectId) : null
         const integrated = integration ? integrationProofOf(delivery, integration) : null
-        const proof = awaitingFinal(proofOf(delivery, target), integrated, target)
+        const proof = awaitingFinal(proofOf(delivery, target), integrated, integration ? integrationRecordOf(delivery, integration) : null, target)
         const cancelled = isCancelledIssue(issue)
         return {
             key: taskKey(id),

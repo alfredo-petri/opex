@@ -3,7 +3,7 @@ import { applyRoute, protectedRefs, routeMismatch, routeText, type GitRoute } fr
 import { defaultCentralConfig } from '@/features/agentic/schemas'
 import type { DeliveryFacts, DeliveryPrFact } from '@/features/epics/delivery-proof'
 import { proofOf } from '@/features/epics/delivery-proof'
-import { activeIntegration, awaitingFinal, branchNameIssue, currentIntegration, integrationConflict, integrationProofOf, routeOf } from '@/features/epics/integration/rules'
+import { activeIntegration, awaitingFinal, branchNameIssue, currentIntegration, dependencyEnforced, integrationConflict, integrationProofOf, integrationRecordOf, routeOf } from '@/features/epics/integration/rules'
 import type { IEpicIntegration } from '@/lib/db/models/Epic'
 
 /** Regras puras da branch de integração (OPE-289): nomes, rota e as duas provas de entrega. */
@@ -67,7 +67,7 @@ describe('as duas provas', () => {
     const integrated = integrationProofOf(delivery, integration())
     expect(integrated).toMatchObject({ delivered: true, pr: { number: 7 } })
     expect(proofOf(delivery, 'main').delivered).toBe(false)
-    expect(awaitingFinal(proofOf(delivery, 'main'), integrated, 'main')).toMatchObject({ delivered: false, reason: 'integrated_only', message: expect.stringContaining('main') })
+    expect(awaitingFinal(proofOf(delivery, 'main'), integrated, integrationRecordOf(delivery, integration()), 'main')).toMatchObject({ delivered: false, reason: 'integrated_only', message: expect.stringContaining('main') })
   })
 
   it('o commit que chega ao destino final depois completa a entrega', () => {
@@ -86,6 +86,13 @@ describe('as duas provas', () => {
   it('a branch reutilizada não herda os merges anteriores à configuração, nem os de outra integração', () => {
     expect(integrationProofOf(facts([pr({ mergedAt: '2026-12-01T10:00:00Z' })]), integration()).delivered).toBe(false)
     expect(integrationProofOf(facts([pr({ baseRef: 'main' })], [{ integrationId: 'antiga', branch: 'epic/x', sha: 's7' }]), integration()).delivered).toBe(false)
+  })
+
+  it('na tarefa avulsa só trava a entrega que está apenas na branch de um épico; na filha, todas', () => {
+    expect(dependencyEnforced(null, 'integrated_only')).toBe(true)
+    expect(dependencyEnforced(null, 'no_pr')).toBe(false)
+    expect(dependencyEnforced(null, null)).toBe(false)
+    expect(dependencyEnforced('e1', 'no_pr')).toBe(true)
   })
 
   it('PR aberto ou nenhum PR mantém o motivo de sempre', () => {

@@ -4,10 +4,12 @@ import { Epic, TaskDelivery, type IDeliveryContainment, type IDeliveryEvidence, 
 import { logger } from "@/lib/logger"
 import { telemetry } from "@/lib/telemetry/server"
 import { errorMessage } from "@/features/github/server/errors"
-import { activeIntegration, mergedInto } from "../../integration/rules"
+import { activeIntegration, integrationRecordOf, mergedInto } from "../../integration/rules"
 import { parseBlockerKey } from "../../keys"
+import { saveDelivery } from "../delivery-store"
 import { targetBranchesByProject } from "../states"
 import { branchHead, containsCommit, isNotFound, mergedPulls, type GithubMergedPull } from "./github"
+import { INVALID_REFERENCE, measurable } from "./telemetry"
 
 /**
  * Em que branches o commit de cada entrega já está (OPE-289): na de integração, para as outras filhas do épico, e no
@@ -85,17 +87,26 @@ function createReader() {
     }
 }
 
-async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>): Promise<void> {
+type Presence = NonNullable<IDeliveryEvidence["presence"]>[number]
+
+/** O que a conferência de uma entrega concluiu, na forma fechada que a telemetria conta. */
+type Outcome = "confirmed" | "pending" | keyof typeof INVALID_REFERENCE | { failure: unknown }
+
+async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>): Promise<Outcome> {
     const { delivery, repo, active, all, target } = item
     const before = delivery.evidence ?? emptyEvidence()
-    const contained: IDeliveryContainment[] = [...before.contained]
-    let misses = [...before.misses]
-    let error: string | null = null
+    const found: IDeliveryContainment[] = []
+    const missed: IDeliveryEvidence["misses"] = []
+    let presence: Presence | null = null
+    let missing = false
+    let failure: { failure: unknown } | null = null
+    const known = (integrationId: string | null, branch: string) => [...before.contained, ...found].some((fact) => fact.integrationId === integrationId && fact.branch === branch)
     const find = async (sha: string, branch: string, integrationId: string | null, sources: readonly string[]): Promise<void> => {
         const head = await reader.head(repo, branch)
         const key = `${repo}:${branch}`
-        if (!head || misses.some((miss) => miss.branch === key && miss.sha === sha && miss.head === head)) return
-        const add = (via: IDeliveryContainment["via"], pr: IDeliveryContainment["pr"]) => void contained.push({ integrationId, repo, branch, sha, via, pr, at: new Date() })
+        if (!head) missing = true
+        if (!head || before.misses.some((miss) => miss.branch === key && miss.sha === sha && miss.head === head)) return
+        const add = (via: IDeliveryContainment["via"], pr: IDeliveryContainment["pr"]) => void found.push({ integrationId, repo, branch, sha, via, pr, at: new Date() })
         if (await containsCommit(repo, sha, head)) return add("ancestor", null)
         // Squash e rebase não levam o commit original: a prova é o PR da integração que o continha.
         for (const source of sources) {
@@ -103,11 +114,17 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
                 if (await containsCommit(repo, sha, pull.head.sha)) return add("consolidated", { number: pull.number, url: pull.html_url, mergedAt: pull.merged_at ? new Date(pull.merged_at) : null })
             }
         }
-        misses = [...misses.filter((miss) => miss.branch !== key || miss.sha !== sha), { branch: key, sha, head }]
+        missed.push({ branch: key, sha, head })
     }
     try {
-        const known = (integrationId: string | null, branch: string) => contained.some((fact) => fact.integrationId === integrationId && fact.branch === branch)
-        if (active && !delivery.prs.some((pr) => mergedInto(pr, active)) && !known(active.id, active.branch)) {
+        const record = active ? integrationRecordOf(delivery, active) : null
+        if (active && record?.mergeSha) {
+            // Já esteve na integração: o commit continua nela? A branch pode ter voltado a um ponto anterior ao merge.
+            const sha = record.mergeSha
+            const head = await reader.head(repo, active.branch)
+            const last = before.presence?.find((entry) => entry.integrationId === active.id && entry.sha === sha && entry.head === head)
+            presence = last ?? { integrationId: active.id, sha, head, ok: head !== null && (await containsCommit(repo, sha, head)) }
+        } else if (active && !record) {
             for (const { sha } of item.shas) {
                 await find(sha, active.branch, active.id, [])
                 if (known(active.id, active.branch)) break
@@ -120,27 +137,53 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
                 if (known(null, target)) break
             }
         }
-    } catch (failure) {
-        error = errorMessage(failure)
-        logger.warn({ err: failure, repo }, "[epics] Falha ao conferir a entrega nas branches do épico")
+    } catch (error) {
+        failure = { failure: error }
+        logger.warn({ err: error, repo }, "[epics] Falha ao conferir a entrega nas branches do épico")
     }
-    if (contained.length !== before.contained.length || error !== before.error || JSON.stringify(misses) !== JSON.stringify(before.misses)) {
-        // Campo a campo: a rota gravada pela mesa neste intervalo não se perde.
-        const fields = { "evidence.contained": contained, "evidence.misses": misses, "evidence.error": error }
-        const updated = await TaskDelivery.updateOne({ key: delivery.key, evidence: { $ne: null } }, { $set: fields })
-        if (!updated.matchedCount) await TaskDelivery.updateOne({ key: delivery.key, evidence: null }, { $set: { evidence: { routes: [], contained, misses, error } } })
-    }
+    const message = failure ? errorMessage(failure.failure) : null
+    // Somado ao que está gravado agora: a rota e o merge que a mesa registrou neste intervalo não se perdem.
+    await saveDelivery(delivery.key, (now) => {
+        const current = now.evidence ?? emptyEvidence()
+        const isNew = (fact: IDeliveryContainment) => !current.contained.some((own) => own.integrationId === fact.integrationId && own.branch === fact.branch && own.sha === fact.sha)
+        const replaced = (miss: { branch: string; sha: string }) => missed.some((own) => own.branch === miss.branch && own.sha === miss.sha)
+        const next: IDeliveryEvidence = {
+            ...current,
+            contained: [...current.contained, ...found.filter(isNew)],
+            misses: [...current.misses.filter((miss) => !replaced(miss)), ...missed],
+            ...(presence ? { presence: [...(current.presence ?? []).filter((own) => own.integrationId !== presence!.integrationId || own.sha !== presence!.sha), presence] } : {}),
+            error: message,
+        }
+        return JSON.stringify(next) === JSON.stringify(current) ? null : { evidence: next }
+    })
     if (active && delivery.prs.some((pr) => mergedInto(pr, active))) await noteFirstMerges(item.taskId, (integration) => integration.id === active.id)
+    if (failure) return failure
+    if (presence && !presence.ok) return presence.head ? "rewritten" : "missing"
+    if (missing) return "missing"
+    const integrated = !active || Boolean(presence?.ok) || known(active.id, active.branch)
+    const arrived = !target || item.shas.some((merge) => merge.baseRef === target) || known(null, target)
+    return integrated && arrived ? "confirmed" : "pending"
 }
 
-/** Atualiza a evidência das tarefas de épicos com integração. Nunca lança: a falha fica gravada na entrega. */
-export async function refreshEvidence(keys: readonly string[]): Promise<void> {
-    const pending = await pendingOf(keys)
-    if (!pending.length) return
-    await telemetry
-        .measure("epics.integration.confirm", async () => {
-            const reader = createReader()
-            for (const item of pending) await refreshOne(item, reader)
+/**
+ * Atualiza a evidência das tarefas de épicos com integração e devolve as que o GitHub não deixou conferir. A falha fica
+ * gravada na entrega. Cada entrega é uma medição.
+ */
+export async function refreshEvidence(keys: readonly string[]): Promise<Set<string>> {
+    const failed = new Set<string>()
+    const reader = createReader()
+    for (const item of await pendingOf(keys)) {
+        const measured = telemetry.start("epics.integration.confirm")
+        const outcome = await refreshOne(item, reader).catch((error: unknown): Outcome => {
+            logger.warn({ err: error }, "[epics] Entrega nas branches de integração não conferida")
+            return { failure: error }
         })
-        .catch((error: unknown) => logger.warn({ err: error }, "[epics] Entregas nas branches de integração não conferidas"))
+        if (typeof outcome === "object") {
+            failed.add(item.delivery.key)
+            measured.error(measurable(outcome.failure))
+        } else if (outcome === "confirmed") measured.ok()
+        else if (outcome === "pending") measured.cancel()
+        else measured.error(INVALID_REFERENCE[outcome])
+    }
+    return failed
 }

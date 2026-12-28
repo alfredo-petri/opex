@@ -51,7 +51,7 @@ async function loadCentral(centralId: string): Promise<LoadedCentral | null> {
 
 /**
  * Tarefas aguardando na fila, na ordem dos cards no kanban; a posição é 1-based. A tarefa principal de um épico nunca
- * entra; a filha bloqueada aparece com o motivo, sem posição (OPE-272), e a que o épico segura também (OPE-274).
+ * entra; a tarefa bloqueada aparece com o motivo, sem posição (OPE-272), e a que o épico segura também (OPE-274).
  */
 async function waitingTasks(centralId: string, projectId: string, columnKey: string): Promise<QueueItemDto[]> {
     const [tasks, workbenches] = await Promise.all([
@@ -60,7 +60,7 @@ async function waitingTasks(centralId: string, projectId: string, columnKey: str
     ])
     const started = new Set(workbenches.map((item) => item.taskId))
     const waiting = tasks.filter((task) => !started.has(String(task._id)))
-    const blocks = await blocksFor(waiting.filter((task) => task.epicId).map((task) => String(task._id)))
+    const blocks = await blocksFor(waiting.map((task) => String(task._id)))
     const holds = await holdsFor(waiting.map((task) => String(task._id)).filter((id) => !blocks.has(id)))
     let position = 0
     return waiting.map((task) => {

@@ -7,12 +7,18 @@ import { branchHead, containsCommit, isNotFound, readRepository } from "./github
 
 const statusOf = (error: unknown): IntegrationCheckStatus => (error instanceof GithubError && ["NOT_CONFIGURED", "UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND"].includes(error.code) ? "no_access" : "unavailable")
 
+/** `cause`: o erro do GitHub que impediu a conferência; não é gravado. */
+export interface BranchCheck extends IIntegrationCheck {
+    cause?: unknown
+}
+
 /** `knownHead`: último commit visto na branch. Ele precisa continuar no histórico dela. */
-export async function checkBranch(repo: string, branch: string, knownHead: string | null): Promise<IIntegrationCheck> {
+export async function checkBranch(repo: string, branch: string, knownHead: string | null): Promise<BranchCheck> {
     const result = (status: IntegrationCheckStatus, message: string | null, headSha = knownHead): IIntegrationCheck => ({ status, message, headSha, checkedAt: new Date() })
-    const failure = (error: unknown) => {
+    const failure = (error: unknown): BranchCheck => {
         const status = statusOf(error)
-        return result(status, status === "no_access" ? `O token do GitHub não tem acesso a ${repo}: ${errorMessage(error)}` : `Não foi possível conferir ${branch} em ${repo}: ${errorMessage(error)}. O Opex tenta de novo sozinho.`)
+        const check = result(status, status === "no_access" ? `O token do GitHub não tem acesso a ${repo}: ${errorMessage(error)}` : `Não foi possível conferir ${branch} em ${repo}: ${errorMessage(error)}. O Opex tenta de novo sozinho.`)
+        return { ...check, cause: error }
     }
     let head: string
     try {
@@ -37,8 +43,8 @@ export async function checkBranch(repo: string, branch: string, knownHead: strin
 }
 
 /** Confere e grava o resultado. O último commit conhecido só avança com a branch em ordem. */
-export async function checkIntegration(epicId: string, integration: IEpicIntegration, known: IIntegrationCheck | null | undefined): Promise<IIntegrationCheck> {
-    const check = await checkBranch(integration.repo, integration.branch, known?.headSha ?? null)
+export async function checkIntegration(epicId: string, integration: IEpicIntegration, known: IIntegrationCheck | null | undefined): Promise<BranchCheck> {
+    const { cause, ...check } = await checkBranch(integration.repo, integration.branch, known?.headSha ?? null)
     await Epic.updateOne({ taskId: epicId }, { $set: { [`integrationChecks.${integration.id}`]: check } })
-    return check
+    return { ...check, cause }
 }

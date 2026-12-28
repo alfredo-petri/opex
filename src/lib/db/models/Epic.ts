@@ -252,6 +252,8 @@ export interface IDeliveryEvidence {
     contained: IDeliveryContainment[]
     /** Branch (`<repo>:<branch>`) → última ponta em que o commit não estava: só a ponta nova é consultada de novo. */
     misses: { branch: string; sha: string; head: string }[]
+    /** Última conferência do commit na branch de integração (`head: null` = a branch não existe). `ok: false` = ele saiu dela. */
+    presence?: { integrationId: string; sha: string; head: string | null; ok: boolean }[]
     error: string | null
 }
 
@@ -267,6 +269,8 @@ export interface ITaskDelivery {
     checkedAt: Date | null
     error: string | null
     evidence?: IDeliveryEvidence | null
+    /** Sobe a cada gravação de fatos: quem leu uma versão antiga recalcula (`saveDelivery`). */
+    revision?: number
     updatedAt: Date
 }
 
@@ -295,6 +299,7 @@ const TaskDeliverySchema = new Schema<ITaskDelivery>(
         checkedAt: { type: Date, default: null },
         error: { type: String, default: null },
         evidence: { type: Schema.Types.Mixed, default: null },
+        revision: { type: Number },
     },
     { collection: "task_deliveries", versionKey: false, timestamps: true },
 )

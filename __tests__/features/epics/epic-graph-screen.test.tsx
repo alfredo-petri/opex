@@ -355,7 +355,9 @@ describe('início da mesa', () => {
   it('confirma antes de abrir e, sem vaga, oferece a fila da central', async () => {
     const central = { id: 'central', projectId: 'amostra', projectName: 'Amostra', config: { enabled: true, columns: { queue: 'todo' }, environment: { publishPreview: false }, models: {} } }
     const settings = { settings: { columns: { queue: 'todo' }, models: {} }, availability: { available: true, reason: null } }
+    const routes = { epicId: 'e', editable: true, repos: [{ projectId: 'amostra', projectName: 'Amostra', repo: 'o/amostra', central: { base: 'main', target: 'main' }, integration: null, route: { mode: 'inherited', base: 'main', target: 'main', finalTarget: 'main' }, impediment: null, notice: null, suggestion: 'epic/x', tasks: 3 }] }
     mocks.get.mockImplementation((url: string) => {
+      if (url.endsWith('/integrations')) return Promise.resolve({ data: { success: true, data: routes } })
       if (url.includes('/centrals')) return Promise.resolve({ data: { success: true, data: [central] } })
       if (url.includes('/settings')) return Promise.resolve({ data: { success: true, data: settings } })
       if (url.startsWith('/tasks/')) return Promise.resolve({ data: { success: true, data: { id: 'a', code: 'A', agenticFlow: null } } })

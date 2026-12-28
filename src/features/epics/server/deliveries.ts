@@ -1,7 +1,8 @@
 import { runAfterResponse } from "@/lib/after-response"
+import { DomainError } from "@/lib/api/route"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
-import { Epic, TaskDelivery, TaskDependency, type IDeliveryPr, type ITaskDelivery } from "@/lib/db/models/Epic"
+import { Epic, TaskDelivery, TaskDependency, type IDeliveryPr } from "@/lib/db/models/Epic"
 import { GithubIssueLink } from "@/lib/db/models/Github"
 import { Project } from "@/lib/db/models/Project"
 import { logger } from "@/lib/logger"
@@ -10,8 +11,10 @@ import type { GitRoute } from "@/features/agentic/git-route"
 import { GithubError, githubGraphql } from "@/features/github/client"
 import { errorMessage } from "@/features/github/server/errors"
 import { declaresClosing, matchesTaskCode, mergeDeliveryPrs, type DeliveryProof } from "../delivery-proof"
+import { INTEGRATION_ERROR } from "../integration/constants"
 import { mergedInto } from "../integration/rules"
 import { issueRefKey, parseBlockerKey, taskKey } from "../keys"
+import { saveDelivery } from "./delivery-store"
 import { noteFirstMerges, refreshEvidence, routeFact } from "./integration/evidence"
 import { publishDependenciesUpdated, publishEpicUpdated, wakeQueues } from "./events"
 import { loadNodeStates, type NodeState } from "./states"
@@ -120,8 +123,6 @@ async function readBatch(repo: string, subjects: readonly Subject[]): Promise<vo
     const data = await githubGraphql<{ repository: RawRepo | null }>(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name } ${fields.join("\n")} } }`, { owner, name }, { label: "épicos: entregas" })
     const repository = data?.repository
     if (!repository) throw new GithubError(`Repositório ${repo} não encontrado (ou o token não tem acesso)`, "NOT_FOUND", 404)
-    // Lidos agora, e não antes da consulta: um merge gravado pela mesa nesse intervalo não se perde.
-    const known = new Map((await TaskDelivery.find({ key: { $in: subjects.map((subject) => subject.key) } }).lean()).map((item) => [item.key, item as ITaskDelivery]))
     for (const subject of subjects) {
         const issue = subject.issue === null ? null : ((repository[`i${subject.issue}`] as RawIssue | null | undefined) ?? null)
         const read = deliveryPrsOf(
@@ -129,21 +130,15 @@ async function readBatch(repo: string, subjects: readonly Subject[]): Promise<vo
             issue,
             subject.prs.map((number) => (repository[`p${number}`] as RawPr | null | undefined) ?? null),
         )
-        const prs = mergeDeliveryPrs((known.get(subject.key)?.prs ?? []).filter((pr) => pr.repo.toLowerCase() === repo), read)
         const missing = subject.issue !== null && !issue
-        await TaskDelivery.updateOne(
-            { key: subject.key },
-            {
-                $set: {
-                    prs,
-                    defaultBranch: repository.defaultBranchRef?.name ?? null,
-                    checkedAt: new Date(),
-                    error: missing ? `issue ${repo}#${subject.issue} não encontrada` : null,
-                    ...(issue ? { issueState: issue.state.toLowerCase() === "closed" ? "closed" : "open", issueStateReason: issue.stateReason?.toLowerCase() ?? null } : {}),
-                },
-            },
-            { upsert: true },
-        )
+        // Junta com o que está gravado agora, e não antes da consulta: um merge visto pela mesa nesse intervalo não se perde.
+        await saveDelivery(subject.key, (known) => ({
+            prs: mergeDeliveryPrs(known.prs.filter((pr) => pr.repo.toLowerCase() === repo), read),
+            defaultBranch: repository.defaultBranchRef?.name ?? null,
+            checkedAt: new Date(),
+            error: missing ? `issue ${repo}#${subject.issue} não encontrada` : null,
+            ...(issue ? { issueState: issue.state.toLowerCase() === "closed" ? "closed" : "open", issueStateReason: issue.stateReason?.toLowerCase() ?? null } : {}),
+        }))
     }
 }
 
@@ -201,6 +196,28 @@ export async function refreshDeliveries(keys: readonly string[]): Promise<{ chec
     return result
 }
 
+/**
+ * Antes de a filha começar: as entregas das irmãs, integradas antes, continuam nas branches delas? Vale para bloqueadoras de
+ * qualquer repositório. Sem resposta do GitHub, o início é recusado; o que mudou fica gravado para o portão decidir.
+ */
+export async function confirmBlockers(taskId: string): Promise<void> {
+    const task = await DevTask.findById(taskId).select({ epicId: 1 }).lean()
+    if (!task?.epicId) return
+    const dependencies = await TaskDependency.find({ taskId, parked: null, exception: null }).select({ blockerKey: 1 }).lean()
+    if (!dependencies.length) return
+    const before = await loadNodeStates(dependencies.map((item) => item.blockerKey))
+    const keys = [...before].flatMap(([key, state]) => (state.integrated && state.task?.epicId === task.epicId ? [key] : []))
+    if (!keys.length) return
+    const failed = await refreshEvidence(keys)
+    const after = await loadNodeStates(keys)
+    await notifyDeliveriesChanged(
+        keys.filter((key) => fingerprint(before.get(key)) !== fingerprint(after.get(key))),
+        false,
+    )
+    const unknown = keys.find((key) => failed.has(key) && after.get(key)?.integrated?.delivered)
+    if (unknown) throw new DomainError(409, `Não foi possível conferir no GitHub se a entrega de ${after.get(unknown)!.task!.code} continua na branch do épico. Tente de novo em instantes.`, INTEGRATION_ERROR.unavailable)
+}
+
 export function refreshDeliveriesLater(keys: readonly string[]): void {
     if (keys.length) runAfterResponse("epics-deliveries", () => refreshDeliveries(keys).then(() => undefined))
 }
@@ -243,11 +260,14 @@ export async function recordWorkbenchMerge(taskId: string, pr: { url: string; nu
         refreshDeliveriesLater([key])
         return
     }
-    const known = await TaskDelivery.findOne({ key }).lean()
     const fact: IDeliveryPr = { repo, number: pr.number, url: pr.url, title: "", state: "merged", baseRef: pr.baseRef, mergeSha: pr.mergeCommitSha, mergedAt: pr.mergedAt, via: "workbench" }
-    // A rota com que a mesa abriu, registrada junto do PR: mudar a central ou o épico não reescreve esta entrega.
-    const evidence = routeFact(known?.evidence, route, { repo, number: pr.number })
-    await TaskDelivery.updateOne({ key }, { $set: { prs: mergeDeliveryPrs(known?.prs ?? [], [fact]), checkedAt: new Date(), error: null, ...(evidence ? { evidence } : {}) } }, { upsert: true })
+    await saveDelivery(key, (known) => {
+        // A rota com que a mesa abriu, registrada junto do PR: mudar a central ou o épico não reescreve esta entrega.
+        const evidence = routeFact(known.evidence, route, { repo, number: pr.number })
+        return { prs: mergeDeliveryPrs(known.prs, [fact]), checkedAt: new Date(), error: null, ...(evidence ? { evidence } : {}) }
+    })
+    // Sem o commit, a presença dele na branch do épico não pode ser conferida.
+    if (!pr.mergeCommitSha && route?.mode === "isolated") refreshDeliveriesLater([key])
     await noteFirstMerges(taskId, (integration) => mergedInto(fact, integration))
     await notifyDeliveriesChanged([key], true)
 }

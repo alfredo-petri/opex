@@ -27,7 +27,7 @@ export interface DeliveryContainmentFact {
 
 export interface DeliveryFacts {
     prs: readonly DeliveryPrFact[]
-    evidence?: { contained: readonly DeliveryContainmentFact[] } | null
+    evidence?: { contained: readonly DeliveryContainmentFact[]; presence?: readonly { integrationId: string; sha: string; ok: boolean }[] } | null
     defaultBranch: string | null
     checkedAt: Date | string | null
     error: string | null

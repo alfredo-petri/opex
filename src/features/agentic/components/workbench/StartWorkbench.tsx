@@ -6,6 +6,7 @@ import { ReasonButton } from "@/components/ui/reason-button"
 import type { ModelVariantValue } from "@nandobfer/integracoes/modules/integrations/ia/features/ai/components/model-picker/ModelVariantFields"
 import { useEpics } from "@/features/epics/components/EpicsProvider"
 import { EpicNextRoute } from "@/features/epics/components/integration/CodeRoute"
+import { useStartRoute } from "@/features/epics/hooks/useEpicIntegrations"
 import { blockedMessage, EPIC_ROOT_NOT_EXECUTABLE_MESSAGE } from "@/features/epics/constants"
 import { useTaskDetail } from "@/features/tasks/hooks/useTasks"
 import { useRefinementRealtime, useTaskRefinement } from "@/features/refinement/hooks/useRefinement"
@@ -56,10 +57,13 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
     // Épicos (OPE-272): a tarefa principal não abre mesa e a filha espera os pré-requisitos (o servidor recusa do mesmo jeito).
     const pendingBlocks = epics.blocks[taskId] ?? queueItem?.blocks ?? []
     const epicBlock = task.data?.kind === "epic" ? EPIC_ROOT_NOT_EXECUTABLE_MESSAGE : pendingBlocks.length ? blockedMessage(pendingBlocks) : null
+    // A rota do código aparece antes de abrir a mesa de uma filha de épico (OPE-289).
+    const routed = task.data?.epicId && task.data.project && task.data.taskType !== "plugin" ? { epicId: task.data.epicId, projectId: task.data.project.id } : null
+    const routeBlock = useStartRoute(routed?.epicId ?? null, routed ? [routed.projectId] : []).block
     const existing = refinementState.data?.refinement ?? null
     const blockInput = {
         agentic: agentic ?? null,
-        otherProject: otherProject ?? epicBlock,
+        otherProject: otherProject ?? epicBlock ?? routeBlock,
         upload: attachments.blockReason ?? null,
         refinement: refinementState.data
             ? { available: refinementState.data.availability.available, reason: refinementState.data.availability.reason, existing: existing ? { concluded: existing.concluded, running: existing.runState === "running", liveChat: existing.liveChat } : null }
@@ -105,7 +109,7 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
                 <p className="text-sm text-muted-foreground">
                     A mesa trabalha no diretório <span className="font-mono text-foreground">{central.config.sessionDirectory}</span>: refine a tarefa com o Agente Refinador ou comece direto pelo plano. Você revisa o plano antes de qualquer alteração no código.
                 </p>
-                {task.data?.epicId && task.data.project && task.data.taskType !== "plugin" && <EpicNextRoute epicId={task.data.epicId} projectId={task.data.project.id} className="text-muted-foreground" />}
+                {routed && <EpicNextRoute {...routed} className="text-muted-foreground" />}
                 {queueItem?.hold && (
                     <p role="status" className="text-xs text-muted-foreground">
                         {queueItem.hold.label}. {queueItem.hold.reason === "route_unavailable" ? "Corrija a branch nas configurações do épico." : "Você ainda pode abrir esta mesa à mão."}

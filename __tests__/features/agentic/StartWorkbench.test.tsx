@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { framerMotionMock } from '../../helpers/framer-motion'
 import { DEFAULT_AGENTIC_SETTINGS, defaultCentralConfig } from '@/features/agentic/schemas'
 
-const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refine: vi.fn(), useTaskDetail: vi.fn(), updateTask: vi.fn(), refinement: vi.fn(), adversarial: vi.fn(), queue: vi.fn() }))
+const mocks = vi.hoisted(() => ({ mutate: vi.fn(), refine: vi.fn(), useTaskDetail: vi.fn(), updateTask: vi.fn(), refinement: vi.fn(), adversarial: vi.fn(), queue: vi.fn(), integrations: vi.fn((): Record<string, unknown> => ({ data: undefined, isError: false, isFetching: true, refetch: () => undefined })) }))
 
 /** Modelos do catálogo do OpenCode (o popover usa a busca e a variante). */
 const MODELS = [
@@ -64,6 +64,8 @@ vi.mock('@/features/agentic/hooks/useAgentic', () => ({
 }))
 // Agente Refinador (OPE-137): disponível e sem refinamento, salvo quando o caso define outro estado.
 vi.mock('@/features/refinement/hooks/useRefinement', () => ({ useTaskRefinement: mocks.refinement, useRefinementRealtime: vi.fn() }))
+// Rota do código da filha de épico (OPE-289): a consulta de branches é do caso.
+vi.mock('@tanstack/react-query', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), useQuery: mocks.integrations }))
 // Agente Adversário (OPE-187): desligado salvo quando o caso define outro estado.
 vi.mock('@/features/adversarial-agent/hooks/useAdversarial', () => ({ useAdversarialSettings: mocks.adversarial }))
 vi.mock('@/features/tasks/hooks/useTasks', () => ({ useTaskDetail: mocks.useTaskDetail, useUpdateTask: () => ({ mutate: mocks.updateTask, isPending: false }) }))

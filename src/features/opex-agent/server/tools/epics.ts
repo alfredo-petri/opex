@@ -10,9 +10,9 @@ import { CENTRAL_PROBLEMS, INELIGIBLE_LABELS } from "@/features/epics/execution/
 import { updateEpicExecutionSchema } from "@/features/epics/execution/schemas"
 import type { EpicExecutionDto } from "@/features/epics/execution/types"
 import { routeText } from "@/features/agentic/git-route"
-import { INTEGRATION_CONFIRMATIONS, INTEGRATION_MODE_LABELS, INTEGRATION_MODES } from "@/features/epics/integration/constants"
-import { configureIntegrationSchema, integrationChoiceSchema } from "@/features/epics/integration/schemas"
-import type { EpicIntegrationsDto } from "@/features/epics/integration/types"
+import { INTEGRATION_MODE_LABELS, INTEGRATION_MODES, type IntegrationMode } from "@/features/epics/integration/constants"
+import { integrationChoiceSchema } from "@/features/epics/integration/schemas"
+import type { EpicIntegrationsDto, IntegrationPreviewDto } from "@/features/epics/integration/types"
 import { issueRefKey, parseBlockerKey, parseIssueRef, taskKey } from "@/features/epics/keys"
 import { convertEpicSchema, createEpicSchema, updateEpicSchema, type EpicChildInput, type EpicDependencyInput } from "@/features/epics/schemas"
 import { linkChildren, unlinkChildren } from "@/features/epics/server/children"
@@ -57,6 +57,30 @@ const closeInput = z.object({
 })
 
 const epicIdOf = async (ref: string) => (await resolveTask(ref)).id
+
+const branchChoiceShape = {
+    epic: epicRef,
+    projectId: epicProjectId,
+    mode: z.enum(INTEGRATION_MODES),
+    branch: z.string().optional().describe("Obrigatória em existing; em create, o padrão é a sugestão de get_epic"),
+}
+
+/** Prévia real da mudança, calculada agora no servidor. */
+async function previewBranch({ epic, projectId, mode, branch }: { epic: string; projectId: string; mode: IntegrationMode; branch?: string }) {
+    const epicId = await epicIdOf(epic)
+    const repo = (await getEpicIntegrations(epicId)).repos.find((item) => item.projectId === projectId)
+    if (!repo) throw new OpexToolError("Este projeto não faz parte do épico: veja os projectId em branches de get_epic.")
+    const choice = integrationChoiceSchema.parse(mode === "inherit" ? { mode } : { mode, branch: branch ?? (mode === "create" ? repo.suggestion : "") })
+    return { epicId, choice, preview: await previewIntegration(epicId, projectId, { choice, current: repo.integration?.id ?? null }) }
+}
+
+function assertPreviewed(preview: IntegrationPreviewDto, token: string): void {
+    if (preview.token !== token) throw new OpexToolError("O que a prévia mostrou mudou, ou o token não é desta escolha. Rode preview_epic_branch de novo.")
+}
+
+/** Card de confirmação: repositório, antes e depois, consequências e avisos que o dono aceita ao confirmar. */
+const branchSummary = (epic: string, { repo, current, route, consequences, confirmations }: IntegrationPreviewDto) =>
+    [`Mudar a branch do épico ${epic} em ${repo}.`, `Hoje: ${current.label}.`, `Próximas mesas: ${routeText(route)}.`, ...consequences, ...(confirmations.length ? [`Ao confirmar, você aceita: ${confirmations.map((item) => item.message).join(" ")}`] : [])].join(" ")
 
 const slimSummary = (epic: EpicSummaryDto) => ({ code: epic.code, title: epic.title, id: epic.id, status: epic.status, column: epic.columnKey, columnName: epic.columnName, progress: epic.progress, sync: epic.sync, concludedAt: epic.concludedAt })
 
@@ -460,6 +484,19 @@ const writeTools = [
         execute: async ({ epic, ...rest }, context) => executionResult(await epicIdOf(epic), (id) => configureEpicExecution(id, updateEpicExecutionSchema.parse(rest), context.actorId, "agente")),
     }),
     defineTool({
+        name: "preview_epic_branch",
+        group: "epics",
+        label: "Ver mudança na branch do épico",
+        risk: "read",
+        description:
+            "Mostra o que mudaria na branch de integração do épico num repositório, sem gravar nem criar nada: configuração atual, rota das próximas mesas, consequências, avisos e o que impede. mode: inherit (volta a usar a base e o destino da central), existing (usa uma branch que já existe) ou create (cria a branch no GitHub a partir do destino final da central). O token devolvido é exigido por configure_epic_branch.",
+        input: z.object(branchChoiceShape),
+        execute: async (input) => {
+            const { route, ...rest } = (await previewBranch(input)).preview
+            return { ...rest, route: routeText(route) }
+        },
+    }),
+    defineTool({
         name: "check_epic_branch",
         group: "epics",
         label: "Conferir branch do épico",
@@ -489,32 +526,21 @@ const confirmedTools = [
         label: "Configurar branch do épico",
         risk: "destructive",
         description:
-            "Escolhe a branch de integração do épico num repositório: base das próximas mesas e destino dos PRs delas. mode: inherit (volta a usar a base e o destino da central), existing (usa uma branch que já existe) ou create (cria a branch no GitHub a partir da base da central). Rode antes com preview=true para ver a rota, as consequências, o que impede e os avisos; aviso só é aceito em confirmations depois de o usuário concordar. Mesas abertas não mudam de destino e nenhuma branch é apagada.",
-        input: z.object({
-            epic: epicRef,
-            projectId: epicProjectId,
-            mode: z.enum(INTEGRATION_MODES),
-            branch: z.string().optional().describe("Obrigatória em existing; em create, o padrão é a sugestão de get_epic"),
-            confirmations: z.array(z.enum(INTEGRATION_CONFIRMATIONS)).optional().describe("Avisos da prévia que o usuário aceitou"),
-            preview: z.boolean().optional().describe("true = só mostra o que mudaria"),
-        }),
-        summarize: (input) =>
-            input.preview
-                ? `Ver o que mudaria na branch do épico ${input.epic}`
-                : input.mode === "inherit"
-                  ? `Voltar a usar a branch da central no épico ${input.epic}`
-                  : `${input.mode === "create" ? "Criar no GitHub e usar" : "Usar"} a branch ${input.branch ?? "sugerida"} no épico ${input.epic}${input.confirmations?.length ? ", aceitando os avisos da prévia" : ""}`,
-        execute: async ({ epic, projectId, mode, branch, confirmations, preview }, context) => {
-            const id = await epicIdOf(epic)
-            const repo = (await getEpicIntegrations(id)).repos.find((item) => item.projectId === projectId)
-            if (!repo) throw new OpexToolError("Este projeto não faz parte do épico: veja os projectId em branches de get_epic.")
-            const choice = integrationChoiceSchema.parse(mode === "inherit" ? { mode } : { mode, branch: branch ?? (mode === "create" ? repo.suggestion : "") })
-            const current = repo.integration?.id ?? null
-            if (preview) {
-                const { route, ...rest } = await previewIntegration(id, projectId, { choice, current })
-                return { preview: true, route: routeText(route), ...rest }
-            }
-            return { branches: slimBranches(await configureIntegration(id, projectId, configureIntegrationSchema.parse({ choice, current, confirmations }), context.actorId)) }
+            "Grava a branch de integração do épico num repositório: base das próximas mesas e destino dos PRs delas. Rode antes preview_epic_branch com os mesmos epic, projectId, mode e branch, e mande o token dela em preview. Os avisos são mostrados ao dono na confirmação e só ele aceita; se algo mudar depois da prévia, a gravação é recusada. Mesas abertas não mudam de destino e nenhuma branch é apagada.",
+        input: z.object({ ...branchChoiceShape, preview: z.string().min(1).max(64).describe("token devolvido por preview_epic_branch") }),
+        describeConfirmation: async (input) => {
+            const { preview } = await previewBranch(input)
+            assertPreviewed(preview, input.preview)
+            if (preview.blockers.length) throw new OpexToolError(preview.blockers.join(" "))
+            return branchSummary(input.epic, preview)
+        },
+        execute: async (input, context) => {
+            const { epicId, choice, preview } = await previewBranch(input)
+            assertPreviewed(preview, input.preview)
+            // O token cobre os avisos: os que valem agora são os que o dono leu no card. Sem card, ninguém os aceitou.
+            if (preview.confirmations.length && !context.confirmed) throw new OpexToolError(`Só o dono aceita estes avisos, na confirmação ou nas configurações do épico: ${preview.confirmations.map((item) => item.message).join(" ")}`)
+            const saved = await configureIntegration(epicId, input.projectId, { choice, current: preview.current.id, preview: input.preview, confirmations: preview.confirmations.map((item) => item.id) }, context.actorId)
+            return { branches: slimBranches(saved) }
         },
     }),
     defineTool({

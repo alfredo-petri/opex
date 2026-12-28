@@ -91,7 +91,7 @@ async function githubSend(path: string, options: GithubRequestOptions): Promise<
     } catch (error) {
         dbg.error(`${label}: sem resposta após ${Date.now() - startedAt} ms`, error)
         const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
-        throw new GithubError(timedOut ? "O GitHub não respondeu a tempo" : "Não foi possível conectar ao GitHub", "UNAVAILABLE")
+        throw new GithubError(timedOut ? "O GitHub não respondeu a tempo" : "Não foi possível conectar ao GitHub", "UNAVAILABLE", timedOut ? 408 : 0)
     }
     const rate = response.headers.get("x-ratelimit-remaining")
     const rateRemaining = rate === null ? null : Number(rate)

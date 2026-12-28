@@ -56,7 +56,8 @@ import {
 } from "../prompts"
 import {ciFailureState,ciFixDecision,type CiFailure} from '../ci'
 import {canApprove,verificationSettings,type Verification} from '../verification'
-import { applyRoute, isIsolated, protectedRefs, routeMismatch, routeText } from "../git-route"
+import { applyRoute, isIsolated, protectedRefs, prRouteProblem, routeText, workbenchRepo } from "../git-route"
+import { currentPrProblem } from "./pr-route"
 import { shellQuote } from "../preview-backup"
 import {validationPrompt,validationPermissions} from '../validation-policy'
 import { PLUGIN_BASE_BRANCH, PLUGIN_COMPILE_ATTEMPTS_MAX, PLUGIN_WORK_BRANCH, pluginTestsDecision } from "../plugin-flow"
@@ -298,7 +299,7 @@ async function loadAll(id: string): Promise<Loaded> {
     const { settings } = await loadAgenticSettings()
     config.git.verification=verificationSettings(config.git,settings.verification)
     if(config.git.verification.enabled && doc.kind!=='plugin')config.git.validateCommands=''
-    return { doc, config, columns: resolveCentralColumns(settings.columns, config.columns), ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId) }
+    return { doc, config, columns: resolveCentralColumns(settings.columns, config.columns), ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: workbenchRepo(doc.gitRoute, await repoForProject(central.projectId)) }
 }
 
 function contextOf({ doc, config, projectName, repo }: Loaded): WorkbenchContext {
@@ -317,19 +318,21 @@ function contextOf({ doc, config, projectName, repo }: Loaded): WorkbenchContext
 
 const isRouteRefusal = (error: unknown): error is DomainError => error instanceof DomainError && error.code === INTEGRATION_ERROR.unavailable
 
-/** Etapas que mudam o PR ou o mergeiam: o destino dele é conferido no GitHub antes de cada uma. */
-const PR_BASE_STAGES: ReadonlySet<WorkbenchStage> = new Set(["merging_pr", "resolving_conflicts", "fixing_ci"])
+/** Etapas que publicam no PR ou o mergeiam: o PR é conferido no GitHub antes de cada uma. A prévia remota confere no próprio build. */
+const PR_STAGES: ReadonlySet<WorkbenchStage> = new Set(["opening_pr", "merging_pr", "resolving_conflicts", "fixing_ci"])
+
+/** O PR existente continua sendo o desta mesa (OPE-289): mesmo repositório, branch de origem e destino. */
+async function assertPrRoute(doc: IAgenticWorkbench): Promise<void> {
+    const problem = await currentPrProblem(doc)
+    if (problem) throw new DomainError(409, problem, INTEGRATION_ERROR.unavailable)
+}
 
 /** Antes de cada turno (OPE-289): a branch do épico continua íntegra e o PR ainda aponta para ela. A limpeza nunca espera por isso. */
 async function assertTurnRoute(loaded: Loaded, turn: TurnPlan): Promise<void> {
     const { doc } = loaded
     if (!doc.gitRoute || turn.attach || turn.stage === "finishing" || turn.stage === "deleting_pr_branch") return
     await assertWorkbenchRoute(doc, { implementing: turn.stage === "implementing" })
-    const repo = doc.pr && PR_BASE_STAGES.has(turn.stage) ? prRepoOf(doc.pr, loaded.repo?.repo) : null
-    if (!repo) return
-    const pull = await githubRequest<GithubPullMergeState>(`/repos/${repo}/pulls/${doc.pr!.number}`)
-    const mismatch = pull.merged ? null : routeMismatch(doc.gitRoute, pull.base?.ref)
-    if (mismatch) throw new DomainError(409, mismatch, INTEGRATION_ERROR.unavailable)
+    if (PR_STAGES.has(turn.stage)) await assertPrRoute(doc)
 }
 
 function assertAction(doc: IAgenticWorkbench, action: WorkbenchAction): void {
@@ -1551,6 +1554,8 @@ async function buildTurn(
         }
         const current = (await AgenticWorkbench.findById(id).select({ previewBuild: 1 }).lean())?.previewBuild ?? null
         let commands: { command: string; run: string }
+        // O script da prévia remota publica a branch, e isso atualiza um PR já aberto.
+        if (remote && resumeJob === null) await assertPrRoute(await loadWorkbench(id))
         const mode=await verifyDelivery(await loadAll(id),remote?current?.attempt??undefined:undefined)
         if (remote) {
             if (!current?.attempt || !current.statePath) throw new Error("Tentativa remota sem reserva")
@@ -2178,7 +2183,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
             // Destino errado: o PR fica guardado e nada automático age sobre ele. Sem resposta agora, a verificação do PR confere.
             if (doc.gitRoute && openedIn) {
                 const opened = await githubRequest<GithubPullMergeState>(`/repos/${openedIn}/pulls/${pr.number}`).catch(() => null)
-                const mismatch = routeMismatch(doc.gitRoute, opened?.base?.ref)
+                const mismatch = prRouteProblem(doc, pr.url, opened)
                 if (mismatch) notice("error", mismatch)
             }
             pumpQueue(doc)
@@ -2246,7 +2251,7 @@ async function afterTurn(client: OpencodeClient, loaded: Loaded, stage: Workbenc
                 throw new Error(refusal ? `${refusal} (${unconfirmed})` : `O merge do PR #${pr.number} não foi confirmado: ${unconfirmed}.`)
             }
             if (!pull.merged) {
-                const mismatch = routeMismatch(doc.gitRoute, pull.base?.ref)
+                const mismatch = prRouteProblem(doc, pr.url, pull)
                 if (mismatch) {
                     await setMergeRecheck(doc, false)
                     throw new Error(mismatch)
@@ -2356,7 +2361,7 @@ async function completeWorkbench(doc: IAgenticWorkbench): Promise<void> {
 /** Dados da conclusão para o Agente Mentor (nunca lança para a mesa: o chamador só loga). */
 async function notifyMentorDone(doc: IAgenticWorkbench, completedAt: Date): Promise<void> {
     const { doc: central } = await loadCentral(doc.centralId)
-    const repo = await repoForProject(central.projectId).catch(() => null)
+    const repo = workbenchRepo(doc.gitRoute, await repoForProject(central.projectId).catch(() => null))
     await (
         await adversaryModule()
     ).mentorOnDone({
@@ -2587,7 +2592,7 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
         publishWorkbenchEvent(id, { type: "notice", level: "info", message: `Modelos escolhidos na abertura: ${list}.` })
     }
     await applyStartEffects(id, task, columns)
-    const loaded: Loaded = { doc, config: applyRoute(config, doc.gitRoute), columns, ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: await repoForProject(central.projectId) }
+    const loaded: Loaded = { doc, config: applyRoute(config, doc.gitRoute), columns, ci: resolveCentralCi(settings.ci, config.git), projectName: central.projectName, projectId: central.projectId, repo: workbenchRepo(doc.gitRoute, await repoForProject(central.projectId)) }
     // Informações adicionais digitadas na abertura vão no primeiro prompt (junto da tarefa).
     const additionalInfo = text?.trim() || null
     await launchTurn(
@@ -3280,9 +3285,12 @@ async function discoverOpenPr(loaded: Loaded): Promise<IWorkbenchPr> {
     const branch = loaded.doc.branch
     if (!repo || !branch) throw new DomainError(409, "A mesa não tem um Pull Request aberto", "WORKBENCH_INVALID_STAGE")
     const owner = repo.split("/")[0]
-    const pulls = await githubRequest<{ number: number; html_url: string }[]>(`/repos/${repo}/pulls?state=open&per_page=5&head=${encodeURIComponent(`${owner}:${branch}`)}`)
-    const pull = pulls[0]
+    const pulls = await githubRequest<{ number: number; html_url: string; base?: { ref: string } | null; head?: { ref: string } | null }[]>(`/repos/${repo}/pulls?state=open&per_page=5&head=${encodeURIComponent(`${owner}:${branch}`)}`)
+    // A mesma branch pode ter mais de um PR: o da mesa é o que vai para o destino dela.
+    const pull = pulls.find((item) => !prRouteProblem(loaded.doc, item.html_url, item)) ?? pulls[0]
     if (!pull) throw new DomainError(409, `Nenhum Pull Request aberto da branch ${branch} no GitHub`, "WORKBENCH_INVALID_STAGE")
+    const problem = prRouteProblem(loaded.doc, pull.html_url, pull)
+    if (problem) throw new DomainError(409, problem, INTEGRATION_ERROR.unavailable)
     const current = loaded.doc.pr
     if (current && current.number === pull.number) return { ...current, url: pull.html_url, state: "open" }
     return { number: pull.number, url: pull.html_url, state: "open", mergedAt: null, mergeCommitSha: null, lastReviewId: 0, lastCommentId: 0, closedNotified: false, conflictBaseSha: null, conflictHeadSha: null }
@@ -3939,7 +3947,7 @@ export async function handleMergeRecheck(id: string, pull: GithubPullMergeState)
         return "waiting"
     }
     if (pr.state === "closed") await handlePrReopened(id)
-    const mismatch = routeMismatch(doc.gitRoute, pull.base?.ref)
+    const mismatch = prRouteProblem(doc, pr.url, pull)
     if (mismatch) {
         await setMergeRecheck(doc, false)
         publishWorkbenchEvent(id, { type: "notice", level: "warn", message: mismatch })

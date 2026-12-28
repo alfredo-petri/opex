@@ -53,6 +53,7 @@ import {
 } from "../fork-logic"
 import { applyModelOverride, asModelOverride, resolveAgent } from "../logic"
 import { branchNameFor, composeProjectFor, worktreePathFor, type WorkbenchContext } from "../prompts"
+import { workbenchRepo } from "../git-route"
 import type { CentralConfig, FormReplyInput, ModelOverrideInput, PermissionReplyInput } from "../schemas"
 import type { ForkDto, ModelChoiceDto, WorkbenchDto, WorkbenchEventPayload } from "../types"
 import { currentRunOwner } from "@/lib/process-id"
@@ -637,7 +638,7 @@ export async function openFork(workbenchId: string, text: string, options: { par
 
     const freshContext =
         session.origin === "fresh"
-            ? forkFreshContextPrompt(workbenchContext(workbench, config, central.projectName, (await repoForProject(central.projectId))?.repo ?? null), { stage: asStage(workbench.stage), plan: forkPlanOf(workbench), prUrl: workbench.pr?.url ?? null })
+            ? forkFreshContextPrompt(workbenchContext(workbench, config, central.projectName, workbenchRepo(workbench.gitRoute, await repoForProject(central.projectId))?.repo ?? null), { stage: asStage(workbench.stage), plan: forkPlanOf(workbench), prUrl: workbench.pr?.url ?? null })
             : null
     const prompt = forkFirstPrompt(text, freshContext)
     await recordAudit({ userId: actorId(), entidade: AGENTIC_AUDIT_FORK, entidadeId: id, acao: AcaoAuditoria.CRIAR, depois: { tarefa: workbench.taskCode, fork: number, origem: session.origin, modo: mode, somenteLeitura: locked, etapa: workbench.stage, ...(parent ? { forkPai: parent.number } : {}) } })

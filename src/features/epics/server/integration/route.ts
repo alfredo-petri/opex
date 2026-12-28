@@ -8,8 +8,10 @@ import { Project } from "@/lib/db/models/Project"
 import { telemetry } from "@/lib/telemetry/server"
 import { INTEGRATION_ERROR } from "../../integration/constants"
 import { activeIntegration, currentIntegration, integrationConflict, routeOf } from "../../integration/rules"
+import { confirmBlockers } from "../deliveries"
 import { publishEpicUpdated } from "../events"
-import { checkBranch, checkIntegration } from "./check"
+import { checkBranch, checkIntegration, type BranchCheck } from "./check"
+import { INVALID_REFERENCE, measurable } from "./telemetry"
 
 /**
  * Rota das mesas (OPE-289): calculada na abertura, conferida no GitHub e gravada junto com a mesa. Se a branch de
@@ -17,6 +19,9 @@ import { checkBranch, checkIntegration } from "./check"
  */
 
 const unavailable = (message: string) => new DomainError(409, message, INTEGRATION_ERROR.unavailable)
+
+/** Motivo da branch recusada, para a telemetria separar referência inválida de falha de consulta. */
+const refusalOf = (check: BranchCheck): unknown => (check.status === "missing" || check.status === "rewritten" ? INVALID_REFERENCE[check.status] : measurable(check.cause))
 
 interface RouteSource {
     epic: IEpic
@@ -52,21 +57,36 @@ export interface PreparedRoute {
     confirm: () => Promise<GitRoute | null>
 }
 
-/** Resolve e confere a rota antes de abrir a mesa. Consulta o GitHub: rode fora da trava. */
-export async function prepareRoute(taskId: string): Promise<PreparedRoute> {
-    const source = await readSource(taskId)
-    if (!source) return { route: null, confirm: async () => null }
-    const prepared = await telemetry.measure("epics.route.resolve", async () => {
+async function resolveChecked(source: RouteSource): Promise<GitRoute> {
+    const measured = telemetry.start("epics.route.resolve")
+    let refusal: unknown = null
+    try {
+        // Branch ainda em criação é espera, não erro.
+        if (currentIntegration(source.epic.integrations, source.projectId)?.state === "creating") measured.cancel()
         const { route, integration } = resolve(source, new Date())
         if (integration) {
             const check = await checkIntegration(source.epic.taskId, integration, source.epic.integrationChecks?.[integration.id])
             if (check.status !== "ok") {
+                refusal = refusalOf(check)
                 await publishEpicUpdated(source.epic.taskId, "sync")
                 throw unavailable(check.message!)
             }
         }
+        measured.ok()
         return route
-    })
+    } catch (error) {
+        measured.error(refusal ?? error)
+        throw error
+    }
+}
+
+/** Resolve e confere a rota antes de abrir a mesa. Consulta o GitHub: rode fora da trava. */
+export async function prepareRoute(taskId: string): Promise<PreparedRoute> {
+    // O portão, sob a trava, lê só o banco: as entregas de que ela depende são conferidas nas branches delas agora.
+    await confirmBlockers(taskId)
+    const source = await readSource(taskId)
+    if (!source) return { route: null, confirm: async () => null }
+    const prepared = await resolveChecked(source)
     return {
         route: prepared,
         confirm: async () => {

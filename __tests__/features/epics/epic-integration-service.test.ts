@@ -43,6 +43,7 @@ import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Ep
 // Carregado antes: dois `import()` simultâneos de um módulo simulado travam o Vitest.
 import '@/features/epics/server/execution/reconcile'
 import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
+import { prepareRoute } from '@/features/epics/server/integration/route'
 import { checkEpicIntegration, configureIntegration, getEpicIntegrations, listIntegrationBranches, previewIntegration } from '@/features/epics/server/integration/service'
 import { integrationScene, mergeOf, uniqueLock } from '../../helpers/epic-integration'
 
@@ -93,7 +94,7 @@ describe('criar a branch', () => {
     expect(integrations()).toHaveLength(0)
   })
 
-  it('cria a partir da base da central, guarda a origem, audita e acorda a fila', async () => {
+  it('cria a partir do destino final, guarda a origem, audita e acorda a fila', async () => {
     const dto = await create()
     expect(mocks.refs.head(REPO, BRANCH)).toBe('app-m2')
     expect(live()).toMatchObject({ projectId, repo: REPO, branch: BRANCH, finalBranch: 'main', origin: 'created', createdFrom: { ref: 'main', sha: 'app-m2' }, state: 'active', by: 'local' })
@@ -101,6 +102,16 @@ describe('criar a branch', () => {
     expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ entidadeId: epicId, antes: expect.objectContaining({ branch: 'herda da central' }), depois: expect.objectContaining({ branch: `${BRANCH} (destino final: main)`, criadaDe: 'main (app-m2)' }) }))
     await scene.settle()
     expect(mocks.queue).toHaveBeenCalledWith([childId])
+  })
+
+  it('com a base diferente do destino, sai do destino: nada que só está na base entra no épico', async () => {
+    mocks.models.central!.docs[0]!.config = { git: { baseBranch: 'develop', prTargetBranch: 'main' } }
+    mocks.refs.set(REPO, 'develop', ['app-m1', 'app-m2', 'so-da-develop'])
+    const preview = await previewIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null })
+    expect(preview).toMatchObject({ from: { ref: 'main', sha: 'app-m2' } })
+    await create()
+    expect(mocks.refs.head(REPO, BRANCH)).toBe('app-m2')
+    expect(live()!.createdFrom).toMatchObject({ ref: 'main', sha: 'app-m2' })
   })
 
   it('nunca sobrescreve uma branch que já existe', async () => {
@@ -213,6 +224,35 @@ describe('trocar e remover', () => {
     mocks.refs.commit(REPO, 'epic/nova', 'entrega')
     await use('epic/nova', id)
     expect(live()!.branch).toBe('epic/nova')
+  })
+
+  it('a troca que o GitHub recusa mantém a branch anterior valendo, e as próximas mesas não voltam para a central', async () => {
+    await create()
+    const { id } = live()!
+    mocks.refs.failWhen((path, method) => {
+      if (method === 'POST' && path.endsWith('/git/refs')) mocks.refs.set(REPO, 'epic/nova', ['app-m1', 'alheio'])
+      return null
+    })
+    await expect(create('epic/nova', id)).rejects.toMatchObject({ code: 'EPIC_INTEGRATION_EXISTS' })
+    mocks.refs.failWhen(null)
+    expect(live()).toMatchObject({ id, branch: BRANCH, state: 'active' })
+    expect((await prepareRoute(childId)).route).toMatchObject({ mode: 'isolated', base: BRANCH, target: BRANCH })
+  })
+
+  it('a troca que dá certo aposenta a anterior na mesma gravação', async () => {
+    await create()
+    const { id } = live()!
+    await create('epic/nova', id)
+    expect(integrations().map((item) => [item.branch, item.state])).toEqual([[BRANCH, 'retired'], ['epic/nova', 'active']])
+  })
+
+  it('a prévia que ficou velha é recusada na gravação', async () => {
+    const choice = { mode: 'create' as const, branch: BRANCH }
+    const { token } = await previewIntegration(epicId, projectId, { choice, current: null })
+    mocks.models.central!.docs[0]!.config = { git: { baseBranch: 'develop', prTargetBranch: 'staging' } }
+    mocks.refs.set(REPO, 'staging', ['app-m1'])
+    await expect(configureIntegration(epicId, projectId, { choice, current: null, confirmations: [], preview: token }, 'local')).rejects.toMatchObject({ code: 'EPIC_INTEGRATION_CHANGED' })
+    expect(integrations()).toHaveLength(0)
   })
 
   it('o épico encerrado não muda de branch', async () => {

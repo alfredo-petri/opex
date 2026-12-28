@@ -50,7 +50,7 @@ vi.mock('@/features/github/client', async () => {
 })
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
-vi.mock('@/features/epics/server/deliveries', () => ({ recordWorkbenchMerge: mocks.recordMerge, refreshDeliveries: vi.fn(async () => undefined) }))
+vi.mock('@/features/epics/server/deliveries', () => ({ recordWorkbenchMerge: mocks.recordMerge, refreshDeliveries: vi.fn(async () => undefined), confirmBlockers: vi.fn(async () => undefined) }))
 vi.mock('@/features/refinement/server/service', () => ({ refinementSnapshot: vi.fn(async () => null), releaseRefinementSession: vi.fn(async () => undefined) }))
 vi.mock('@/lib/db/models/Agentic', async () => {
   const { memoryModel } = await import('../../helpers/memory-model')
@@ -242,6 +242,45 @@ describe('varredura do PR', () => {
     pull('main')
     await watchPullRequests()
     await vi.waitFor(() => expect(turns()[0]).toMatchObject({ stage: 'merging_pr' }))
+  })
+})
+
+describe('repositório e PR da mesa', () => {
+  it('o projeto que trocou de repositório não leva a mesa aberta junto', async () => {
+    mocks.repoForProject.mockResolvedValue({ repo: 'org/outro', repoUrl: 'https://github.com/org/outro' })
+    try {
+      await open({ stage: 'plan_review', pr: null })
+      await implement(String(bench()._id))
+      await vi.waitFor(() => expect(turns()).not.toHaveLength(0))
+      expect(turns()[0]!.text).not.toContain('org/outro')
+      expect(mocks.refs.calls.filter((call) => call.path.includes('org/outro'))).toEqual([])
+    } finally {
+      mocks.repoForProject.mockResolvedValue({ repo: REPO, repoUrl: `https://github.com/${REPO}` })
+    }
+  })
+
+  it.each([
+    ['outro destino', { base: { ref: 'main' } }, 'aponta para main'],
+    ['outra branch de origem', { head: { ref: 'feat/alheia', sha: 'h1' } }, 'sai da branch feat/alheia'],
+  ])('voltar à abertura do PR com %s não publica nem comenta', async (_, fields, message) => {
+    await open({ stage: 'opening_pr', runState: 'failed', lastStage: 'opening_pr', lastPrompt: { stage: 'opening_pr', text: 'abra' } })
+    pull(BRANCH, fields)
+    await expect(retry(String(bench()._id))).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE', message: expect.stringContaining(message) })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('PR de outro repositório também é recusado, sem consultar o repositório alheio', async () => {
+    await open({ stage: 'opening_pr', runState: 'failed', lastStage: 'opening_pr', lastPrompt: { stage: 'opening_pr', text: 'abra' }, pr: { number: 7, url: 'https://github.com/org/outro/pull/7', state: 'open', lastReviewId: 0, lastCommentId: 0, closedNotified: false } })
+    await expect(retry(String(bench()._id))).rejects.toMatchObject({ message: expect.stringContaining('org/outro') })
+    expect(mocks.refs.calls.filter((call) => call.path.includes('org/outro'))).toEqual([])
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
+  it('com o PR certo, a etapa segue', async () => {
+    await open({ stage: 'opening_pr', runState: 'failed', lastStage: 'opening_pr', lastPrompt: { stage: 'opening_pr', text: 'abra' } })
+    pull(BRANCH)
+    await retry(String(bench()._id))
+    await vi.waitFor(() => expect(turns()[0]).toMatchObject({ stage: 'opening_pr' }))
   })
 })
 

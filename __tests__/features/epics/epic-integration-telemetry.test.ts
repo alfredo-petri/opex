@@ -56,6 +56,9 @@ let a = ''
 let b = ''
 
 const create = () => configureIntegration(epicId, projectId, { choice: { mode: 'create', branch: BRANCH }, current: null, confirmations: [] }, 'local')
+interface Rollup { name?: string; operation?: string; outcome: string; errorType?: string; count: number }
+const nameOf = (item: Rollup) => String(item.name ?? item.operation)
+const own = () => (telemetry.drain().rollups as unknown as Rollup[]).filter((item) => /^epics\.(integration|route)\./.test(nameOf(item)))
 /** `operação → resultado → vezes`, só das operações novas. */
 const counts = () => {
   const { rollups } = telemetry.drain()
@@ -104,7 +107,30 @@ describe('telemetria da branch de integração', () => {
     await Promise.all([recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'x1')), recordWorkbenchMerge(b, mergeOf(REPO, 8, BRANCH, 'x2'))])
     await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'x1'))
     await refreshDeliveries([`task:${a}`, `task:${b}`])
-    expect(counts().result).toMatchObject({ 'epics.integration.first_merge:ok': 1, 'epics.integration.confirm:ok': 1 })
+    expect(counts().result).toEqual({ 'epics.integration.first_merge:ok': 1, 'epics.integration.confirm:cancelled': 2 })
+  })
+
+  it('cada conferência tem o próprio resultado: GitHub fora do ar é diferente de branch ausente', async () => {
+    await create()
+    await scene.settle()
+    mocks.refs.commit(REPO, BRANCH, 'x1', 'x2')
+    mocks.refs.commit(REPO, 'main', 'x1')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'x1'))
+    await recordWorkbenchMerge(b, mergeOf(REPO, 8, BRANCH, 'x2'))
+    const confirm = async () => {
+      telemetry.drain()
+      await refreshDeliveries([`task:${a}`, `task:${b}`])
+      return own().filter((item) => nameOf(item) === 'epics.integration.confirm').map(({ outcome, errorType, count }) => ({ outcome, errorType, count }))
+    }
+    expect(await confirm()).toEqual(expect.arrayContaining([expect.objectContaining({ outcome: 'ok', count: 1 }), expect.objectContaining({ outcome: 'cancelled', count: 1 })]))
+    mocks.refs.failWhen(() => ({ code: 'UNAVAILABLE', status: 503 }))
+    const offline = await confirm()
+    mocks.refs.failWhen(null)
+    mocks.refs.remove(REPO, BRANCH)
+    const missing = await confirm()
+    expect([...offline, ...missing].every((item) => item.outcome === 'error')).toBe(true)
+    expect(offline[0]!.errorType).toBeTruthy()
+    expect(missing[0]!.errorType).not.toBe(offline[0]!.errorType)
   })
 
   it('merge em outra branch não conta como primeira entrega', async () => {

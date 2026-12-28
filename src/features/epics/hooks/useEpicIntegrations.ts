@@ -20,6 +20,17 @@ export function useEpicIntegrations(epicId: string, enabled = true) {
     })
 }
 
+/**
+ * Rota mostrada antes de abrir mesas (OPE-289). `block` impede confirmar enquanto ela não aparece: `null` com a rota
+ * carregada, ou quando não há épico nem repositório do épico na abertura.
+ */
+export function useStartRoute(epicId: string | null, projectIds: readonly string[]) {
+    const needed = Boolean(epicId) && projectIds.length > 0
+    const query = useEpicIntegrations(epicId ?? "", needed)
+    const block = !needed || query.data ? null : query.isError ? "Não foi possível carregar de onde sai o código: tente de novo" : "Carregando de onde sai o código…"
+    return { repos: query.data?.repos.filter((repo) => projectIds.includes(repo.projectId)) ?? [], block, failed: needed && !query.data && query.isError, retrying: query.isFetching, retry: () => void query.refetch() }
+}
+
 const repoPath = (epicId: string, projectId: string) => `/epics/${epicId}/integrations/${projectId}`
 
 export function useIntegrationBranches(epicId: string, projectId: string, search: string, enabled: boolean) {

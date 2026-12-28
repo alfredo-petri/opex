@@ -16,6 +16,7 @@ vi.mock('@/lib/api', async (original) => ({ ...(await original<typeof import('@/
 import { CloseEpicDialog } from '@/features/epics/components/dialogs/CloseEpicDialog'
 import { EpicRouteList } from '@/features/epics/components/integration/CodeRoute'
 import { EpicIntegrationSection } from '@/features/epics/components/integration/EpicIntegrationSection'
+import { useStartRoute } from '@/features/epics/hooks/useEpicIntegrations'
 import type { EpicIntegrationsDto, EpicRepoIntegrationDto, IntegrationPreviewDto } from '@/features/epics/integration/types'
 import type { EpicSummaryDto } from '@/features/epics/types'
 
@@ -30,7 +31,7 @@ const repo = (patch: Partial<EpicRepoIntegrationDto> = {}): EpicRepoIntegrationD
 const configured = (patch: Partial<EpicRepoIntegrationDto> = {}) =>
   repo({ route: isolated, integration: { id: 'i1', branch: BRANCH, finalBranch: 'main', origin: 'created', createdFrom: null, state: 'active', by: 'local', at: '2026-12-01T10:00:00.000Z', check: { status: 'ok', message: null, checkedAt: '2026-12-01T10:00:00.000Z' }, unresolved: false }, ...patch })
 const data = (repos: EpicRepoIntegrationDto[], editable = true): EpicIntegrationsDto => ({ epicId: EPIC, editable, repos })
-const preview = (patch: Partial<IntegrationPreviewDto> = {}): IntegrationPreviewDto => ({ route: isolated, from: { ref: 'main', sha: 'a'.repeat(40) }, consequences: ['A branch será criada no GitHub.'], confirmations: [], blockers: [], ...patch })
+const preview = (patch: Partial<IntegrationPreviewDto> = {}): IntegrationPreviewDto => ({ repo: 'o/loja', current: { id: null, label: 'herda da central' }, token: 'visto', route: isolated, from: { ref: 'main', sha: 'a'.repeat(40) }, consequences: ['A branch será criada no GitHub.'], confirmations: [], blockers: [], ...patch })
 const reply = (body: unknown) => Promise.resolve({ data: { success: true, data: body } })
 
 const mount = (node: React.ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>)
@@ -57,7 +58,7 @@ describe('configuração por repositório', () => {
     expect(mocks.post).toHaveBeenCalledWith(`/epics/${EPIC}/integrations/p1`, { action: 'preview', choice, current: null })
     expect(mocks.put).not.toHaveBeenCalled()
     fireEvent.click(button('Criar branch'))
-    await waitFor(() => expect(mocks.put).toHaveBeenCalledWith(`/epics/${EPIC}/integrations/p1`, { choice, current: null, confirmations: [] }))
+    await waitFor(() => expect(mocks.put).toHaveBeenCalledWith(`/epics/${EPIC}/integrations/p1`, { choice, current: null, confirmations: [], preview: 'visto' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
@@ -72,6 +73,20 @@ describe('configuração por repositório', () => {
     fireEvent.click(accept)
     fireEvent.click(button('Criar branch'))
     await waitFor(() => expect(mocks.put.mock.calls[0]![1]).toMatchObject({ confirmations: ['shared'] }))
+  })
+
+  it('se algo mudou depois da prévia, mostra de novo e pede o aceite outra vez', async () => {
+    mocks.post.mockImplementationOnce(() => reply(preview())).mockImplementation(() => reply(preview({ token: 'novo', confirmations: [{ id: 'shared', message: 'A branch já é usada pelo épico OPE-9.' }] })))
+    mocks.put.mockImplementationOnce(() => Promise.reject(Object.assign(new Error('409'), { isAxiosError: true, response: { status: 409, data: { success: false, error: 'Mudou', code: 'EPIC_INTEGRATION_CHANGED' } } })))
+    mount(<EpicIntegrationSection epicId={EPIC} />)
+    await openDialog()
+    fireEvent.click(screen.getByRole('radio', { name: 'Criar branch' }))
+    fireEvent.click(button('Continuar'))
+    await screen.findByText('A branch será criada no GitHub.')
+    fireEvent.click(button('Criar branch'))
+    fireEvent.click(await screen.findByRole('checkbox'))
+    fireEvent.click(button('Criar branch'))
+    await waitFor(() => expect(mocks.put.mock.calls[1]?.[1]).toMatchObject({ confirmations: ['shared'], preview: 'novo' }))
   })
 
   it('impedimento aparece com o motivo e não deixa confirmar', async () => {
@@ -115,6 +130,36 @@ describe('configuração por repositório', () => {
 })
 
 describe('rota fora das configurações', () => {
+  function Start({ epicId, projectIds }: { epicId: string | null; projectIds: string[] }) {
+    const { block } = useStartRoute(epicId, projectIds)
+    return (
+      <>
+        {epicId && <EpicRouteList epicId={epicId} projectIds={projectIds} />}
+        <button disabled={Boolean(block)}>Iniciar</button>
+      </>
+    )
+  }
+
+  it('sem a rota na tela não dá para iniciar: carregando, com falha e depois de tentar de novo', async () => {
+    let fail: (error: Error) => void = () => undefined
+    mocks.get.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    mount(<Start epicId={EPIC} projectIds={['p1']} />)
+    expect(screen.getByRole('status', { name: 'Carregando de onde sai o código' })).toBeTruthy()
+    expect(button('Iniciar').disabled).toBe(true)
+    fail(new Error('rede'))
+    expect((await screen.findByRole('alert')).textContent).toContain('Não foi possível carregar de onde sai o código')
+    expect(button('Iniciar').disabled).toBe(true)
+    fireEvent.click(button('Tentar novamente'))
+    await screen.findByRole('list', { name: 'Branches usadas' })
+    expect(button('Iniciar').disabled).toBe(false)
+  })
+
+  it('sem épico não há rota a esperar', () => {
+    mount(<Start epicId={null} projectIds={['p1']} />)
+    expect(button('Iniciar').disabled).toBe(false)
+    expect(mocks.get).not.toHaveBeenCalled()
+  })
+
   it('antes de iniciar, lista só os repositórios que vão abrir mesa', async () => {
     mocks.get.mockImplementation(() => reply(data([configured(), repo({ projectId: 'p2', projectName: 'Painel' })])))
     mount(<EpicRouteList epicId={EPIC} projectIds={['p1']} />)
