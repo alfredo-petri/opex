@@ -186,9 +186,9 @@ export async function notifyDeliveriesChanged(keys: readonly string[], released:
 
 /** Consulta as entregas no GitHub e avisa quem dependia delas. Nunca lança: a falha fica gravada na entrega. */
 export async function refreshDeliveries(keys: readonly string[]): Promise<{ checked: number; failed: number }> {
-    const result = { checked: 0, failed: 0 }
     const subjects = await subjectsOf(keys)
-    if (!subjects.length) return result
+    if (!subjects.length) return { checked: 0, failed: 0 }
+    const failed = new Set<string>()
     const subjectKeys = subjects.map((subject) => subject.key)
     const before = await loadNodeStates(subjectKeys)
     // A mudança de projeto não pode substituir os PRs históricos por PRs homônimos do novo repositório.
@@ -209,22 +209,22 @@ export async function refreshDeliveries(keys: readonly string[]): Promise<{ chec
             const chunk = items.slice(start, start + BATCH)
             try {
                 await readBatch(repo, chunk)
-                result.checked += chunk.length
             } catch (error) {
                 logger.warn({ err: error, repo }, "[epics] Falha ao consultar as entregas no GitHub")
+                for (const { key } of chunk) failed.add(key)
                 for (const { key } of chunk) await TaskDelivery.updateOne({ key }, { $set: { error: errorMessage(error) } }, { upsert: true })
-                result.failed += chunk.length
             }
         }
     }
-    await refreshEvidence(subjectKeys)
+    // Sem a leitura das branches, a falta de prova não diz nada: conta como falha, e não como conferida.
+    for (const key of await refreshEvidence(subjectKeys)) failed.add(key)
     const after = await loadNodeStates(subjectKeys)
     const changed = subjectKeys.filter((key) => fingerprint(before.get(key)) !== fingerprint(after.get(key)))
     await notifyDeliveriesChanged(
         changed,
         changed.some((key) => after.get(key)?.proof.delivered || after.get(key)?.integrated?.delivered),
     )
-    return result
+    return { checked: subjects.length - failed.size, failed: failed.size }
 }
 
 /**

@@ -16,6 +16,7 @@ import type { TaskDto } from "@/features/tasks/types"
 import { epicObservabilityPath } from "@/features/observability/epic-path"
 import { MonitorCard } from "@/features/prognostic-agent/components/monitor/MonitorCard"
 import { prognosticNewRunPath } from "@/features/prognostic-agent/constants"
+import { closingColumnKey } from "../../closing"
 import { epicGraphPath } from "../../constants"
 import { useEpicDetail, useEpicMutations } from "../../hooks/useEpics"
 import { useSaveEpic } from "../../hooks/useSaveEpic"
@@ -23,6 +24,7 @@ import type { EpicDetailDto } from "../../types"
 import { CloseEpicDialog, type CloseEpicMode } from "../dialogs/CloseEpicDialog"
 import { EpicEditDialog, type EpicEditTab } from "../dialogs/EpicEditDialog"
 import { ReopenEpicDialog } from "../dialogs/ReopenEpicDialog"
+import { EpicPromotionCard } from "../promotion/EpicPromotionCard"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
 import { EpicStateBadges } from "../EpicStateBadges"
@@ -40,6 +42,7 @@ interface EpicPanelProps {
 /** Painel do épico na página da tarefa principal: progresso, GitHub, índice das tarefas e ciclo de vida. */
 export function EpicPanel({ epicId, columns, tasks }: EpicPanelProps) {
     const query = useEpicDetail(epicId)
+    const [closing, setClosing] = useState<CloseEpicMode | null>(null)
     if (query.isLoading)
         return (
             <Card>
@@ -60,24 +63,31 @@ export function EpicPanel({ epicId, columns, tasks }: EpicPanelProps) {
                 </CardContent>
             </Card>
         )
+    const { children, progress, status } = query.data
     return (
         <div className="space-y-4">
-            <EpicPanelContent epic={query.data} columns={columns} tasks={tasks} />
+            <EpicPanelContent epic={query.data} columns={columns} tasks={tasks} closing={closing} onClosing={setClosing} />
+            <EpicPromotionCard epicId={epicId} expected={children.some((child) => typeof child.integrated === "boolean")} onConclude={status === "active" && progress.complete ? () => setClosing("conclude") : null} />
             <MonitorCard epicId={epicId} archived={query.data.status === "archived"} linkCycles />
         </div>
     )
 }
 
-function EpicPanelContent({ epic, columns, tasks }: { epic: EpicDetailDto; columns: readonly BoardColumnView[]; tasks: readonly TaskDto[] }) {
+interface EpicPanelContentProps extends Omit<EpicPanelProps, "epicId"> {
+    epic: EpicDetailDto
+    closing: CloseEpicMode | null
+    onClosing: (mode: CloseEpicMode | null) => void
+}
+
+function EpicPanelContent({ epic, columns, tasks, closing, onClosing: setClosing }: EpicPanelContentProps) {
     const { conclude, archive, reopen, reconcile, sync, importIssues } = useEpicMutations(epic.id)
     const { save, pending: saving } = useSaveEpic(epic)
     const [reopening, setReopening] = useState<"resume" | "add" | null>(null)
     const [editing, setEditing] = useState<EpicEditTab | null>(null)
-    const [closing, setClosing] = useState<CloseEpicMode | null>(null)
     const { progress, status } = epic
     const active = status === "active"
     const integrated = epic.children.filter((child) => child.counted && child.integrated && !child.delivered).length
-    const remaining = tasks.filter((task) => task.columnId === epic.columnKey && task.id !== epic.id).length
+    const remaining = tasks.filter((task) => task.columnId === closingColumnKey(epic, columns) && task.id !== epic.id).length
     const waiting = !progress.total ? "O épico ainda não tem tarefas" : !progress.complete ? "Ainda há tarefas do épico em aberto" : null
 
     return (

@@ -3,6 +3,7 @@
 import { useTaskBoard } from "@/features/tasks/hooks/useTaskBoard"
 import { useTaskList } from "@/features/tasks/hooks/useTasks"
 import { apiErrorMessage } from "@/lib/api"
+import { closingColumnKey } from "../../closing"
 import { useEpicMutations } from "../../hooks/useEpics"
 import { useSaveEpic } from "../../hooks/useSaveEpic"
 import type { EpicSummaryDto } from "../../types"
@@ -47,7 +48,7 @@ export function EpicRootDialogs({ type, epic, onClose, onFailure }: EpicRootDial
             epic={epic}
             mode="conclude"
             columns={columns}
-            remaining={tasks.filter((task) => task.columnId === epic.columnKey && task.id !== epic.id).length}
+            remaining={tasks.filter((task) => task.columnId === closingColumnKey(epic, columns) && task.id !== epic.id).length}
             pending={conclude.isPending}
             onClose={onClose}
             onConfirm={(_mode, input) => conclude.mutate(input, { onSuccess: onClose, onError: (error) => onFailure(apiErrorMessage(error, "Não foi possível concluir o épico")) })}

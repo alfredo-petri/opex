@@ -6,6 +6,7 @@ import type { EpicSummaryDto } from "../types"
 const TONES: Record<DevelopmentState, string> = {
     planned: "border-border bg-muted text-muted-foreground",
     developing: "border-primary/40 bg-primary/10 text-foreground",
+    developed: "border-warning/40 bg-warning/10 text-warning",
     delivered: "border-success/40 bg-success/10 text-success",
     evolving: "border-info/40 bg-info/10 text-info",
     archived: "border-border bg-muted text-muted-foreground",

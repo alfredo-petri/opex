@@ -201,4 +201,17 @@ describe('rota fora das configurações', () => {
     mount(<CloseEpicDialog epic={epic} mode="conclude" columns={[]} remaining={0} pending={false} onConfirm={vi.fn()} onClose={vi.fn()} />)
     expect(screen.getByText(/2 entregas estão só na branch do épico/)).toBeTruthy()
   })
+
+  it('remoção da coluna interrompida: arquivar de novo ainda oferece removê-la, só enquanto ela está no quadro', () => {
+    const epic = { id: EPIC, code: 'OPE-1', title: 'Campanhas', columnName: 'Campanhas', columnKey: null, removingColumnKey: 'col-1', progress: { total: 2 } } as unknown as EpicSummaryDto
+    const onConfirm = vi.fn()
+    const dialog = (columns: string[]) => <CloseEpicDialog epic={epic} mode="archive" columns={columns.map((key) => ({ key, label: key, accent: '#808080', column: { key, name: key, icon: 'inbox' } })) as never} remaining={0} pending={false} onConfirm={onConfirm} onClose={vi.fn()} />
+    const { unmount } = mount(dialog(['done', 'col-1']))
+    fireEvent.click(screen.getByLabelText('Remover a coluna "Campanhas" do quadro'))
+    fireEvent.click(button('Arquivar épico'))
+    expect(onConfirm).toHaveBeenCalledWith('archive', { removeColumn: true, moveRemainingTo: null })
+    unmount()
+    mount(dialog(['done']))
+    expect(screen.queryByLabelText('Remover a coluna "Campanhas" do quadro')).toBeNull()
+  })
 })

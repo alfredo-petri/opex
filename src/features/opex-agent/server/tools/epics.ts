@@ -24,6 +24,9 @@ import { getEpicExecution } from "@/features/epics/server/execution/view"
 import { getEpicGraph } from "@/features/epics/server/graph-view"
 import { importEpicIssues } from "@/features/epics/server/import"
 import { checkEpicIntegration, configureIntegration, getEpicIntegrations, previewIntegration } from "@/features/epics/server/integration/service"
+import { getEpicPromotions } from "@/features/epics/server/promotion/view"
+import { PROMOTION_STAGE_LABELS } from "@/features/epics/promotion/constants"
+import type { EpicPromotionsDto } from "@/features/epics/promotion/types"
 import { getEpicModels, setEpicModel } from "@/features/epics/server/models"
 import { resumeOperation, startOperation } from "@/features/epics/server/operations"
 import { archiveEpic, concludeEpic, getEpic, listEpics, reopenEpic, updateEpic } from "@/features/epics/server/service"
@@ -170,11 +173,11 @@ async function linkResult(epicId: string, result: Awaited<ReturnType<typeof link
 
 async function executionResult(epicId: string, run: (epicId: string) => Promise<EpicExecutionDto>) {
     const execution = await run(epicId)
-    const [{ epic, nodes, divergences }, branches] = await Promise.all([getEpicGraph(epicId), getEpicIntegrations(epicId)])
+    const [{ epic, nodes, divergences }, branches, promotions] = await Promise.all([getEpicGraph(epicId), getEpicIntegrations(epicId), getEpicPromotions(epicId)])
     const { code, status, progress } = epic
     const codes = new Map(nodes.flatMap((node) => (node.task ? [[node.task.id, node.task.code] as const] : [])))
     // A mesma lista "Precisa de mim" da tela.
-    const attention = attentionItems({ nodes, tasks: execution.tasks, divergences: divergences.length })
+    const attention = attentionItems({ nodes, tasks: execution.tasks, divergences: divergences.length, promotions: promotions.readOnly ? [] : promotions.repos })
     return {
         epic: code,
         status,
@@ -192,6 +195,26 @@ async function executionResult(epicId: string, run: (epicId: string) => Promise<
         progress,
     }
 }
+
+const slimPromotions = ({ epicCode, readyToConclude, repos }: EpicPromotionsDto) => ({
+    epic: epicCode,
+    readyToConclude,
+    repos: repos.map((repo) => ({
+        project: repo.projectName,
+        repo: repo.repo,
+        from: repo.branch,
+        to: repo.target,
+        stage: PROMOTION_STAGE_LABELS[repo.stage],
+        ...(repo.pull ? { pr: repo.pull.url } : {}),
+        approved: repo.approval !== null,
+        ...(repo.merge ? { mergedAt: repo.merge.at } : {}),
+        tasks: repo.children.map(({ code, situation, reason, delivered }) => ({ code, situation, delivered, ...(reason ? { reason } : {}) })),
+        ...(repo.comparison ? { newCommits: repo.comparison.ahead, commitsWithoutTask: repo.comparison.extraCount } : {}),
+        ...(repo.impediments.length ? { missing: repo.impediments.map((item) => item.message) } : {}),
+        ...(repo.error ? { error: repo.error } : {}),
+        checkedAt: repo.checkedAt,
+    })),
+})
 
 const slimModels = ({ code, editable, roles }: EpicModelsDto) => ({
     epic: code,
@@ -352,6 +375,16 @@ const readTools = [
         description: "Como o épico está sendo conduzido: modo, limite em paralelo, estado (não iniciada, em execução, pausada), quantas tarefas estão executando, a ordem recomendada das próximas, por que cada uma das outras não pode começar e, em needsOwner, o que espera uma ação do dono (plano, pergunta, prévia, PR, falha...) com o link.",
         input: z.object({ epic: epicRef }),
         execute: async ({ epic }) => executionResult(await epicIdOf(epic), getEpicExecution),
+    }),
+    defineTool({
+        name: "get_epic_promotion",
+        group: "epics",
+        label: "Entrega final do épico",
+        risk: "read",
+        description:
+            "Como está a entrega final do épico em cada repositório que usa uma branch do épico: etapa, PR consolidado, tarefas incluídas, pendentes e de fora, aprovação do dono, o que falta para o merge e se cada tarefa já chegou ao destino final. Só leitura: abrir o PR, aprovar, fazer o merge e apagar a branch são ações do dono, na aba Entrega final do épico.",
+        input: z.object({ epic: epicRef }),
+        execute: async ({ epic }) => slimPromotions(await getEpicPromotions(await epicIdOf(epic))),
     }),
     defineTool({
         name: "get_epic_models",
