@@ -13,7 +13,7 @@ import { useBuildLogStream, type BuildLogSink } from "../../hooks/useBuilds"
 const SCROLLBACK = 50_000
 
 /** Log de um build no terminal (xterm), com busca. Ao vivo enquanto o build roda. */
-export function BuildLogPanel({ workbenchId, build, onRunUrl }: { workbenchId: string; build: WorkbenchBuildDto; onRunUrl?: (url: string | null) => void }) {
+export function BuildLogPanel({ workbenchId, build, onRunUrl, path }: { workbenchId: string; path?: string; build: WorkbenchBuildDto; onRunUrl?: (url: string | null) => void }) {
     const consoleRef = useRef<IntegrationConsoleHandle>(null)
     const sink = useMemo<BuildLogSink>(
         () => ({
@@ -25,7 +25,7 @@ export function BuildLogPanel({ workbenchId, build, onRunUrl }: { workbenchId: s
         }),
         [],
     )
-    const { view, connected, error, retry } = useBuildLogStream(workbenchId, build.id, sink)
+    const { view, connected, error, retry } = useBuildLogStream(workbenchId, build.id, sink, path)
     // GitHub Action: o link do run vem do servidor pelo stream (URLs no texto do log, como as da saída dos testes, não contam).
     const onRunUrlRef = useRef(onRunUrl)
     useEffect(() => {

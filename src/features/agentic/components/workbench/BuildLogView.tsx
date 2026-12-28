@@ -33,10 +33,10 @@ const when = (iso: string) => format(new Date(iso), "dd/MM HH:mm", { locale: ptB
  * Aba "Build (N)" da mesa: os builds da prévia (etapa "Subindo a prévia"), do mais recente ao mais
  * antigo, e o log do comando do selecionado (`docker compose` ou o script do GitHub Action) — ao vivo
  * enquanto o build roda.
- * `selectedId: null` = o build mais recente.
+ * `selectedId: null` = o build mais recente. `path`: origem dos builds quando o dono não é uma mesa.
  */
-export function BuildLogView({ workbenchId, selectedId, onSelect }: { workbenchId: string; selectedId: string | null; onSelect: (id: string) => void }) {
-    const query = useWorkbenchBuilds(workbenchId)
+export function BuildLogView({ workbenchId, selectedId, onSelect, path }: { workbenchId: string; selectedId: string | null; onSelect: (id: string) => void; path?: string }) {
+    const query = useWorkbenchBuilds(workbenchId, path)
     // Link do run do GitHub Action informado pelo stream do build selecionado (BuildLogPanel); vale só para esse build.
     const [runLink, setRunLink] = useState<{ buildId: string; url: string | null } | null>(null)
     const reportRunUrl = useCallback((buildId: string, url: string | null) => {
@@ -89,7 +89,7 @@ export function BuildLogView({ workbenchId, selectedId, onSelect }: { workbenchI
             </div>
             <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={selected.id} initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -8 }} transition={{ duration: 0.18 }} className="flex min-h-0 flex-1 flex-col">
-                    <BuildLogPanel workbenchId={workbenchId} build={selected} onRunUrl={(url) => reportRunUrl(selected.id, url)} />
+                    <BuildLogPanel workbenchId={workbenchId} path={path} build={selected} onRunUrl={(url) => reportRunUrl(selected.id, url)} />
                 </motion.div>
             </AnimatePresence>
         </div>

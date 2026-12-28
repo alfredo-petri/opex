@@ -15,6 +15,7 @@ import type { GraphEdgeDto, GraphNodeDto } from "../../../graph/types"
 import type { EpicSummaryDto } from "../../../types"
 import { TaskExecutionNotice } from "../../execution/TaskExecutionNotice"
 import { EpicMetricsTab } from "../../metrics/EpicMetricsTab"
+import { BranchesSection } from "../../branches/BranchesSection"
 import { PromotionSection } from "../../promotion/PromotionSection"
 import { UNFINISHED_CREATION } from "../DeliveryNode"
 import { StateLabel } from "../NodeShell"
@@ -52,7 +53,7 @@ export interface EpicGraphPanelProps {
 }
 
 /** A tarefa só do rascunho e a issue sem tarefa não têm mesa nem histórico para ler. */
-const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].tabs.filter((tab) => (tab !== "historico" && tab !== "saude") || (Boolean(node.task) && !readOnly)).filter((tab) => tab !== "desenvolvimento" || Boolean(node.task)).filter((tab) => (tab !== "metricas" && tab !== "entrega") || !readOnly)
+const tabsOf = (node: GraphNodeDto, readOnly: boolean) => NODE_KINDS[node.kind].tabs.filter((tab) => (tab !== "historico" && tab !== "saude") || (Boolean(node.task) && !readOnly)).filter((tab) => tab !== "desenvolvimento" || Boolean(node.task)).filter((tab) => (tab !== "metricas" && tab !== "entrega" && tab !== "branches") || !readOnly)
 
 function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, execution, onResumeCreation, attention, onTab, onAction, onMenu, onNavigate, onRemoveEdge, onAnalyze }: Omit<EpicGraphPanelProps, "onClose" | "mobile">) {
     const state = nodeStateOf(node)
@@ -121,6 +122,8 @@ function PanelBody({ node, epic, nodes, edges, actions, tab, editing, readOnly, 
                     <DependenciesTab node={node} nodes={nodes} edges={edges} editing={editing} onNavigate={onNavigate} onRemove={onRemoveEdge} onAdd={add} />
                 ) : current === "metricas" ? (
                     <EpicMetricsTab epicId={epic.id} />
+                ) : current === "branches" ? (
+                    <BranchesSection epicId={epic.id} />
                 ) : current === "entrega" ? (
                     <PromotionSection epicId={epic.id} onConclude={actions.some((action) => action.id === "conclude-epic") ? () => onAction(node.key, "conclude-epic") : null} />
                 ) : current === "desenvolvimento" ? (

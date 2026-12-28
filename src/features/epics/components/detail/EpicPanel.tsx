@@ -24,6 +24,7 @@ import type { EpicDetailDto } from "../../types"
 import { CloseEpicDialog, type CloseEpicMode } from "../dialogs/CloseEpicDialog"
 import { EpicEditDialog, type EpicEditTab } from "../dialogs/EpicEditDialog"
 import { ReopenEpicDialog } from "../dialogs/ReopenEpicDialog"
+import { EpicBranchesCard } from "../branches/EpicBranchesCard"
 import { EpicPromotionCard } from "../promotion/EpicPromotionCard"
 import { EpicCounters } from "../EpicCounters"
 import { EpicProgressBar } from "../EpicProgressBar"
@@ -64,10 +65,12 @@ export function EpicPanel({ epicId, columns, tasks }: EpicPanelProps) {
             </Card>
         )
     const { children, progress, status } = query.data
+    const integrated = children.some((child) => typeof child.integrated === "boolean")
     return (
         <div className="space-y-4">
             <EpicPanelContent epic={query.data} columns={columns} tasks={tasks} closing={closing} onClosing={setClosing} />
-            <EpicPromotionCard epicId={epicId} expected={children.some((child) => typeof child.integrated === "boolean")} onConclude={status === "active" && progress.complete ? () => setClosing("conclude") : null} />
+            <EpicBranchesCard epicId={epicId} expected={integrated} />
+            <EpicPromotionCard epicId={epicId} expected={integrated} onConclude={status === "active" && progress.complete ? () => setClosing("conclude") : null} />
             <MonitorCard epicId={epicId} archived={query.data.status === "archived"} linkCycles />
         </div>
     )
