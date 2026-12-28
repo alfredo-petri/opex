@@ -1,0 +1,148 @@
+import { posix } from "node:path"
+
+/**
+ * Isolamento do ambiente de teste do épico (OPE-290): compara a configuração final do Compose com a produção. Módulo
+ * puro. As mensagens levam nomes de variáveis, serviços e volumes, nunca valores.
+ */
+
+type Env = Record<string, string>
+
+interface ComposeVolume {
+    type?: string
+    source?: string
+}
+
+export interface IsolationConfig {
+    services?: Record<string, { container_name?: string; network_mode?: string; environment?: Record<string, unknown> | null; ports?: { published?: string | number }[]; volumes?: ComposeVolume[] }>
+    volumes?: Record<string, { name?: string; external?: unknown } | null>
+}
+
+export interface IsolationInput {
+    config: IsolationConfig
+    composeProject: string
+    worktreePath: string
+    port: number
+    /** O `.env` do worktree está fora do Git. */
+    envIgnored: boolean
+    /** Variáveis da produção, uma por origem; vazio = produção não encontrada. */
+    production: readonly Env[]
+    databaseKeys: readonly string[]
+    noDatabase: boolean
+    noProduction: boolean
+}
+
+export interface IsolationReport {
+    blockers: string[]
+    /** Nomes das variáveis de serviço com o mesmo valor da produção. */
+    shared: string[]
+}
+
+interface Database {
+    key: string
+    kind: string
+    host: string
+    name: string
+}
+
+const URI = /^(mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\//i
+const NAME_KEY = /^(?:.*_)?(?:DB|DATABASE)(?:_NAME)?$|^(?:.*_)?(?:POSTGRES|MYSQL|MARIADB|MONGO|MONGODB|PG)_?(?:DB|DATABASE)(?:_NAME)?$|^PGDATABASE$/i
+const SERVICE_KEY = /S3|MINIO|BUCKET|SMTP|MAIL|PUSHER|SOKETI|WEBHOOK|TOKEN|SECRET|PASSWORD|PASS$|KEY|ENDPOINT|URL|URI|HOST$|DSN/i
+
+const decode = (value: string) => {
+    try {
+        return decodeURIComponent(value)
+    } catch {
+        return value
+    }
+}
+
+/** Banco de uma URI. A lista de hosts do Mongo não cabe em `new URL`, daí a leitura manual. */
+function fromUri(key: string, value: string): Database | null {
+    const scheme = URI.exec(value)?.[1]?.toLowerCase()
+    if (!scheme) return null
+    const rest = value.slice(value.indexOf("://") + 3)
+    const [location = "", query = ""] = rest.split("?", 2)
+    const slash = location.indexOf("/", location.lastIndexOf("@") + 1)
+    const authority = slash < 0 ? location : location.slice(0, slash)
+    const host = authority.slice(authority.lastIndexOf("@") + 1).toLowerCase()
+    const path = slash < 0 ? "" : decode(location.slice(slash + 1)).toLowerCase()
+    if (/^(redis|valkey)/.test(scheme)) return { key, kind: "redis", host, name: path || new URLSearchParams(query).get("db") || "0" }
+    if (scheme === "sqlserver") return { key, kind: "sql", host, name: (/;\s*database=([^;]+)/i.exec(rest)?.[1] ?? path).toLowerCase() }
+    // Sem nome na URI, o driver do Mongo usa `test`.
+    if (scheme.startsWith("mongodb")) return { key, kind: "mongo", host, name: path || "test" }
+    return { key, kind: "sql", host, name: path }
+}
+
+export function databasesOf(env: Env, marked: readonly string[]): Database[] {
+    return Object.entries(env).flatMap(([key, raw]) => {
+        const value = raw.trim()
+        if (!value) return []
+        const uri = fromUri(key, value)
+        if (uri) return [uri]
+        return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "name", host: "", name: value.toLowerCase() }] : []
+    })
+}
+
+const isLoopback = (host: string) => /^(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(host)
+const withPort = (host: string) => (/:\d+$/.test(host) ? host : `${host}:6379`)
+
+function sameDatabase(a: Database, b: Database): boolean {
+    if ((a.kind === "redis") !== (b.kind === "redis")) return false
+    // O nome decide mesmo com outro host: `mongodb` e `localhost` podem ser o mesmo servidor.
+    if (a.kind !== "redis") return a.name === b.name
+    if (a.name !== b.name) return false
+    const [left, right] = [withPort(a.host), withPort(b.host)]
+    return left === right || ((isLoopback(left) || isLoopback(right)) && left.split(":").pop() === right.split(":").pop())
+}
+
+const textEnv = (environment: Record<string, unknown> | null | undefined): Env => Object.fromEntries(Object.entries(environment ?? {}).flatMap(([key, value]) => (value === null || value === undefined ? [] : [[key, String(value)]])))
+
+const inside = (path: string, root: string) => {
+    const clean = posix.normalize(path)
+    return clean === root || clean.startsWith(`${root}/`)
+}
+
+const unique = (items: string[]) => [...new Set(items)].sort()
+
+export function checkIsolation(input: IsolationInput): IsolationReport {
+    const { config, production, databaseKeys } = input
+    const blockers: string[] = []
+    const services = Object.entries(config.services ?? {})
+    if (!services.length) blockers.push("A configuração do Compose não tem serviços para publicar.")
+    if (!input.envIgnored) blockers.push("O .env não está no .gitignore do projeto: adicione-o antes de publicar, para as variáveis não irem para o Git.")
+
+    for (const [name, service] of services) {
+        if (service.container_name) blockers.push(`O serviço ${name} usa container_name fixo: remova-o do Compose para o ambiente não disputar o container com outro.`)
+        if (service.network_mode === "host") blockers.push(`O serviço ${name} usa a rede do host e abriria portas fora da reservada.`)
+        for (const port of service.ports ?? []) {
+            if (port.published !== undefined && String(port.published) !== "" && String(port.published) !== String(input.port)) blockers.push(`O serviço ${name} publica a porta ${port.published}, diferente da reservada (${input.port}). Use a variável de porta da central.`)
+        }
+        for (const volume of service.volumes ?? []) {
+            if (volume.type === "bind" && !inside(volume.source ?? "", posix.normalize(input.worktreePath))) blockers.push(`O serviço ${name} monta uma pasta do servidor fora do ambiente de teste.`)
+        }
+    }
+    for (const [key, volume] of Object.entries(config.volumes ?? {})) {
+        if (volume?.external) blockers.push(`O volume ${key} é externo e pode ser o da produção.`)
+        else if (volume?.name && volume.name !== `${input.composeProject}_${key}`) blockers.push(`O volume ${key} tem nome fixo e pode ser o da produção.`)
+    }
+
+    const environments = services.map(([, service]) => textEnv(service.environment))
+    const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
+    const live = production.flatMap((env) => databasesOf(env, databaseKeys))
+    const same = unique(databases.filter((item) => live.some((other) => sameDatabase(item, other))).map((item) => item.key))
+    if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome.`)
+    if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
+    if (!production.length) {
+        if (!input.noProduction) blockers.push('A configuração de produção não foi encontrada: vincule o projeto a um Ambiente ou marque "Este projeto não tem produção".')
+    } else if (databases.length && !live.length) blockers.push("O banco da produção não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
+
+    const databaseNames = new Set(databases.map((item) => item.key))
+    const shared = unique(
+        environments.flatMap((env) =>
+            Object.entries(env)
+                .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && production.some((other) => other[key] === value))
+                .map(([key]) => key),
+        ),
+    )
+    return { blockers: [...new Set(blockers)], shared }
+}

@@ -5,5 +5,6 @@
  */
 export async function ensureEpicIndexes(): Promise<void> {
     const { Epic, EpicOperation, TaskDelivery, TaskDependency, TaskRelationSync } = await import("@/lib/db/models/Epic")
-    await Promise.all([Epic.createIndexes(), TaskDependency.createIndexes(), TaskDelivery.createIndexes(), TaskRelationSync.createIndexes(), EpicOperation.createIndexes()])
+    const { EpicBranchSync, EpicEnvironment } = await import("@/lib/db/models/EpicBranches")
+    await Promise.all([Epic.createIndexes(), TaskDependency.createIndexes(), TaskDelivery.createIndexes(), TaskRelationSync.createIndexes(), EpicOperation.createIndexes(), EpicBranchSync.createIndexes(), EpicEnvironment.createIndexes()])
 }

@@ -35,7 +35,7 @@ import { recoverIntegrationWrite, withIntegrationWrite } from "./write"
 
 type CentralGit = { baseBranch: string; prTargetBranch: string; autoMerge: boolean }
 
-interface RepoContext {
+export interface RepoContext {
     epic: IEpic
     root: Pick<IDevTask, "code" | "title"> & { _id: unknown }
     projectId: string
@@ -103,7 +103,7 @@ export async function getEpicIntegrations(epicId: string): Promise<EpicIntegrati
     return { epicId, editable: epic.status === "active", repos: repos.sort((a, b) => a.projectName.localeCompare(b.projectName)) }
 }
 
-async function loadRepo(epicId: string, projectId: string): Promise<RepoContext> {
+export async function loadRepo(epicId: string, projectId: string): Promise<RepoContext> {
     const { epic, root } = await loadActiveEpic(epicId)
     const project = /^[a-f0-9]{24}$/i.test(projectId) ? await Project.findById(projectId).select({ name: 1, repo: 1 }).lean() : null
     const current = currentIntegration(epic.integrations, projectId)
