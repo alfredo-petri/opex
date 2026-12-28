@@ -1,5 +1,6 @@
 import { posix } from "node:path"
 import { parseEnvText } from "@/features/environments/env-import"
+import { selectsProduction, type ProductionNames } from "./file-connection"
 
 /**
  * Isolamento do ambiente de teste do épico (OPE-290): compara a configuração final do Compose com a produção. Módulo
@@ -202,8 +203,6 @@ function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationCon
 }
 
 const CONTENT_URI = /[a-z][a-z+]*:\/\/[^\s"'`<>]+/gi
-/** O que não diz o banco: usuário e servidor da conexão (`databasesOf` lê o resto) e endereços da web. */
-const NOT_A_NAME = /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\/[^\s"'`<>/?;]*|https?:\/\/[^\s"'`<>,;]+/gi
 
 interface FileText {
     label: string
@@ -215,12 +214,6 @@ const plainText = (text: string) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code:
 
 /** Conexões do arquivo: as linhas `CHAVE=valor` e as URIs em qualquer formato. */
 const fileEnvs = (text: string): Env[] => [Object.fromEntries(parseEnvText(text).entries.map((item) => [item.key, item.value])), ...(text.match(CONTENT_URI) ?? []).map((uri) => ({ uri }))]
-
-/** O nome sozinho também leva ao banco (`producao`, `"database": "producao"`). Índice do Redis não: o número aparece em qualquer texto. */
-function citesDatabase(text: string, known: readonly Database[]): boolean {
-    const words = new Set(text.replace(NOT_A_NAME, " ").toLowerCase().split(/[^\p{L}\p{N}_$.-]+/u).flatMap((word) => [word, word.replace(/^[.-]+|[.-]+$/g, "")]))
-    return known.some((item) => item.kind === "other" && /\D/.test(item.name) && words.has(item.name))
-}
 
 /** `secrets` e `configs` dos serviços: a conexão pode vir do arquivo, com a variável de banco apontando para o teste. */
 function composeFiles({ config, fileEnv, links, files }: IsolationInput, root: string): { blockers: string[]; texts: FileText[] } {
@@ -306,8 +299,10 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (unclear.length) blockers.push(`O índice do Redis em ${unclear.join(", ")} depende do cliente que lê a URL: informe-o só no caminho, como em redis://servidor:6379/1, sem ?db=.`)
     const same = keysWhere((item) => !item.ambiguous && isLive(item))
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
-    const cited = unique(files.texts.filter(({ label, text }) => !same.includes(label) && citesDatabase(text, known)).map((item) => item.label))
-    if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, entregue-o por uma variável do ambiente de teste.`)
+    const ofRedis = (item: Database) => item.kind === "redis" || /redis|valkey/i.test(item.key)
+    const names: ProductionNames = { databases: new Set(known.filter((item) => item.name && !ofRedis(item)).map((item) => item.name)), redisIndexes: new Set(known.filter(ofRedis).map((item) => item.name)), marked: databaseKeys }
+    const cited = unique(files.texts.filter(({ label, text }) => !same.includes(label) && selectsProduction(text, names)).map((item) => item.label))
+    if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, use um arquivo em JSON, YAML ou CHAVE=valor, em que o Opex distingue o campo do banco, ou uma variável do ambiente de teste.`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
     if (!production.length) {
         // Os arquivos não bastam: podem ter mudado depois que a produção subiu.

@@ -229,8 +229,10 @@ produção" marcado, e o banco dos arquivos continua proibido. As regras:
   pasta do ambiente serve, porque ela sai ao atualizar e ao encerrar, e o volume perderia os dados; memória só pelo `tmpfs` do serviço); volumes de um container de fora; `secrets` (inclusive os do build) ou `configs` de um serviço que vêm de arquivo fora do ambiente, de origem externa, de driver ou de
   variável que não está nas do teste, porque podem trazer a conexão da produção mesmo com a variável de banco certa; arquivo de `secrets` ou `configs` do próprio repositório (ou `content`
   de um config) com a conexão da produção: o texto é lido no servidor, do commit na revisão e do worktree antes do build, e bloqueia se uma URI ou
-  linha `CHAVE=valor` levar ao mesmo banco ou se o nome do banco da produção aparecer solto (JSON, YAML, `dbname=`), sem contar usuário e servidor
-  da URI nem endereços da web; arquivo que não dá para ler (pasta, binário, acima de 64 KB, fora do Git) também bloqueia, e a mensagem nunca traz o conteúdo; pasta do
+  linha `CHAVE=valor` levar ao mesmo banco ou se um campo que escolhe banco trouxer o nome do da produção, mesmo só com números (`branches/file-connection.ts`:
+  JSON, YAML, `.env`, INI, TOML e configuração de proxy do Nginx, Caddy, Apache e HAProxy). Contam o campo com nome de banco ou dentro de um, o `name` ao lado de
+  servidor ou usuário, o usuário de um Postgres sem nome de banco, a variável marcada, `dbname=` dentro de um valor, o endereço de conexão que o Opex não
+  lê e, no Redis, o índice. Não contam servidor, usuário, senha, endereço da web nem os outros campos (`server_name app;`). Em formato não reconhecido, basta o nome aparecer; arquivo que não dá para ler (pasta, binário, acima de 64 KB, fora do Git) também bloqueia, e a mensagem nunca traz o conteúdo; pasta do
   servidor fora do ambiente, inclusive por link simbólico do repositório, seguido até o destino final mesmo quando passa por outro link;
   `container_name` fixo; rede do host; porta diferente da reservada; `.env` no commit (arquivo, pasta ou link, mesmo quebrado) ou fora do
   `.gitignore`. Nos dois casos do `.env`, nada é gravado e o Compose nem é lido. A gravação cria um arquivo novo e troca o nome, sem seguir link.

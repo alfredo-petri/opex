@@ -286,6 +286,30 @@ describe('publicar', () => {
       expect(mocks.build).not.toHaveBeenCalled()
     })
 
+    it('banco de nome numérico num secret JSON bloqueia a revisão e, se mudar depois dela, o build', async () => {
+      const CITED = expect.stringContaining('O conteúdo de secret uri cita o nome do banco da produção')
+      const json = (database: string) => ({ '/srv/env/teste/uri': JSON.stringify({ host: 'mongodb', database }) })
+      deploy({ environment: { DATABASE_NAME: '123' } })
+      compose = own('/srv/env/teste/uri')
+      files = json('124')
+      await publish()
+      files = json('123')
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: CITED })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([CITED])
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('config de proxy que só repete o nome do banco da produção publica', async () => {
+      deploy({ environment: { DATABASE_NAME: 'app' } })
+      compose = { services: { app: { environment: { MONGODB_URI: SECRET }, configs: [{ source: 'proxy' }] } }, configs: { proxy: { file: '/srv/env/nginx.conf' } } }
+      files = { '/srv/env/nginx.conf': 'server {\n  server_name app;\n  location / { proxy_pass http://backend; }\n}\n' }
+      await publish()
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'running' })
+    })
+
     it('arquivo do próprio ambiente com a conexão de teste publica', async () => {
       compose = own('/srv/env/teste/uri')
       files = { '/srv/env/teste/uri': SECRET }

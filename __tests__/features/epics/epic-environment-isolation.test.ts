@@ -312,6 +312,72 @@ describe('secrets e configs', () => {
       expect(blockers[0]).not.toContain('segredo')
     })
 
+    it.each([
+      ['JSON', '{"host":"mongodb","database":"123"}'],
+      ['JSON com número', '{"host":"mongodb","database":123}'],
+      ['JSON sem dizer que é banco', '{"host":"mongodb","name":"123"}'],
+      ['JSON dentro de JSON', '{"config":"{\\"database\\":\\"123\\"}"}'],
+      ['YAML', 'mongo:\n  host: h\n  name: 123\n'],
+      ['lista de variáveis', 'env:\n  - name: DATABASE_NAME\n    value: 123\n'],
+      ['TOML', '[database]\nhost = "h"\nname = "123"\n'],
+      ['conexão do libpq', 'host=h dbname=123'],
+      ['só o nome', '123\n'],
+      ['formato que o Opex não conhece', 'h:5432:123:u:p'],
+    ])('nome de banco só com números é comparado como outro qualquer: %s', (_, text) => {
+      const production = [{ DATABASE_NAME: '123' }]
+      expect(content(text, { production })).toEqual([expect.stringContaining('cita o nome do banco da produção')])
+      expect(content(text.replace('123', '124'), { production })).toEqual([])
+    })
+
+    it('número igual ao nome do banco em campo que não escolhe banco passa', () => {
+      expect(content('{"port":123,"db":{"host":"123","port":123,"poolSize":123,"name":"teste"}}', { production: [{ DATABASE_NAME: '123' }] })).toEqual([])
+    })
+
+    it.each([
+      ['Nginx', 'server {\n  listen 80;\n  server_name app; # banco app\n  location / {\n    proxy_pass http://backend;\n    proxy_set_header Host app;\n  }\n}\n'],
+      ['Nginx numa linha', 'server { server_name app; location / { proxy_pass http://app; } }'],
+      ['Caddy', 'app {\n  reverse_proxy app:3000\n}\n'],
+      ['HAProxy', 'frontend web\n  bind *:80\n  default_backend app\nbackend app\n  server app app:3000 check\n'],
+      ['Traefik', 'http:\n  routers:\n    app:\n      rule: Host(`app`)\n      service: app\n'],
+      ['JSON', '{"title":"app","database":{"host":"app","user":"app","appName":"app","name":"app_teste"}}'],
+      ['serviços em YAML', 'services:\n  - name: app\n    host: app\n    port: 80\n'],
+      ['opções da conexão', '{"url":"mongodb://h/app_teste?authSource=app&appName=app","fila":"amqp://app:p@app/app"}'],
+      ['.env', 'APP_NAME=app\nDB_HOST=app\nDB_USER=app\nDB_NAME=app_teste\n'],
+    ])('nome do banco em campo que não escolhe banco passa: %s', (_, text) => {
+      expect(content(text)).toEqual([])
+    })
+
+    it.each([
+      ['Nginx que passa o banco adiante', 'server {\n  server_name site;\n  fastcgi_param DB_NAME app;\n  proxy_pass http://backend;\n}\n'],
+      ['Nginx com variável', 'server { server_name site; set $db_name "app"; proxy_pass http://backend; }'],
+      ['Lua no Nginx', 'server { server_name site; content_by_lua_block { db:connect{host="h",database="app"} } }'],
+      ['argumento', '{"command":["migrar","--database","app"]}'],
+      ['serviço com usuário e senha', '{"services":[{"host":"h","user":"u","password":"p","name":"app"}]}'],
+      ['usuário numa conexão do libpq', 'host=h user=app'],
+      ['tabela do TOML', 'db = { host = "h", name = "app" }'],
+      ['XML com dois-pontos', '<conexao nome="app" obs="a: b">\n'],
+      ['chave dentro de databases', '{"databases":{"app":{"host":"h"}}}'],
+      ['usuário do Postgres sem o nome do banco', '{"postgres":{"host":"h","user":"app"}}'],
+      ['driver do Go', 'DSN_LEITURA=u:p@tcp(h:3306)/app'],
+      ['esquema desconhecido num campo comum', '{"endereco":"postgresql+psycopg2://u:p@h/app"}'],
+      ['query de um endereço da web', '{"consulta":"http://clickhouse:8123/?database=app"}'],
+      ['arquivo dentro do arquivo', 'data:\n  app.ini: |\n    [mongo]\n    name=app\n'],
+      ['formato que o Opex não conhece', 'USE app;\nSELECT 1;\n'],
+    ])('campo que escolhe o banco da produção bloqueia: %s', (_, text) => {
+      expect(content(text)).toEqual([expect.stringContaining('cita o nome do banco da produção')])
+    })
+
+    it('arquivo grande sem espaços é lido sem travar', () => {
+      const started = performance.now()
+      expect(content(`CERTIFICADO=${'aB+9'.repeat(16_000)}`)).toEqual([])
+      expect(performance.now() - started).toBeLessThan(2_000)
+    })
+
+    it('variável marcada pelo dono escolhe o banco também no arquivo', () => {
+      expect(content('{"ACERVO":"app"}')).toEqual([])
+      expect(content('{"ACERVO":"app"}', { databaseKeys: ['ACERVO'] })).toEqual([expect.stringContaining('cita o nome do banco da produção')])
+    })
+
     it('usuário, servidor e endereço da web com o mesmo nome do banco não bloqueiam', () => {
       expect(content('url=mongodb://app:p@app:27017/app_teste\nsite=http://app:3000/app\nsenha=x9-app-2')).toEqual([])
     })
@@ -320,6 +386,8 @@ describe('secrets e configs', () => {
       const production = [{ REDIS_URL: 'redis://h/0', DATABASE_NAME: 'app' }]
       expect(content('redis://h:6379/0', { production })).toEqual([expect.stringContaining('Banco igual ao da produção em secret uri')])
       expect(content('redis://h:6379/1\ntentativas=0', { production })).toEqual([])
+      expect(content('{"redis":{"host":"h","db":0}}', { production })).toEqual([expect.stringContaining('secret uri')])
+      expect(content('{"redis":{"host":"h","db":1,"maxRetries":0},"porta":0}', { production })).toEqual([])
     })
 
     it('serviço do Postgres e arquivo que não pôde ser lido bloqueiam', () => {
