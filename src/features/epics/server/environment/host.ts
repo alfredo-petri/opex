@@ -16,7 +16,7 @@ import { runEnvHost } from "@/features/environments/server/settings"
 import { shellQuote } from "@/features/agentic/preview-backup"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import type { IEpicEnvironment } from "@/lib/db/models/EpicBranches"
-import { checkIsolation, composeEnvs, databasesOf, ENV_FILE_PROBLEM, type IsolationConfig, type IsolationReport } from "../../branches/isolation"
+import { checkIsolation, composeEnvs, databasesOf, ENV_FILE_PROBLEM, type IsolationConfig, type IsolationReport, type ProductionStack } from "../../branches/isolation"
 import { BRANCHES_ERROR, environmentBranch, environmentKey } from "../../branches/rules"
 import { ENV_SECRET, ENV_SECRET_MAX, environmentSecret, fillVariables, parseConfigOutput, reviewConfigCommand, worktreeConfigCommand, type EnvironmentPlan } from "./commands"
 import { decryptVariables } from "./variables"
@@ -94,8 +94,8 @@ export function planOf(context: HostContext, epicCode: string, projectId: string
 }
 
 interface Production {
-    /** O que está em uso: as variáveis dos containers. */
-    running: Record<string, string>[]
+    /** O que está em uso: as variáveis dos containers, por stack. */
+    running: ProductionStack[]
     /** O que os arquivos declaram: pode ter mudado depois que os containers subiram. */
     files: Record<string, string>[]
     blockers: string[]
@@ -106,6 +106,12 @@ const unreadable = (name: string) => `Não foi possível ler ${name} para compar
 async function readContainers(run: HostRunner, command: string): Promise<ContainerEnv[] | null> {
     const result = await run(command, READ_TIMEOUT_MS, { quiet: true, retryOnLost: true }).catch(() => null)
     return result?.exitCode === 0 && !result.truncated ? parseContainerEnvs(result.output) : null
+}
+
+/** O checkout pode ter mais de um Compose, e pastas diferentes podem gerar o mesmo nome de projeto. */
+function stacksOf(containers: readonly ContainerEnv[]): ProductionStack[] {
+    const stacks = Map.groupBy(containers, ({ project, workingDir }) => `${project} (${workingDir})`)
+    return [...stacks].map(([name, items]) => ({ name, envs: items.map((item) => item.env) }))
 }
 
 /** Produção do projeto: o checkout da central e os Ambientes implantados, no Compose em disco e nos containers. */
@@ -121,7 +127,7 @@ async function readProduction(projectId: string, databaseKeys: readonly string[]
     const checkout = directory.startsWith("~") ? null : await readContainers(run, checkoutContainerEnvsCommand(directory, context.config.worktreeRoot || `${directory}/worktrees`))
     if (!checkout) blockers.push(unreadable(`os containers de ${context.projectName}`))
     else if (checkout.length && hasDatabase(own) && !checkout.some((item) => hasDatabase(item.env))) blockers.push(`O .env de ${context.projectName} tem um banco que não aparece nos containers em execução, e não dá para confirmar qual eles usam. Passe a variável pelo Compose da produção e recrie os containers.`)
-    const running = (checkout ?? []).map((item) => item.env)
+    const running = stacksOf(checkout ?? [])
     const files = [own]
 
     const deployed = await Environment.find({ deployedOn: { $ne: null }, $or: [{ projectId }, { "source.kind": "central", "source.centralId": context.centralId }] }).lean<IEnvironment[]>()
@@ -142,8 +148,8 @@ async function readProduction(projectId: string, databaseKeys: readonly string[]
 
             const containers = await readContainers(server.run, containerEnvsCommand(target, label))
             if (!containers) throw new Error("containers")
-            running.push(...containers.map((item) => item.env))
-            if (!containers.length) blockers.push(`${env.name} consta como implantado, mas não tem containers, e não dá para confirmar o banco que ele usa. Levante o ambiente ou, se ele não existe mais, exclua-o em Ambientes.`)
+            if (containers.length) running.push({ name: env.name, envs: containers.map((item) => item.env) })
+            else blockers.push(`${env.name} consta como implantado, mas não tem containers, e não dá para confirmar o banco que ele usa. Levante o ambiente ou, se ele não existe mais, exclua-o em Ambientes.`)
             const unconfirmed = Object.entries(config.services ?? {}).filter(([service, value]) => {
                 const live = containers.filter((item) => item.service === service)
                 return live.length > 0 && composeEnvs({ services: { [service]: value } }).runtime.some(hasDatabase) && !live.every((item) => hasDatabase(item.env))
@@ -155,7 +161,7 @@ async function readProduction(projectId: string, databaseKeys: readonly string[]
                 const origin = await envServerAccess(env.pendingOrigin.serverId, toRunners())
                 const left = await readContainers(origin.run, containerEnvsCommand(origin.access.targets[env.pendingOrigin.runOn], label))
                 if (!left) throw new Error("origin")
-                running.push(...left.map((item) => item.env))
+                if (left.length) running.push({ name: `${env.name} (servidor de origem)`, envs: left.map((item) => item.env) })
             }
         } catch {
             blockers.push(unreadable(name))

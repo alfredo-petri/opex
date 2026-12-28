@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { checkIsolation, databasesOf, type IsolationConfig, type IsolationInput } from '@/features/epics/branches/isolation'
+import { checkIsolation, databasesOf, type IsolationConfig, type IsolationInput, type ProductionStack } from '@/features/epics/branches/isolation'
 
 /** Isolamento do ambiente de teste do épico (OPE-290): o que bloqueia e o que só avisa. */
 
 const PROD = { MONGODB_URI: 'mongodb://u:segredo@mongodb:27017/app?authSource=admin', S3_BUCKET: 'arquivos', PORT: '3000' }
 const config = (service: NonNullable<IsolationConfig['services']>[string] = {}, volumes?: IsolationConfig['volumes']): IsolationConfig => ({ services: { app: { ports: [{ published: '3170' }], ...service } }, volumes })
-const check = (fields: Partial<IsolationInput> = {}) =>
+/** `production`: os containers de um stack só. `stacks`: mais de um. */
+const check = ({ production = [PROD], stacks, ...fields }: Partial<Omit<IsolationInput, 'production'>> & { production?: ProductionStack['envs']; stacks?: ProductionStack[] } = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: [PROD], productionFiles: [],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: stacks ?? (production.length ? [{ name: 'app', envs: production }] : []), productionFiles: [],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -168,6 +169,19 @@ describe('banco', () => {
 
   it('"não usa banco" não libera um banco igual ao da produção', () => {
     expect(check({ fileEnv: { MONGODB_URI: PROD.MONGODB_URI }, noDatabase: true }).blockers).toHaveLength(1)
+  })
+
+  it('o banco reconhecido num stack não vale pelo que outro usa', () => {
+    const other = { name: 'monitoramento', envs: [{ MONGODB_URI: 'mongodb://h/metricas' }] }
+    const blockers = (envs: ProductionStack['envs']) => check({ stacks: [{ name: 'app (/srv/app)', envs }, other] }).blockers
+    expect(blockers([{ PATH: '/bin' }])).toEqual([expect.stringContaining('não foi reconhecido em app (/srv/app), e não dá')])
+    // No mesmo stack, basta um container mostrar o banco: o proxy ao lado não tem nenhum.
+    expect(blockers([{ PATH: '/bin' }, PROD])).toEqual([])
+    // A saída que a mensagem indica, com e sem banco.
+    expect(blockers([{ DATABASE_NAME: 'app_teste' }])[0]).toContain('Banco igual')
+    expect(blockers([{ DATABASE_NAME: 'nenhum' }])).toEqual([])
+    // Os bancos de todos os stacks continuam proibidos.
+    expect(check({ stacks: [{ name: 'app', envs: [PROD] }, { ...other, envs: [{ X: 'mongodb://h/app_teste' }] }] }).blockers[0]).toContain('Banco igual')
   })
 
   it('produção não encontrada ou sem banco reconhecido bloqueia', () => {

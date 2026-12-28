@@ -20,6 +20,13 @@ export interface IsolationConfig {
 /** Link simbólico do commit: caminho no worktree → destino final, também relativo a ele. `null` = sai do worktree. */
 export type WorktreeLinks = Readonly<Record<string, string | null>>
 
+/** Containers que sobem juntos: um projeto do Compose no checkout ou um Ambiente. */
+export interface ProductionStack {
+    name: string
+    /** Variáveis de cada container. */
+    envs: readonly Env[]
+}
+
 export interface IsolationInput {
     config: IsolationConfig
     /** O `.env` do ambiente: a imagem pode lê-lo sem passar pelo `environment` do Compose. */
@@ -28,8 +35,8 @@ export interface IsolationInput {
     worktreePath: string
     links: WorktreeLinks
     port: number
-    /** Variáveis dos containers da produção, uma por container. Vazio = produção não encontrada. */
-    production: readonly Env[]
+    /** Containers da produção. Cada stack precisa mostrar o próprio banco: o de um não vale pelo outro. Vazio = produção não encontrada. */
+    production: readonly ProductionStack[]
     /** O que os arquivos da produção declaram, inclusive `build.args`: entra na comparação, mas não diz qual banco ela usa em execução. */
     productionFiles: readonly Env[]
     databaseKeys: readonly string[]
@@ -209,8 +216,9 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     const environments = [input.fileEnv, ...runtime]
     const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
-    const live = production.flatMap((env) => databasesOf(env, databaseKeys))
-    const known = [...live, ...productionFiles.flatMap((env) => databasesOf(env, databaseKeys))]
+    const productionEnvs = [...production.flatMap((stack) => stack.envs), ...productionFiles]
+    const known = productionEnvs.flatMap((env) => databasesOf(env, databaseKeys))
+    const unconfirmed = production.filter((stack) => !stack.envs.some((env) => databasesOf(env, databaseKeys).length))
     const isLive = (item: Database) => !item.service && known.some((other) => !other.service && sameDatabase(item, other))
     const keysWhere = (test: (item: Database) => boolean) => unique([...databases.filter(test).map((item) => item.key), ...buildDatabases.filter(test).map((item) => `${item.key} (build.args do Compose)`)])
     const service = keysWhere((item) => item.service === true)
@@ -227,13 +235,13 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (!production.length) {
         // Os arquivos não bastam: podem ter mudado depois que a produção subiu.
         if (!input.noProduction) blockers.push('Nenhum container da produção foi encontrado, e não dá para confirmar o banco que ela usa: vincule a produção em Ambientes ou marque "Este projeto não tem produção".')
-    } else if ((databases.length || buildDatabases.length) && !live.length) blockers.push("O banco que a produção usa em execução não foi reconhecido, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco.")
+    } else if ((databases.length || buildDatabases.length) && unconfirmed.length) blockers.push(`O banco que a produção usa em execução não foi reconhecido em ${unconfirmed.map((stack) => stack.name).join(", ")}, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco ou declare o nome dele em DATABASE_NAME no Compose de lá e recrie os containers (sem banco, use DATABASE_NAME=nenhum).`)
 
     const databaseNames = new Set([...databases, ...buildDatabases].map((item) => item.key))
     const shared = unique(
         [...environments, ...buildArgs].flatMap((env) =>
             Object.entries(env)
-                .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && [...production, ...productionFiles].some((other) => other[key] === value))
+                .filter(([key, value]) => value.trim() && !databaseNames.has(key) && SERVICE_KEY.test(key) && productionEnvs.some((other) => other[key] === value))
                 .map(([key]) => key),
         ),
     )

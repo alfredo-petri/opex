@@ -210,7 +210,9 @@ produção. O banco **em uso** vem das variáveis dos containers (`containerEnvs
 projeto, os da origem de um mover que não terminou e os que o Compose subiu de qualquer pasta do checkout da central
 (`checkoutContainerEnvsCommand`, pelo caminho real e sem os worktrees; o arquivo do Compose da prévia não identifica a produção). O `.env` da central e, nos
 Ambientes, o `environment` e o `build.args` do Compose em disco também entram na comparação, mas não confirmam o banco em uso, porque podem ter
-mudado depois que o container subiu. Sem nenhum container, a produção não foi identificada: a publicação só segue com "Este projeto não tem
+mudado depois que o container subiu. **Cada stack** (projeto do Compose e pasta de onde subiu, no checkout; cada Ambiente) precisa mostrar o próprio
+banco em algum container: o de um não vale pelo outro. Banco que não passa por variável (arquivo montado, por exemplo) é declarado em
+`DATABASE_NAME` no Compose daquele stack; stack sem banco usa `DATABASE_NAME=nenhum`. Sem nenhum container, a produção não foi identificada: a publicação só segue com "Este projeto não tem
 produção" marcado, e o banco dos arquivos continua proibido. As regras:
 
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (no Redis, o mesmo índice, porque dois nomes de host podem ser o mesmo servidor), no `.env`,
@@ -219,7 +221,7 @@ produção" marcado, e o banco dos arquivos continua proibido. As regras:
   do caminho; no Postgres sem nome de banco, vale o do usuário, como no libpq (URL ou `PGHOST` e `PGUSER` sem `PGDATABASE`); banco do
   Postgres que vem do arquivo de serviços (`PGSERVICE`, ou `?service=` numa URL sem nome de banco), no teste ou na produção, mesmo com
   outro banco reconhecido, porque o Opex não lê esse arquivo; banco que a
-  produção usa em execução não reconhecido, mesmo que o `build.args` dela tenha um; banco ou produção não reconhecidos,
+  produção usa em execução não reconhecido em algum stack, mesmo que o `build.args` dela ou outro stack tenha um; banco ou produção não reconhecidos,
   sem a pessoa marcar que não existem; produção ilegível, inclusive o Docker dela; Ambiente implantado sem containers; serviço com banco no
   Compose (ou no `.env` da central) que não aparece no container dele; volume externo ou de nome fixo; volume com `driver`
   próprio ou com qualquer `driver_opts`, inclusive `type: tmpfs` (com `o: bind`, o Linux ignora o tipo e monta a pasta do `device`; nem a

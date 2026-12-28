@@ -112,6 +112,9 @@ const CONTAINERS_END = "@@opex-containers-end"
 
 export interface ContainerEnv {
     service: string
+    /** Projeto do Compose e a pasta de onde ele subiu: juntos, dizem de qual stack o container é. */
+    project: string
+    workingDir: string
     env: Record<string, string>
 }
 
@@ -144,7 +147,8 @@ export function checkoutContainerEnvsCommand(directory: string, worktrees: strin
 }
 
 function inspectEnvs(cli: string): string {
-    const format = `${CONTAINER_MARK}[{{json (index .Config.Labels "${COMPOSE_LABELS.service}")}},{{json .Config.Env}}]`
+    const labelOf = (key: string) => `{{json (index .Config.Labels "${key}")}}`
+    const format = `${CONTAINER_MARK}[${labelOf(COMPOSE_LABELS.service)},{{json .Config.Env}},${labelOf(COMPOSE_LABELS.project)},${labelOf(COMPOSE_LABELS.workingDir)}]`
     return `{ [ -z "$ids" ] || printf '%s\\n' "$ids" | xargs ${cli} inspect --format ${quote(format)}; } && echo ${CONTAINERS_END}`
 }
 
@@ -156,8 +160,8 @@ export function parseContainerEnvs(output: string): ContainerEnv[] | null {
         return lines
             .filter((line) => line.startsWith(CONTAINER_MARK))
             .map((line) => {
-                const [service, vars] = JSON.parse(line.slice(CONTAINER_MARK.length)) as [string | null, string[] | null]
-                return { service: service ?? "", env: Object.fromEntries((vars ?? []).map((item) => [item.split("=", 1)[0]!, item.slice(item.indexOf("=") + 1)])) }
+                const [service, vars, project, workingDir] = JSON.parse(line.slice(CONTAINER_MARK.length)) as [string | null, string[] | null, string | null, string | null]
+                return { service: service ?? "", project: project ?? "", workingDir: workingDir ?? "", env: Object.fromEntries((vars ?? []).map((item) => [item.split("=", 1)[0]!, item.slice(item.indexOf("=") + 1)])) }
             })
     } catch {
         return null

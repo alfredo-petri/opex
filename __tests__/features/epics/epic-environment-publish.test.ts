@@ -115,8 +115,8 @@ const publish = async (ids = [projectId], acceptShared = false) => {
   return publishEnvironments(epicId, { projectIds: ids, token, acceptShared }, 'dono')
 }
 
-type Containers = { service: string; env: Record<string, string> }[]
-const containersOutput = (items: Containers) => [...items.map(({ service, env }) => `@@opex-container ${JSON.stringify([service, Object.entries(env).map(([key, value]) => `${key}=${value}`)])}`), '@@opex-containers-end'].join('\n')
+type Containers = { service: string; env: Record<string, string>; project?: string; dir?: string }[]
+const containersOutput = (items: Containers) => [...items.map(({ service, env, project = 'app', dir = '/srv/app' }) => `@@opex-container ${JSON.stringify([service, Object.entries(env).map(([key, value]) => `${key}=${value}`), project, dir])}`), '@@opex-containers-end'].join('\n')
 
 /** Produção implantada pelos Ambientes, com este serviço no Compose em disco e, se diferentes, estes containers no ar. */
 const deploy = async (service: Record<string, unknown>, containers: Containers | null = [{ service: 'app', env: (service.environment ?? {}) as Record<string, string> }], fields: Record<string, unknown> = {}) => {
@@ -361,6 +361,31 @@ describe('publicar', () => {
       expect(search.length).toBeGreaterThan(0)
       expect(search.every((command) => command.includes("cd '/srv/app' &&") && !command.includes('deploy'))).toBe(true)
       expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['outro projeto do Compose', { project: 'monitoramento', dir: '/srv/app/deploy/monitoramento' }],
+      ['outro projeto na mesma pasta', { project: 'metricas' }],
+      ['mesmo nome de projeto em outra pasta', { dir: '/srv/app/deploy/app' }],
+    ])('produção sem banco visível: o de outro stack do checkout não a confirma (%s)', async (_, stack) => {
+      // A produção lê `producao` de um arquivo montado; o `.env` da central já aponta para outro banco.
+      const hidden = [...app({ PATH: '/bin' }), { service: 'metricas', env: { MONGODB_URI: 'mongodb://mongodb:27017/metricas' }, ...stack }]
+      checkout = app({ MONGODB_URI: 'mongodb://mongodb:27017/outro' })
+      await saveVariables({ MONGODB_URI: 'mongodb://mongodb:27017/producao' })
+      await publish()
+      checkout = hidden
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('não foi reconhecido em app (/srv/app)') })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('não foi reconhecido em app (/srv/app)')])
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('Ambiente sem banco visível não é confirmado pelo banco dos containers do checkout', async () => {
+      await saveVariables({ DATABASE_URL: uri('producao') })
+      await deploy({})
+      checkout = app({ MONGODB_URI: 'mongodb://mongodb:27017/app' })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([expect.stringContaining('não foi reconhecido em Produção,')])
     })
 
     it('sem container nem Ambiente, o .env da central não vale como produção', async () => {

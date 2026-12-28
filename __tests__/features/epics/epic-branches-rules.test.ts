@@ -234,9 +234,9 @@ describe('comandos com Git de verdade', () => {
       const command = `${containerEnvsCommand({ machine: 'server', context: '' }, 'com.docker.compose.project=app')} || true`
       return parseContainerEnvs(execFileSync('bash', ['-c', command], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }))
     }
-    writeFileSync(join(root, 'saida'), '@@opex-container ["app",["URL=postgresql://h/x?a=b","VAZIA="]]\n@@opex-container ["",null]\n')
+    writeFileSync(join(root, 'saida'), '@@opex-container ["app",["URL=postgresql://h/x?a=b","VAZIA="],"loja","/srv/loja"]\n@@opex-container [null,null,null,null]\n')
     const inspect = `cat ${join(root, 'saida')}`
-    expect(read('echo a1; echo b2', inspect)).toEqual([{ service: 'app', env: { URL: 'postgresql://h/x?a=b', VAZIA: '' } }, { service: '', env: {} }])
+    expect(read('echo a1; echo b2', inspect)).toEqual([{ service: 'app', project: 'loja', workingDir: '/srv/loja', env: { URL: 'postgresql://h/x?a=b', VAZIA: '' } }, { service: '', project: '', workingDir: '', env: {} }])
     expect(read('true', inspect)).toEqual([])
     expect(read('exit 1', inspect)).toBeNull()
     expect(read('echo a1', `${inspect}; exit 1`)).toBeNull()
@@ -255,6 +255,9 @@ describe('comandos com Git de verdade', () => {
       const command = `${checkoutContainerEnvsCommand(directory, worktrees)} || true`
       return parseContainerEnvs(execFileSync(shell, ['-c', command], { env: { ...process.env, PATH: `${base}/bin:${process.env.PATH}` }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))?.map((item) => item.service)
     }
+    // Na ordem que o `parseContainerEnvs` lê: sem projeto e pasta, stacks diferentes virariam um só.
+    const label = (name: string) => `{{json (index .Config.Labels "com.docker.compose.${name}")}}`
+    expect(checkoutContainerEnvsCommand(app, base)).toContain(`[${label('service')},{{json .Config.Env}},${label('project')},${label('project.working_dir')}]`)
     const found = ['raiz', 'link', 'subpasta', 'removida']
     expect(read(app, join(app, 'worktrees'))).toEqual(found)
     expect(read(join(base, 'link'), join(base, 'link/worktrees'))).toEqual(found)
