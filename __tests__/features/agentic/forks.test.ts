@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   client: {
+    message: { list: vi.fn(async () => ({ data: [{ type: 'user', id: 'msg_anterior', time: { created: 100 } }] })) },
     session: {
       get: vi.fn(),
       fork: vi.fn(),
@@ -268,13 +269,35 @@ describe('modelos de fallback no fork', () => {
       await markLostFork(id)
       if (confirmed) mocks.probe.mockImplementationOnce(async (_id, since) => idle >= since
         ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
-      expect(await recoverFork(id)).toBe(confirmed ? 'nothing' : 'transient')
+      expect(await recoverFork(id)).toBe('nothing')
       if (confirmed) expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, idle + 1)
       else expect(mocks.probe).not.toHaveBeenCalled()
       expect(mocks.runTurn).toHaveBeenCalledOnce()
     } finally {
       mocks.publishAgentic.mockResolvedValue(undefined)
     }
+  })
+
+  it('retoma o fork pelo ID do fallback entregue após duas falhas de leitura', async () => {
+    mocks.client.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
+    mocks.forkFallbacks.value = [{ model: 'openai/gpt-5', variant: null }]
+    mocks.runTurn.mockResolvedValueOnce({ outcome: 'failed', failure: 'model', message: 'cota', costUsd: 0, durationMs: 1, text: '' })
+      .mockImplementationOnce(() => new Promise(() => {}))
+    const { id } = await openFork(await workbench(), 'Por que X?')
+    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(2))
+    const doc = fork(id)!
+    const messageId = mocks.runTurn.mock.calls[1]![1].messageId
+    expect(messageId).toMatch(/^msg_/)
+    expect(doc.attemptMessageId).toBe(messageId)
+    mocks.active.delete(id)
+    doc.runOwner = { id: 'processo-antigo', preview: false }
+    await markLostFork(id)
+    mocks.client.message.list.mockResolvedValueOnce({ data: [{ type: 'user', id: messageId, time: { created: 1234 } }] })
+    mocks.probe.mockResolvedValueOnce({ outcome: 'recovered', follow: true })
+    expect(await recoverFork(id)).toBe('resumed')
+    await settle(id)
+    expect(mocks.runTurn.mock.calls[2]![1]).toMatchObject({ attach: true, startedAt: 1234 })
+    expect(doc.runState).toBe('idle')
   })
 
   it('modelo falhou: a mensagem segue com o fallback do papel Fork da conversa (agente do Mode) e avisa', async () => {

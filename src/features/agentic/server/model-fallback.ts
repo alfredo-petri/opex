@@ -5,7 +5,7 @@ import { modelChain } from "../logic"
 import type { AgentConfig } from "../schemas"
 import { describeModel } from "./models"
 
-/** Limite exclusivo da resposta anterior no relógio do OpenCode. Sem prova, só a retomada fica indeterminada. */
+/** Sem horário anterior no OpenCode, a retomada confere o ID enviado com o prompt. */
 export async function nextAttemptStart(client: OpencodeClient, sessionId: string): Promise<number | null> {
     const read = async () => client.session.get({ sessionID: sessionId })
     const previous = await read().catch(() => read()).catch(() => null)

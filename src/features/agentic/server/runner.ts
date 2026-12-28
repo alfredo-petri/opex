@@ -19,6 +19,7 @@ export interface TurnRequest {
     title: string
     agent: AgentConfig
     text: string
+    messageId?: string
     timeoutMs: number
     /** Abortado = interromper (botão Parar, exclusão da mesa, desligamento). */
     signal: AbortSignal
@@ -55,6 +56,7 @@ export function runAgentTurn(client: OpencodeClient, request: TurnRequest, hooks
             title: request.title,
             agent: request.agent,
             text: request.text,
+            ...(request.messageId ? { messageId: request.messageId } : {}),
             timeoutMs: request.timeoutMs,
             signal: request.signal,
             attach: request.attach,

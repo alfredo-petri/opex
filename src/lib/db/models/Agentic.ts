@@ -200,6 +200,7 @@ export interface IAgenticWorkbench {
     stepStartedAt?: Date | null
     /** Marco para a sessão; ausente em mesas antigas, null se a tentativa não puder ser confirmada. */
     attemptSince?: number | null
+    attemptMessageId?: string | null
     runOwner?: IRunOwner | null
     restart?: IRestartMark | null
     /** Etapa cuja rodada (Adversário ou Sentinela) já foi refeita depois de um reinício: refaz uma vez só. */
@@ -349,6 +350,7 @@ const AgenticWorkbenchSchema = new Schema<IAgenticWorkbench>(
         turnStartedAt: { type: Date, default: null },
         stepStartedAt: { type: Date, default: null },
         attemptSince: Number,
+        attemptMessageId: String,
         runOwner: { type: Schema.Types.Mixed, default: null },
         restart: { type: Schema.Types.Mixed, default: null },
         restartRedo: { type: Schema.Types.Mixed, default: null },
@@ -452,6 +454,7 @@ export interface IAgenticFork {
     modelOverride?: IModelOverride | null
     turnModel?: ITurnModel | null
     attemptSince?: number | null
+    attemptMessageId?: string | null
     /** Etapa da mesa quando o fork foi aberto. */
     forkedFromStage: string
     /** Resumo proposto para integração (em revisão enquanto `integrating`). */
@@ -496,6 +499,7 @@ const AgenticForkSchema = new Schema<IAgenticFork>(
         turnModel: { type: Schema.Types.Mixed, default: null },
         forkedFromStage: { type: String, required: true },
         attemptSince: Number,
+        attemptMessageId: String,
         summary: { type: String, default: null },
         integration: { type: Schema.Types.Mixed, default: null },
         lastPrompt: { type: Schema.Types.Mixed, default: null },

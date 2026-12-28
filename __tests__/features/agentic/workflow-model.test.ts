@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   probe: vi.fn(),
   idle: 0,
   sessionRead: vi.fn(),
+  messages: vi.fn(async () => ({ data: [{ type: 'user', id: 'msg_anterior', time: { created: 100 } }] })),
   prepareHub: vi.fn(),
   publish: vi.fn(),
   publishAgentic: vi.fn(async () => undefined),
@@ -32,6 +33,7 @@ vi.mock('@/lib/local-user', () => ({ getLocalUser: () => ({ id: 'local' }) }))
 vi.mock('@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client', () => ({
   runOpencodeShell: mocks.shell,
   getOpencodeClient: vi.fn(async () => ({
+    message: { list: mocks.messages },
     session: {
       get: async () => {
         await mocks.sessionRead()
@@ -363,12 +365,39 @@ describe('modelos de fallback na mesa', () => {
       await reconnect(wb._id)
       if (confirmed) expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, mocks.idle + 1)
       else expect(mocks.probe).not.toHaveBeenCalled()
-      expect(doc.reconnect).toMatchObject({ outcome: confirmed ? 'nothing' : 'transient' })
+      expect(doc.reconnect).toMatchObject({ outcome: 'nothing' })
+      if (!confirmed) expect(doc.reconnect).toMatchObject({ message: expect.stringContaining('Tentar novamente') })
       expect(mocks.runTurn).toHaveBeenCalledOnce()
     } finally {
       mocks.idle = 0
       mocks.publishAgentic.mockResolvedValue(undefined)
     }
+  })
+
+  it.each(['attached', 'recovered'])('retoma pelo ID do fallback enviado sem horário (%s)', async outcome => {
+    mocks.settings.mockResolvedValue({ settings: { ...settings, agents: { ...settings.agents, implementation: { ...settings.agents.implementation, fallbacks: [GPT] } } } })
+    const wb = await workbench()
+    const doc = model.docs[0]!
+    mocks.runTurn.mockImplementationOnce(async () => {
+      mocks.sessionRead.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
+      return { ...succeeded(''), outcome: 'failed', failure: 'model', message: 'cota' }
+    }).mockImplementationOnce(() => new Promise(() => {}))
+    await implement(wb._id)
+    await vi.waitFor(() => expect(mocks.runTurn).toHaveBeenCalledTimes(2))
+    const id = mocks.runTurn.mock.calls[1]![1].messageId
+    expect(id).toMatch(/^msg_/)
+    expect(doc).toMatchObject({ attemptMessageId: id, attemptSince: null })
+    doc.runState = 'interrupted'
+    mocks.messages.mockRejectedValueOnce(new Error('histórico indisponível'))
+    await reconnect(wb._id)
+    expect(doc.reconnect).toMatchObject({ outcome: 'transient' })
+    expect(mocks.probe).not.toHaveBeenCalled()
+    mocks.messages.mockResolvedValueOnce({ data: [{ type: 'user', id, time: { created: 1234 } }] })
+    mocks.probe.mockResolvedValueOnce({ outcome, follow: true })
+    await reconnect(wb._id)
+    await waitForStage('pr_open')
+    expect(mocks.probe).toHaveBeenCalledWith(doc.sessionId, 1234)
+    expect(mocks.runTurn.mock.calls[2]![1]).toMatchObject({ attach: true, agent: GPT, startedAt: 1234 })
   })
 
   it('modelo falhou no provedor: o mesmo turno segue com o fallback (mesmo agente) e avisa; o turno seguinte volta ao principal', async () => {

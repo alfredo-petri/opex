@@ -4,6 +4,7 @@ const SPEC = '## Especificação técnica\n\n- critério de aceite\n- localizaç
 
 const mocks = vi.hoisted(() => {
     const fakeClient = {
+        message: { list: vi.fn() },
         session: {
             get: vi.fn(async () => null),
             create: vi.fn(async ({ location }: { location: { directory: string } }) => ({ id: 'sess-1', location: { directory: location.directory } })),
@@ -148,7 +149,7 @@ beforeEach(() => {
     })
     mocks.updateOne.mockImplementation(async (_filter: unknown, update: { $set?: Record<string, unknown> }) => {
         if (mocks.doc && update.$set) Object.assign(mocks.doc, update.$set)
-        return { modifiedCount: 1 }
+        return { modifiedCount: 1, matchedCount: 1 }
     })
 })
 
@@ -312,6 +313,25 @@ describe('turno e conclusão', () => {
             turnModel: expect.objectContaining({ model: 'deepseek/flash', fallback: true, source: 'refiner' }),
         }) })
         expect(mocks.publishWorkbenchEvent).toHaveBeenCalledWith('c'.repeat(24), expect.objectContaining({ type: 'notice', message: expect.stringContaining('continuando com deepseek/flash') }))
+    })
+
+    it('retoma a consolidação enviada sem marco pelo ID confirmado no OpenCode', async () => {
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
+        mocks.run.mockResolvedValueOnce({ outcome: 'succeeded', text: 'Sem especificação', message: null, costUsd: 0, durationMs: 1 })
+            .mockImplementationOnce(() => new Promise(() => {}))
+            .mockResolvedValueOnce({ outcome: 'succeeded', text: SPEC, message: null, costUsd: 0, durationMs: 1 })
+        await startRefinement('t1')
+        await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2))
+        const id = mocks.run.mock.calls[1]![1].messageId
+        expect(id).toMatch(/^msg_/)
+        expect(mocks.doc?.attemptMessageId).toBe(id)
+        mocks.isActive.mockReturnValue(false)
+        mocks.doc = { ...mocks.doc, runState: 'interrupted' }
+        mocks.fakeClient.message.list.mockResolvedValueOnce({ data: [{ type: 'user', id, time: { created: 1234 } }] })
+        mocks.probe.mockResolvedValueOnce({ outcome: 'recovered', follow: true })
+        await reconnectRefinement('t1')
+        await vi.waitFor(() => expect(mocks.doc?.resolved).toBe(true))
+        expect(mocks.run.mock.calls[2]![1]).toMatchObject({ attach: true, startedAt: 1234 })
     })
 
     it('OPE-181: limite sem fallback: o refinamento falha com o motivo real', async () => {

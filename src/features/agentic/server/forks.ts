@@ -74,6 +74,7 @@ import { governingPlan, withWorkbenchContext } from "../workbench-context"
 import { syncWorkbenchContext } from "./workbench-context"
 import { describeModel, forkBaseAgent, forkModel, forkModelChoice, toModelChoice, validatedModelOverride } from "./models"
 import { fallbackNotice, nextAttemptStart, runWithFallback } from "./model-fallback"
+import { attemptId, probeAttempt } from "./attempt"
 import { deleteWorkbenchSession } from "./session-cleanup"
 import { agenticAvailability, loadAgenticSettings } from "./settings"
 import { getWorkbench, rebuildPreview, reopen, requestCorrection, revisePlan, submitPrFeedback } from "./workflow"
@@ -447,6 +448,7 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
         await publishFork(fork)
     }
     // Modelo/provedor falhou: segue com os modelos de fallback do papel Fork da conversa (só nesta mensagem).
+    let messageId: string | null = null
     const result = await measureModelTurn(
         { role: "fork", origin: attach ? (saved?.source ?? null) : source },
         () =>
@@ -456,7 +458,7 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
                 (attempt, prompt) =>
                     runAgentTurn(
                         client,
-                        { id, sessionId, stage: "fork", title: `Fork ${fork.number}`, agent: attempt, text: prompt, timeoutMs: TURN_TIMEOUT_MS, signal: controller.signal, consumption: { origin: AGENTIC_CONSUMPTION_ORIGIN, subject: fork.workbenchId }, files, providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY, ...(attach ? { attach, startedAt: fork.attemptSince ?? new Date(fork.turnStartedAt ?? 0).getTime() } : {}) },
+                        { id, sessionId, stage: "fork", title: `Fork ${fork.number}`, agent: attempt, text: prompt, timeoutMs: TURN_TIMEOUT_MS, signal: controller.signal, consumption: { origin: AGENTIC_CONSUMPTION_ORIGIN, subject: fork.workbenchId }, files, providerLimit: DEFAULT_PROVIDER_LIMIT_POLICY, ...(messageId ? { messageId } : {}), ...(attach ? { attach, startedAt: fork.attemptSince ?? new Date(fork.turnStartedAt ?? 0).getTime() } : {}) },
                         { ...turnHooks(fork), publish, onAttached: options.onAttached },
                     ),
                 {
@@ -467,7 +469,8 @@ async function executeForkTurn(id: string, input: string, controller: AbortContr
                     onSwitch: async (change) => {
                         const { agent, model, variant } = change.to
                         const attemptSince = await nextAttemptStart(client, sessionId)
-                        await AgenticFork.updateOne({ _id: id }, { $set: { attemptSince, turnModel: { stage: "fork", agent, model, variant, source, fallback: true } } })
+                        messageId = attemptId(attemptSince)
+                        await AgenticFork.updateOne({ _id: id }, { $set: { attemptSince, attemptMessageId: messageId, turnModel: { stage: "fork", agent, model, variant, source, fallback: true } } })
                         await publishFork(fork, true)
                         publish({ type: "notice", level: "warn", message: fallbackNotice(change) })
                         log.warn({ forkId: id, from: change.from.model, to: change.to.model, reason: change.reason }, `Fork ${fork.number} ${fork.taskCode}: modelo de fallback`)
@@ -845,8 +848,10 @@ export async function recoverFork(id: string): Promise<RestartOutcome> {
         return "nothing"
     }
     await assertForkReady(config)
-    if (fork.attemptSince === null) return "transient"
-    const probe = await probeReconnect(fork.sessionId, fork.attemptSince ?? new Date(fork.turnStartedAt ?? 0).getTime())
+    const probe = fork.attemptSince === null
+        ? await probeAttempt(fork.sessionId, fork.attemptMessageId, async since =>
+            (await AgenticFork.updateOne({ _id: fork._id, attemptSince: null, attemptMessageId: fork.attemptMessageId }, { $set: { attemptSince: since } })).matchedCount === 1)
+        : await probeReconnect(fork.sessionId, fork.attemptSince ?? new Date(fork.turnStartedAt ?? 0).getTime())
     if (!probe.follow) {
         if (probe.outcome !== "nothing") return "transient"
         await settleRestart(fork, `O Opex reiniciou durante o turno e não há o que retomar: ${probe.message ?? "o agente não está mais trabalhando"}.`)

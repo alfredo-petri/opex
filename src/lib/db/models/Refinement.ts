@@ -26,6 +26,7 @@ export interface ITaskRefinement {
     turnStartedAt: Date | null
     turnModel?: ITurnModel | null
     attemptSince?: number | null
+    attemptMessageId?: string | null
     /** Processo que acompanha o turno e a queda por reinício à espera da retomada (OPE-281). */
     runOwner?: IRunOwner | null
     restart?: IRestartMark | null
@@ -78,6 +79,7 @@ const TaskRefinementSchema = new Schema<ITaskRefinement>(
         turnStartedAt: { type: Date, default: null },
         turnModel: { type: Schema.Types.Mixed, default: null },
         attemptSince: Number,
+        attemptMessageId: String,
         runOwner: { type: Schema.Types.Mixed, default: null },
         restart: { type: Schema.Types.Mixed, default: null },
         stopRequestedAt: { type: Date, default: null },

@@ -23,6 +23,7 @@ import { requestRestartRecovery, restartRecoveryEnabled, runObserver, shareRecon
 import { currentRunOwner } from "@/lib/process-id"
 import { deliverLiveMessage, liveChatEnabled } from "@/features/agentic/server/live-chat"
 import { fallbackNotice, nextAttemptStart, runWithFallback } from "@/features/agentic/server/model-fallback"
+import { attemptId, probeAttempt } from "@/features/agentic/server/attempt"
 import { holdTurnAgent, releaseTurnAgent } from "@/features/agentic/server/turn-agent"
 import type { FormReplyInput, PermissionReplyInput } from "@/features/agentic/schemas"
 import type { ModelSourceDto, WorkbenchEventPayload } from "@/features/agentic/types"
@@ -489,10 +490,12 @@ async function executeTurn(id: string, text: string, controller: AbortController
         if (attempt > 0) next = await nextTurnAgent(doc.taskId)
         const agent = attachThisTurn && saved ? { ...next.agent, agent: saved.agent, model: saved.model, variant: saved.variant } : next.agent
         const origin = attachThisTurn ? (saved?.source ?? null) : next.origin
+        let messageId: string | null = null
         const recordRequest = async ({ agent, model, variant }: AgentConfig, fallback: boolean) => {
             const attemptSince = attempt > 0 || fallback ? await nextAttemptStart(client, sessionId) : Date.now()
             const turnModel = { stage: "refining", agent, model, variant, source: next.origin, fallback }
-            await TaskRefinement.updateOne({ _id: id }, { $set: { attemptSince, turnModel } })
+            messageId = attemptId(attemptSince)
+            await TaskRefinement.updateOne({ _id: id }, { $set: { attemptSince, attemptMessageId: messageId, turnModel } })
             await publishRefinement(doc.taskId)
             // A ponte de estado não publica quando a mesa continua em "running".
             const { link } = next
@@ -522,6 +525,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
                                 title: REFINEMENT_STAGE_LABEL,
                                 agent: turnAgent,
                                 text: body,
+                                ...(messageId ? { messageId } : {}),
                                 // Os anexos vão só na primeira mensagem (a retomada com o fallback já os tem na sessão).
                                 ...(attempt === 0 && tries++ === 0 && attachments.files.length ? { files: attachments.files } : {}),
                                 timeoutMs: TURN_TIMEOUT_MS,
@@ -567,7 +571,7 @@ async function executeTurn(id: string, text: string, controller: AbortController
         // Turno terminou sem a especificação: consolida automaticamente (sem novas perguntas), até o limite.
         if (attempt >= REFINEMENT_MAX_RECOVERY_ATTEMPTS) break
         log.warn({ refinementId: id, attempt }, `[refinement] ${doc.taskCode}: turno sem a especificação; consolidando`)
-        await TaskRefinement.updateOne({ _id: id }, { $set: { finalizing: true, turnModel: null, attemptSince: null, lastText: textOut, pendingForms: [], pendingPermissions: [] } })
+        await TaskRefinement.updateOne({ _id: id }, { $set: { finalizing: true, turnModel: null, attemptSince: null, attemptMessageId: null, lastText: textOut, pendingForms: [], pendingPermissions: [] } })
         await publishRefinement(doc.taskId)
         prompt = withProtocol(buildRefinementFinalizePrompt())
     }
@@ -618,7 +622,7 @@ async function launchTurn(id: string, text: string, options: LaunchOptions = {})
     try {
         // Turno novo começa um episódio novo: marca o início do turno e limpa a causa da parada e o
         // desfecho da reconexão anterior (o ciclo automático do cliente reinicia do zero).
-        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), attemptSince: null, turnModel: null, runOwner: currentRunOwner(), restart: null, stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
+        await TaskRefinement.updateOne({ _id: id }, { $set: { runState: "running", resolved: false, closedAt: null, queuedStart: null, finalizing: false, error: null, lastPrompt: { text }, heartbeatAt: new Date(), turnStartedAt: new Date(), attemptSince: null, attemptMessageId: null, turnModel: null, runOwner: currentRunOwner(), restart: null, stopRequestedAt: null, reconnect: null, pendingForms: [], pendingPermissions: [] } })
     } catch (error) {
         clearWorkbenchActive(id, controller)
         throw error
@@ -872,7 +876,12 @@ async function attemptReconnect(id: string, accepts: (doc: ITaskRefinement) => b
     if (!availability.available) throw new DomainError(409, availability.reason ?? "Refinar tarefa indisponível", "REFINEMENT_UNAVAILABLE")
     await prepareHub(id)
     const probe = doc.attemptSince === null
-        ? { outcome: "transient" as const, follow: false, message: "Não foi possível identificar a tentativa do Refinador." }
+        ? await probeAttempt(doc.sessionId, doc.attemptMessageId, async since => {
+            const write = await TaskRefinement.updateOne({ _id: doc._id, attemptSince: null, attemptMessageId: doc.attemptMessageId }, { $set: { attemptSince: since } })
+            if (write.matchedCount !== 1) return false
+            doc.attemptSince = since
+            return true
+        })
         : await probeReconnect(doc.sessionId, doc.attemptSince ?? new Date(doc.turnStartedAt ?? 0).getTime())
     await TaskRefinement.updateOne({ _id: doc._id }, { $set: { reconnect: { outcome: probe.outcome, message: probe.message, at: new Date() } } })
     if (!probe.follow) {
