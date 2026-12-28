@@ -100,7 +100,7 @@ export async function prepareRoute(taskId: string, expectedRoute?: string): Prom
 }
 
 /** Antes de cada turno de uma mesa isolada: a branch dela ainda existe com o mesmo histórico? */
-export async function assertWorkbenchRoute(doc: Pick<IAgenticWorkbench, "gitRoute"> & { _id: unknown }, { implementing = false, expectedHead = "" } = {}): Promise<void> {
+export async function assertWorkbenchRoute(doc: Pick<IAgenticWorkbench, "_id" | "gitRoute">, { implementing = false, expectedHead = "" } = {}): Promise<void> {
     const route = doc.gitRoute
     if (route?.mode !== "isolated") return
     assertIsolationSupported()

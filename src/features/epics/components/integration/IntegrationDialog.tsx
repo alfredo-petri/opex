@@ -51,6 +51,7 @@ export function IntegrationDialog({ epicId, repo, onClose }: { epicId: string; r
     const mode = form.watch("mode")
     const branch = form.watch("branch")
     const pending = preview.isPending || configure.isPending
+    const error = review ? configure.error : preview.error
     const unchanged = integration ? mode === "existing" && branch === integration.branch && integration.check?.status === "ok" && integration.state === "active" : mode === "inherit"
 
     const changeMode = (next: IntegrationMode) => {
@@ -135,9 +136,9 @@ export function IntegrationDialog({ epicId, repo, onClose }: { epicId: string; r
                                 </motion.div>
                             )}
                         </AnimatePresence>
-                        {(review ? configure.error : preview.error) && (
+                        {Boolean(error) && (
                             <p role="alert" className="mt-4 text-sm text-destructive">
-                                {apiErrorMessage(review ? configure.error : preview.error, "Não foi possível conferir a branch no GitHub")}
+                                {apiErrorMessage(error, "Não foi possível conferir a branch no GitHub")}
                             </p>
                         )}
                     </div>

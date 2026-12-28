@@ -1,4 +1,5 @@
 import { dbConnect } from "@/lib/db"
+import type { QueryFilter } from "mongoose"
 import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { NOT_OCCUPYING_STAGES } from "../constants"
 import { isolationBlocker } from "@/features/epics/server/integration/compatibility"
@@ -43,8 +44,8 @@ export async function occupiedSlots(centralId: string, excludeId?: string | null
 }
 
 /** Só as retomadas que este executor pode lançar têm prioridade sobre uma abertura. */
-export function resumeFilter(centralId: string) {
-    return { centralId, pendingTurn: { $ne: null }, ...(isolationBlocker() ? { "gitRoute.mode": { $ne: "isolated" } } : {}) }
+export function resumeFilter(centralId: string): QueryFilter<IAgenticWorkbench> {
+    return { centralId, pendingTurn: { $ne: null }, ...(isolationBlocker() ? { "gitRoute.mode": { $ne: "isolated" as const } } : {}) }
 }
 
 /** Retomadas aguardando vaga na central, na ordem de chegada (FIFO). */

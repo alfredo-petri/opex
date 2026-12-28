@@ -71,7 +71,7 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
         const delivery = deliveryOf.get(`task:${taskId}`)
         const active = activeIntegration(all, task.projectId)
         const repo = (active ?? all.at(-1))?.repo.toLowerCase()
-        const merged = delivery?.prs.filter((pr) => pr.state === "merged" && pr.mergeSha && (!repo || pr.repo.toLowerCase() === repo)) ?? []
+        const merged = (delivery?.prs ?? []).filter((pr) => pr.state === "merged" && pr.mergeSha && (!repo || pr.repo.toLowerCase() === repo))
         if (!delivery || !merged.length) return []
         if (!all.length) {
             // Sem integração atual, só o PR individual identificado na rota histórica pode provar a incorporação.

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { isValidObjectId, Types } from "mongoose"
+import { isValidObjectId, Types, type QueryFilter } from "mongoose"
 import { METRIC_EVENT, type MetricEventType } from "@/features/agent-metrics/constants"
 import { currentRunOwner } from "@/lib/process-id"
 import { DomainError } from "@/lib/api/route"
@@ -4319,7 +4319,7 @@ export async function handlePrAutoMerge(id: string, info: { baseBranch: string; 
         const checked = info.checked
         if (!checked || !checked.sha || !checked.baseSha || checked.number !== pr.number || checked.repo !== route.repo ||
             repoFromPrUrl(pr.url) !== route.repo || info.baseBranch !== route.target || route.target === route.finalTarget) return false
-        const eligible = { stage: "pr_open", runState: doc.runState, "pr.number": pr.number, "pr.state": "open", "pr.manualMergeRequired": { $ne: true }, "pr.pendingAdvanceFrom": pr.pendingAdvanceFrom ?? null, pendingTurn: null, deletionRequestedAt: null }
+        const eligible = { stage: "pr_open", runState: doc.runState, "pr.number": pr.number, "pr.state": "open", "pr.manualMergeRequired": { $ne: true }, "pr.pendingAdvanceFrom": pr.pendingAdvanceFrom ?? null, pendingTurn: null, deletionRequestedAt: null } satisfies QueryFilter<IAgenticWorkbench>
         const claim = await claimTurn(doc, eligible)
         try {
             const owned = { ...eligible, "turnClaim.id": claim, "gitRoute.target": route.target, "gitRoute.repo": route.repo }
