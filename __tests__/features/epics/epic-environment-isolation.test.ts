@@ -66,6 +66,28 @@ describe('banco', () => {
     expect(redis('redis://cache:6379/1', 'redis://redis:6379/0')).toBe(0)
   })
 
+  it.each([
+    ['caminho e query diferentes', 'redis://cache:6379/1?db=0'],
+    ['query sem caminho, que parte dos clientes ignora', 'redis://cache:6379?db=1'],
+    ['query repetida', 'redis://cache:6379/1?db=1&db=0'],
+    ['parâmetro database', 'redis://cache:6379/1?database=0'],
+    ['barra no meio do índice', 'redis://cache:6379/1/0'],
+  ])('Redis com índice que depende do cliente bloqueia: %s', (_, uri) => {
+    const live = { MONGODB_URI: PROD.MONGODB_URI, REDIS_URL: 'redis://redis:6379/0' }
+    const own = { MONGODB_URI: 'mongodb://h/teste' }
+    const { blockers } = check({ fileEnv: { ...own, REDIS_URL: uri }, production: [live] })
+    expect(blockers).toHaveLength(1)
+    expect(blockers[0]).toContain('REDIS_URL depende do cliente')
+    expect(check({ fileEnv: own, config: config({ build: { args: { REDIS_URL: uri } } }), production: [live] }).blockers.join()).toContain('REDIS_URL (build.args')
+  })
+
+  it('Redis com caminho e query iguais passa, e a produção ambígua conta por todos os índices', () => {
+    const redis = (own: string, live: string) => check({ fileEnv: { R: own }, production: [{ R: live }] }).blockers.length
+    expect(redis('redis://cache:6379/1?db=1&protocol=3#x', 'redis://redis:6379/0')).toBe(0)
+    for (const index of [0, 1]) expect(redis(`redis://cache:6379/${index}`, 'redis://redis:6379/1?db=0')).toBe(1)
+    expect(redis('redis://cache:6379/2', 'redis://redis:6379/1?db=0')).toBe(0)
+  })
+
   it('sem banco reconhecido, exige marcar a variável ou dizer que não usa', () => {
     expect(check({ fileEnv: { X: 'app' } }).blockers[0]).toContain('Nenhuma variável de banco')
     expect(check({ fileEnv: { X: 'app' }, noDatabase: true }).blockers).toEqual([])

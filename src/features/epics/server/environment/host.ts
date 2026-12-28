@@ -15,7 +15,7 @@ import { runEnvHost } from "@/features/environments/server/settings"
 import { shellQuote } from "@/features/agentic/preview-backup"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import type { IEpicEnvironment } from "@/lib/db/models/EpicBranches"
-import { checkIsolation, ENV_FILE_PROBLEM, type IsolationConfig, type IsolationReport } from "../../branches/isolation"
+import { checkIsolation, composeEnvs, ENV_FILE_PROBLEM, type IsolationConfig, type IsolationReport } from "../../branches/isolation"
 import { BRANCHES_ERROR, environmentBranch, environmentKey } from "../../branches/rules"
 import { ENV_SECRET, ENV_SECRET_MAX, environmentSecret, fillVariables, parseConfigOutput, reviewConfigCommand, worktreeConfigCommand, type EnvironmentPlan } from "./commands"
 import { decryptVariables } from "./variables"
@@ -92,10 +92,7 @@ export function planOf(context: HostContext, epicCode: string, projectId: string
     }
 }
 
-const environmentsOf = (config: IsolationConfig | null) =>
-    Object.values(config?.services ?? {}).map((service) => Object.fromEntries(Object.entries(service.environment ?? {}).flatMap(([key, value]) => (value === null || value === undefined ? [] : [[key, String(value)]]))))
-
-/** Variáveis da produção: do `.env` da central e dos Ambientes do projeto já implantados. */
+/** Variáveis da produção: do `.env` da central e dos Ambientes do projeto já implantados, ao rodar e no build. */
 async function readProduction(projectId: string, context: HostContext, run: HostRunner): Promise<{ envs: Record<string, string>[]; unreadable: string[] }> {
     const file = `${shellQuote(context.config.sessionDirectory)}/.env`
     const read = await run(`if [ -f ${file} ]; then cat ${file}; fi`, READ_TIMEOUT_MS, { quiet: true, retryOnLost: true })
@@ -109,7 +106,8 @@ async function readProduction(projectId: string, context: HostContext, run: Host
             const result = await server.run(configCommand(composePlanOf(env, server.settings), server.access.targets[env.deployedOn!.runOn]), READ_TIMEOUT_MS, { quiet: true })
             const start = result.output.search(/^\{/m)
             if (result.exitCode !== 0 || start < 0) throw new Error("config")
-            envs.push(...environmentsOf(JSON.parse(result.output.slice(start)) as IsolationConfig).filter((item) => Object.keys(item).length))
+            const { runtime, build } = composeEnvs(JSON.parse(result.output.slice(start)) as IsolationConfig)
+            envs.push(...[...runtime, ...build].filter((item) => Object.keys(item).length))
         } catch {
             unreadable.push(`o ambiente ${env.name}`)
         }

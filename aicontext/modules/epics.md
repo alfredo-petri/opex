@@ -206,10 +206,11 @@ para o banco da produção. O valor só sai pelo Visualizar (auditado como `REVE
 padrão do SSH do Servidor do Opex. Sem esse SSH configurado em Ambientes › Servidores, a publicação é bloqueada.
 
 **Isolamento** (`branches/isolation.ts`, puro), na revisão e de novo antes do build, comparando a configuração final do Compose com a
-produção (o `.env` da central e os Ambientes implantados do projeto):
+produção (o `.env` da central e, nos Ambientes implantados do projeto, o `environment` e o `build.args` do Compose):
 
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (no Redis, o mesmo índice, porque dois nomes de host podem ser o mesmo servidor), no `.env`,
-  no `environment` ou no `build.args` dos serviços (o Dockerfile pode usar o banco já no build); banco ou produção não reconhecidos,
+  no `environment` ou no `build.args` dos serviços (o Dockerfile pode usar o banco já no build); Redis
+  cujo índice depende do cliente que lê a URL (caminho e `?db=` diferentes, ou `?db=` sem caminho); banco ou produção não reconhecidos,
   sem a pessoa marcar que não existem; produção ilegível; volume externo ou de nome fixo; volume com `driver`
   próprio ou com qualquer `driver_opts`, inclusive `type: tmpfs` (com `o: bind`, o Linux ignora o tipo e monta a pasta do `device`; nem a
   pasta do ambiente serve, porque ela sai ao atualizar e ao encerrar, e o volume perderia os dados; memória só pelo `tmpfs` do serviço); volumes de um container de fora; pasta do

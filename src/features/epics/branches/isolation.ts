@@ -51,6 +51,8 @@ interface Database {
     key: string
     kind: "redis" | "other"
     name: string
+    /** O índice do Redis muda conforme o cliente que lê a URL. */
+    ambiguous?: boolean
 }
 
 const URI = /^(mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\//i
@@ -65,23 +67,33 @@ const decode = (value: string) => {
     }
 }
 
+/** Como os clientes leem um índice: `00`, `0/` e o ilegível são o 0, o padrão. O redis-py tira as barras; outros param nelas. */
+function redisIndexes(text: string): string[] {
+    const index = text.split("#")[0]!
+    const joined = index.replaceAll("/", "")
+    return [Number.parseInt(index, 10) || 0, /^\d+$/.test(joined) ? Number(joined) : 0].map(String)
+}
+
+/** Todo índice que algum cliente usaria: com caminho e `?db=`, uns seguem o caminho, outros a query, e há os que nem leem a query. */
+function redisDatabases(key: string, path: string, query: string): Database[] {
+    const params = new URLSearchParams(query)
+    const names = [...new Set([path, ...params.getAll("db"), ...params.getAll("database")].flatMap(redisIndexes))]
+    return names.map((name) => ({ key, kind: "redis", name, ambiguous: names.length > 1 }))
+}
+
 /** Banco de uma URI. A lista de hosts do Mongo não cabe em `new URL`, daí a leitura manual. */
-function fromUri(key: string, value: string): Database | null {
+function fromUri(key: string, value: string): Database[] | null {
     const scheme = URI.exec(value)?.[1]?.toLowerCase()
     if (!scheme) return null
     const rest = value.slice(value.indexOf("://") + 3)
     const [location = "", query = ""] = rest.split("?", 2)
     const slash = location.indexOf("/", location.lastIndexOf("@") + 1)
     const path = slash < 0 ? "" : decode(location.slice(slash + 1)).toLowerCase()
-    if (/^(redis|valkey)/.test(scheme)) {
-        const index = path || new URLSearchParams(query).get("db") || "0"
-        // Como os clientes leem: `00` e `0/` também são o índice 0. O ilegível conta como 0, o padrão.
-        return { key, kind: "redis", name: String(Number.parseInt(index, 10) || 0) }
-    }
-    if (scheme === "sqlserver") return { key, kind: "other", name: (/;\s*database=([^;]+)/i.exec(rest)?.[1] ?? path).toLowerCase() }
+    if (/^(redis|valkey)/.test(scheme)) return redisDatabases(key, path, query)
+    if (scheme === "sqlserver") return [{ key, kind: "other", name: (/;\s*database=([^;]+)/i.exec(rest)?.[1] ?? path).toLowerCase() }]
     // Sem nome na URI, o driver do Mongo usa `test`.
-    if (scheme.startsWith("mongodb")) return { key, kind: "other", name: path || "test" }
-    return { key, kind: "other", name: path }
+    if (scheme.startsWith("mongodb")) return [{ key, kind: "other", name: path || "test" }]
+    return [{ key, kind: "other", name: path }]
 }
 
 export function databasesOf(env: Env, marked: readonly string[]): Database[] {
@@ -89,7 +101,7 @@ export function databasesOf(env: Env, marked: readonly string[]): Database[] {
         const value = raw.trim()
         if (!value) return []
         const uri = fromUri(key, value)
-        if (uri) return [uri]
+        if (uri) return uri
         return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "other" as const, name: value.toLowerCase() }] : []
     })
 }
@@ -135,6 +147,12 @@ function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationCon
     return `O volume ${key} tem opções de montagem (driver_opts), que podem levar a uma pasta ou servidor: ele poderia usar os dados da produção, ou perder os do teste quando a pasta da versão sair. Use um volume comum do Docker ou, para dados em memória, o tmpfs do serviço.`
 }
 
+/** Variáveis de cada serviço ao rodar e ao construir: o Dockerfile pode usar o banco já no build, como numa migração. */
+export const composeEnvs = (config: IsolationConfig) => {
+    const services = Object.values(config.services ?? {})
+    return { runtime: services.map((service) => textEnv(service.environment)), build: services.map((service) => textEnv(service.build?.args)) }
+}
+
 const unique = (items: string[]) => [...new Set(items)].sort()
 
 export function checkIsolation(input: IsolationInput): IsolationReport {
@@ -161,14 +179,16 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
         if (problem) blockers.push(problem)
     }
 
-    const environments = [input.fileEnv, ...services.map(([, service]) => textEnv(service.environment))]
-    // O Dockerfile pode usar o banco já no build, como numa migração, antes de o container existir.
-    const buildArgs = services.map(([, service]) => textEnv(service.build?.args))
+    const { runtime, build: buildArgs } = composeEnvs(config)
+    const environments = [input.fileEnv, ...runtime]
     const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
     const live = production.flatMap((env) => databasesOf(env, databaseKeys))
     const isLive = (item: Database) => live.some((other) => sameDatabase(item, other))
-    const same = unique([...databases.filter(isLive).map((item) => item.key), ...buildDatabases.filter(isLive).map((item) => `${item.key} (build.args do Compose)`)])
+    const keysWhere = (test: (item: Database) => boolean) => unique([...databases.filter(test).map((item) => item.key), ...buildDatabases.filter(test).map((item) => `${item.key} (build.args do Compose)`)])
+    const unclear = keysWhere((item) => item.ambiguous === true)
+    if (unclear.length) blockers.push(`O índice do Redis em ${unclear.join(", ")} depende do cliente que lê a URL: informe-o só no caminho, como em redis://servidor:6379/1, sem ?db=.`)
+    const same = keysWhere((item) => !item.ambiguous && isLive(item))
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
     if (!production.length) {

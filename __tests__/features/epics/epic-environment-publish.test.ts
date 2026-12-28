@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FakeRefs } from '../../helpers/fake-refs'
 import type { MemoryModel } from '../../helpers/memory-model'
 
@@ -70,6 +70,9 @@ import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Ep
 import { EpicBranchSync, EpicEnvironment, type IEpicEnvironment } from '@/lib/db/models/EpicBranches'
 import { environmentRevision } from '@/features/epics/branches/rules'
 import { recordWorkbenchMerge } from '@/features/epics/server/deliveries'
+import { envServerAccess, type EnvServerAccess } from '@/features/environments/server/access'
+import { Environment } from '@/features/environments/server/models'
+import { composePlanOf } from '@/features/environments/server/service'
 import { publishEnvironments } from '@/features/epics/server/environment/publish'
 import { reviewPublish } from '@/features/epics/server/environment/review'
 import { activeOperations } from '@/features/epics/server/environment/state'
@@ -214,6 +217,45 @@ describe('publicar', () => {
     await settle()
     expect((await view()).environment).toMatchObject({ status: 'running' })
     expect(mocks.build).toHaveBeenCalledTimes(1)
+  })
+
+  it('Redis com caminho e query diferentes bloqueia a revisão e, se aparecer depois dela, a tentativa antes do build', async () => {
+    await publish()
+    compose = { services: { app: { environment: { REDIS_URL: 'redis://cache:6379/1?db=0' } } } }
+    await settle()
+    expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('REDIS_URL depende do cliente') })
+    expect(mocks.build).not.toHaveBeenCalled()
+    expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain('REDIS_URL depende do cliente')
+  })
+
+  describe('banco da produção só no build.args do Ambiente implantado', () => {
+    const MIGRATION = 'mongodb://mongodb:27017/migracao'
+    const own = { services: { app: { environment: { DATABASE_URL: SECRET }, build: { args: { DATABASE_URL: MIGRATION } } } } }
+    const store = Environment as unknown as MemoryModel
+
+    beforeEach(async () => {
+      await store.create({ projectId, name: 'Produção', deployedOn: { serverId: null, runOn: 'server', at: new Date() } })
+      const live = { services: { app: { environment: { DATABASE_URL: 'mongodb://mongodb:27017/app' }, build: { args: { DATABASE_URL: MIGRATION } } } } }
+      const access = { run: async () => ({ exitCode: 0, output: JSON.stringify(live) }), settings: {}, access: { targets: { server: { machine: 'server', context: '', builder: '' } } } }
+      vi.mocked(composePlanOf).mockReturnValue({ projectName: 'app', dir: '/srv/app', filesOn: 'server', composeFiles: ['docker-compose.yml'], services: [] })
+      vi.mocked(envServerAccess).mockResolvedValue(access as unknown as EnvServerAccess)
+    })
+    afterEach(() => void (store.docs.length = 0))
+
+    it('bloqueia a revisão', async () => {
+      compose = own
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers.join()).toContain('DATABASE_URL (build.args')
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('bloqueia a tentativa antes do build, se aparecer depois da revisão', async () => {
+      await publish()
+      compose = own
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: expect.stringContaining('DATABASE_URL (build.args') })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
   })
 
   it('serviço igual ao da produção pede aceite', async () => {
