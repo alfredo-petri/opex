@@ -388,7 +388,8 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   IA das tarefas não concluídas — ver `modules/ai.md`). O agendamento das internas é editável na tela; só não se
   removem.
 - Também são internas `agentic-queue-pump` (1 min — execução dos épicos, filas das centrais, fila global do build,
-  exclusões pendentes de sessões do OpenCode das mesas e dos refinamentos e jobs de build da prévia que ficaram no host), `ai-task-tags` (3 min),
+  exclusões pendentes de sessões do OpenCode das mesas e dos refinamentos, jobs de build da prévia que ficaram no host e ambientes de teste
+  dos épicos cujo processo caiu), `ai-task-tags` (3 min),
   `ai-task-tags-concluded` (60 min, **desligada por padrão**) e `task-attachments-cleanup` (30 min —
   remove uploads de anexo abandonados no storage e conclui remoções físicas pendentes; ver
   `modules/tasks.md`, "Anexos da tarefa") e `opex-files-cleanup` (60 min — remove do storage e do banco
@@ -402,7 +403,8 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   `command-code-usage-refresh` (5 min, ligada, OPE-190 — relê pela API da CLI do Command Code a conta de cada chave
   em uso e publica `command-code-usage-updated` só quando os percentuais ou os resets mudam; sem chave em uso, não
   chama a API; ver `modules/opencode-quota.md`, "Assinatura Command Code"), `epics-sync` (5 min, ligada, OPE-272 — reenvia
-  relações de épicos ao GitHub, detecta divergências e consulta entregas; ver `modules/epics.md`),
+  relações de épicos ao GitHub, detecta divergências, consulta entregas, termina sincronizações de branch abertas e vê se os ambientes de
+  teste ficaram desatualizados; ver `modules/epics.md`),
   `observability-rollup` (15 min, ligada, OPE-276 — guarda as horas fechadas do Prometheus antes que ele as apague e confere
   versões, entregas e fontes dos projetos; ver `modules/observability.md`), `prognostic-sweep` (1 min, ligada, OPE-277 — encerra
   análises paradas do Agente Prognóstico e remove os recursos temporários que sobraram; ver `modules/prognostic-agent.md`),

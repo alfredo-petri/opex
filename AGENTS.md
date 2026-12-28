@@ -295,6 +295,9 @@ sem pedido explícito.
 - Épicos e dependências (OPE-272): `epic-updated` (`{ epicId, change }`) em `private-app` ao criar, editar, trocar os modelos (`change: "models"`), vincular, concluir,
   reabrir, arquivar ou sincronizar um épico e a cada mudança da entrega final (`change: "promotion"`, OPE-291), e `task-dependencies-updated` (`{ taskIds }`) quando dependências, exceções ou
   provas de entrega mudam (ver `aicontext/modules/epics.md`).
+- Ambiente de teste do épico (OPE-290): `epic-environment-updated` (`{ epicId, environmentId, status }`) em `private-app` a cada etapa da
+  publicação, encerramento ou quando a branch avança; a sincronização da branch usa `epic-updated` (ver `aicontext/modules/epics.md`,
+  "Sincronização e ambiente de teste").
 - Execução de épicos (OPE-274): `epic-execution-updated` (`{ epicId, kind, key? }`) em `private-app` a cada decisão da execução
   (configurar, iniciar, pausar, retomar, encaminhar, abrir, retirar, liberar, falhar, terminar); `released`, `failed` e `completed`
   também viram aviso em qualquer tela (ver `aicontext/modules/epics.md`, "Execução").

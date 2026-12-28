@@ -32,6 +32,10 @@ fala com o Prometheus.
 | `epics.route.resolve` | Servidor | Base e destino de uma filha de épico ao abrir a mesa, com a conferência no GitHub | — |
 | `epics.integration.confirm` | Servidor | Conferência do commit de uma entrega na branch do épico ou no destino final, uma por consulta: `ok` = está lá, `cancelled` = ainda não, `error` = branch ausente ou GitHub sem resposta | — |
 | `epics.integration.first_merge` | Servidor | Primeira entrega em cada branch configurada, contada uma vez; o tempo não se aplica | — |
+| `epics.branches.compare` | Servidor | Comparação da branch do épico com o destino final, nos dois sentidos | — |
+| `epics.sync.run` | Servidor | Cada tentativa de sincronizar a branch do épico, direta ou ao concluir o PR; a espera pela pessoa no PR fica fora | — |
+| `epics.environment.publish` | Servidor | Cada tentativa de publicar o ambiente de teste, por repositório, da preparação à resposta da versão nova; `cancelled` = interrompida | — |
+| `epics.environment.stop` | Servidor | Encerramento do ambiente de teste de um épico | — |
 | `epics.promotion.compare` | Servidor | Comparação da branch do épico com o destino final | — |
 | `epics.promotion.open` | Servidor | Abertura, reuso ou reabertura do PR final de um repositório | — |
 | `epics.promotion.merge` | Servidor | Da confirmação do dono até o GitHub responder ao merge final | — |

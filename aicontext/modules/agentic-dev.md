@@ -119,7 +119,7 @@ caem nos padrões em `parseCentralConfig`). Abas (`?aba=`, "Descartar alteraçõ
   diretório da central confere `git rev-parse --show-toplevel`, `git ls-remote` das branches base e
   de destino, `gh auth status`, `docker compose version`, o arquivo do compose e a pasta dos
   worktrees; mais feature/OpenCode e o vínculo do repositório (aviso). Grava `lastTest`.
-- Excluir a central só sem mesas em andamento (apaga as concluídas e a saída delas e **arquiva o canal
+- Excluir a central só sem mesas em andamento e sem ambiente de teste de épico do projeto no servidor (OPE-290) (apaga as concluídas e a saída delas e **arquiva o canal
   das memórias da central** no Engramind — `archiveCentralMemories`, recuperável, melhor esforço que
   nunca bloqueia a exclusão; a auditoria da central traz `canalMemoriasArquivado`).
 
@@ -264,7 +264,8 @@ padrão `preview.yml`) e serviço Compose (`previewService`, padrão `app`) no m
   dispara publicação de prévia. Workflow: suíte completa (4 shards) em paralelo com o build → artefato
   com checksum/manifest, baixado só quando o run inteiro termina com `success` (`modules/deployment.md`).
 - A porta permanece reservada no banco, dentro da faixa efetiva da central (`resolveCentralPorts`, também
-  gravada em `min`/`max` do estado da tentativa). O GitHub não escolhe portas.
+  gravada em `min`/`max` do estado da tentativa). O GitHub não escolhe portas. Os ambientes de teste dos épicos (OPE-290) usam a mesma
+  faixa, do fim para o começo: cada lado grava a reserva, confere a outra coleção e desiste da porta que já estiver lá.
   Estado `remote-preview-<tentativa>.json` fora do worktree, na pasta do backup, guarda tentativa, SHA, runId
   e confirmação de publicação. A URL do run aparece no log da aba Build e o selo **GitHub Action** do
   resumo do build vira o link do run (nova aba) quando o log traz a URL (OPE-214); reconexão retoma o mesmo job do script, que por sua vez retoma o run registrado. O agendador existente e a reconciliação de turnos continuam cobrindo reinícios.
