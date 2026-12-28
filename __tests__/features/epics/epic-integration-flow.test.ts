@@ -104,12 +104,15 @@ describe('do primeiro merge à versão final', () => {
     expect(await open(a)).toMatchObject({ mode: 'isolated', repo: 'o/app', base: 'epic/x' })
     // Este herda da central, sem consultar o GitHub.
     mocks.refs.calls.length = 0
-    expect(await open(c)).toMatchObject({ mode: 'inherited', repo: 'o/api', base: 'develop', target: 'develop' })
+    const pending = await prepareRoute(c)
+    expect(pending.route).toMatchObject({ mode: 'inherited', repo: 'o/api', base: 'develop', target: 'develop' })
     expect(mocks.refs.calls).toHaveLength(0)
     expect(await blocked(c)).toBe(true)
     mocks.refs.commit('o/app', 'epic/x', 'entrega-a')
     await recordWorkbenchMerge(a, mergeOf('o/app', 7, 'epic/x', 'entrega-a'))
     expect(await blocked(c)).toBe(false)
+    await expect(pending.confirm()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    expect(await open(c)).toMatchObject({ mode: 'inherited', repo: 'o/api', base: 'develop', target: 'develop' })
   })
 
   it('tarefa avulsa e plugin não têm rota', async () => {

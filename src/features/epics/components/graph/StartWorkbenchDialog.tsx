@@ -58,8 +58,8 @@ export function StartWorkbenchDialog({ epicId, node, onClose }: StartWorkbenchDi
                   : code.block
 
     const confirm = () => {
-        if (!central) return
-        start.mutate({ centralId: central.id, taskId: task.id, ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}) }, { onSuccess: onClose })
+        if (!central || block) return
+        start.mutate({ centralId: central.id, taskId: task.id, expectedRoute: code.expectedRoute, ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}) }, { onSuccess: onClose, onError: () => code.retry() })
     }
     const enqueue = () => {
         if (queueColumn) move.mutate({ task: { id: task.id, code: task.code, columnId: task.columnId }, target: queueColumn, targetLabel: "a fila da central" }, { onSuccess: onClose })

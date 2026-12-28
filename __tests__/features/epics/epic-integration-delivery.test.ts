@@ -40,6 +40,11 @@ import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Ep
 import '@/features/epics/server/execution/reconcile'
 import { recordWorkbenchMerge, refreshDeliveries } from '@/features/epics/server/deliveries'
 import { assertTaskStartable, dependencyStatesFor } from '@/features/epics/server/gate'
+import { prepareRoute } from '@/features/epics/server/integration/route'
+import { refreshEvidence } from '@/features/epics/server/integration/evidence'
+import { confirmBlockers } from '@/features/epics/server/deliveries'
+import * as github from '@/features/epics/server/integration/github'
+import { routeIdentity } from '@/features/agentic/git-route'
 import { integrationOf, integrationScene, mergeOf } from '../../helpers/epic-integration'
 
 const epicModels = [Epic, EpicLock, TaskDelivery, TaskDependency] as unknown as MemoryModel[]
@@ -150,14 +155,69 @@ describe('tarefa avulsa', () => {
     await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
   })
 
-  it('sem entrega na branch do épico, a dependência continua só informando', async () => {
+  it('rota isolada exige prova final antes do registro do merge; a exceção continua valendo', async () => {
     integrate()
+    await mocks.models.workbench!.create({ taskId: a, gitRoute: { mode: 'isolated' }, pr: { state: 'open' } })
+    await expect(assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    await TaskDependency.updateOne({ taskId: outside }, { $set: { exception: { reason: 'liberar', by: 'local', at: new Date() } } })
+    expect((await satisfied()).outside).toMatchObject({ satisfied: true, via: 'exception' })
+  })
+
+  it('mesa herdada antes da configuração mantém a dependência informativa', async () => {
+    integrate()
+    await mocks.models.workbench!.create({ taskId: a, gitRoute: { mode: 'inherited' } })
     expect((await satisfied()).outside).toMatchObject({ satisfied: false, enforced: false })
     await expect(assertTaskStartable(outside)).resolves.toBeUndefined()
   })
 })
 
 describe('branch que voltou a um ponto anterior', () => {
+  it('recusa a rota antiga exibida antes da troca', async () => {
+    const expected = routeIdentity((await prepareRoute(a)).route)
+    integrate()
+    await expect(prepareRoute(a, expected)).rejects.toMatchObject({ code: 'EPIC_INTEGRATION_CHANGED' })
+  })
+
+  it('comparação antiga termina depois do recuo e não libera a abertura em outro repositório', async () => {
+    integrate()
+    const other = await scene.project('outro', 'o/outro')
+    const c = await scene.task('OPE-10', other, { epicId })
+    await depend(c, a)
+    mocks.refs.commit(REPO, BRANCH, 'entrega', 'ponta')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+    const compare = github.containsCommit
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => { release = resolve })
+    const spy = vi.spyOn(github, 'containsCommit').mockImplementationOnce(async (...args) => {
+      await waiting
+      return compare(...args)
+    })
+    try {
+      const old = refreshEvidence([`task:${a}`])
+      await vi.waitFor(() => expect(spy).toHaveBeenCalledWith(REPO, 'entrega', 'ponta'))
+      mocks.refs.set(REPO, BRANCH, ['app-m1', 'app-m2'])
+      const confirm = await confirmBlockers(c)
+      release()
+      await old
+      await expect(assertTaskStartable(c)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+      mocks.refs.commit(REPO, BRANCH, 'entrega')
+      await refreshEvidence([`task:${a}`])
+      await expect(confirm!()).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    } finally {
+      release()
+      spy.mockRestore()
+    }
+  })
+
+  it('404 do repositório preserva a presença e impede nova abertura', async () => {
+    integrate()
+    mocks.refs.commit(REPO, BRANCH, 'entrega')
+    await recordWorkbenchMerge(a, mergeOf(REPO, 7, BRANCH, 'entrega'))
+    await refreshEvidence([`task:${a}`])
+    mocks.refs.denyAccess()
+    await expect(confirmBlockers(b)).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE' })
+    expect((await satisfied()).inside.satisfied).toBe(true)
+  })
   it('o merge antigo deixa de liberar as dependentes, e volta a liberar com a branch corrigida', async () => {
     integrate()
     mocks.refs.commit(REPO, BRANCH, 'entrega')

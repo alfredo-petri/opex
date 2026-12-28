@@ -1,4 +1,4 @@
-import type { GitRoute } from "@/features/agentic/git-route"
+import { routeIdentity as signature, type GitRoute } from "@/features/agentic/git-route"
 import { parseCentralConfig } from "@/features/agentic/logic"
 import { DomainError } from "@/lib/api/route"
 import { AgenticCentral, AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
@@ -48,8 +48,6 @@ function resolve({ epic, projectId, repo, git }: RouteSource, at: Date): { route
     return { route: routeOf({ epicId: epic.taskId, repo, git, integration, at }), integration }
 }
 
-const signature = (route: GitRoute | null) => (route ? [route.epicId, route.integrationId, route.repo, route.base, route.target, route.finalTarget].join("|") : "")
-
 export interface PreparedRoute {
     /** Rota conferida; `confirm` só devolve uma igual a ela. */
     route: GitRoute | null
@@ -81,15 +79,16 @@ async function resolveChecked(source: RouteSource): Promise<GitRoute> {
 }
 
 /** Resolve e confere a rota antes de abrir a mesa. Consulta o GitHub: rode fora da trava. */
-export async function prepareRoute(taskId: string): Promise<PreparedRoute> {
+export async function prepareRoute(taskId: string, expectedRoute?: string): Promise<PreparedRoute> {
     // O portão, sob a trava, lê só o banco: as entregas de que ela depende são conferidas nas branches delas agora.
-    await confirmBlockers(taskId)
+    const confirmEvidence = await confirmBlockers(taskId)
     const source = await readSource(taskId)
-    if (!source) return { route: null, confirm: async () => null }
-    const prepared = await resolveChecked(source)
+    const prepared = source ? await resolveChecked(source) : null
+    if (expectedRoute !== undefined && signature(prepared) !== expectedRoute) throw new DomainError(409, "A rota exibida mudou. Atualize as branches e confirme novamente.", INTEGRATION_ERROR.changed)
     return {
         route: prepared,
         confirm: async () => {
+            await confirmEvidence?.()
             const current = await readSource(taskId)
             const route = current ? resolve(current, new Date()).route : null
             if (signature(route) !== signature(prepared)) throw new DomainError(409, "A branch de integração ou a central mudou enquanto a mesa abria. Tente de novo.", INTEGRATION_ERROR.changed)

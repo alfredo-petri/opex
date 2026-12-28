@@ -19,7 +19,10 @@ export async function containsCommit(repo: string, sha: string, head: string): P
         const { status } = await githubRequest<{ status: string }>(`/repos/${repo}/compare/${sha}...${encodeRef(head)}?per_page=1`, { label: "épicos: commit na branch" })
         return status === "ahead" || status === "identical"
     } catch (error) {
-        if (isNotFound(error)) return false
+        if (isNotFound(error)) {
+            await readRepository(repo)
+            return false
+        }
         throw error
     }
 }

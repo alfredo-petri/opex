@@ -16,8 +16,8 @@ o GitHub recebe a filiação (sub-issues) e os bloqueios (`blocked by`). Código
 - **Dependências** (`task_dependencies`, no máximo 50 por tarefa): a bloqueadora é uma tarefa (`task:<id>`) ou uma issue
   externa (`issue:<repo>#<n>`). Ciclos são recusados com o caminho; o vínculo filha → épico entra na conta. Excluir a
   bloqueadora não libera ninguém: a dependência passa a apontar para a issue dela ou fica como `deleted:<id>`.
-- **O início só é travado em filha de épico.** Em tarefa avulsa as dependências são informativas, com uma exceção: a entrega que ainda está
-  só na branch de um épico trava a avulsa até chegar ao destino final (`dependencyEnforced`, ver "Branch de integração").
+- Filhas aguardam as dependências. Na avulsa, a entrega com rota isolada exige prova final desde antes do PR, salvo exceção auditada.
+  A rota gravada na mesa prevalece sobre a configuração atual. As demais dependências da avulsa são informativas.
 - **Épico ativo sempre tem coluna.** A coluna e o épico têm a mesma identidade (nome, cor e ícone): editar um lado atualiza o
   outro. A coluna de um épico não pode ser excluída pelo quadro (409 `COLUMN_OF_EPIC`).
   O diálogo de edição (`EpicEditDialog`) cabe na altura da janela: os campos rolam e o título e as ações ficam sempre visíveis.
@@ -58,6 +58,12 @@ na reabertura, essa gravação única já tira a mesa de "Concluída" e a põe e
 bloqueada ainda pode ser refinada pela página da tarefa.
 
 ### Branch de integração (OPE-289)
+
+Cada conferência reserva as entregas antes de ler as pontas. Uma resposta atrasada perde a reserva; a abertura exige a
+mesma observação, com o commit da bloqueadora presente na ponta conferida. Um 404 só comprova ausência se o repositório
+continuar acessível. Perda de acesso preserva a prova anterior, conta como falha de consulta e impede um novo início dependente.
+Durante a recarga das branches ou após erro, o cache não habilita o início. Na abertura direta pelo grafo ou pela mesa,
+`expectedRoute` identifica épico, integração, repositório, modo, base e destinos; mudança exige nova confirmação.
 
 Por padrão, as filhas saem da base da central e os PRs vão para o destino dela (**Herdar da central**). Cada repositório do épico pode
 ter uma **branch de integração**, que passa a ser a base das próximas mesas e o destino dos PRs delas. Regras puras em `integration/`,

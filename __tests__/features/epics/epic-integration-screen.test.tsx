@@ -154,6 +154,19 @@ describe('rota fora das configurações', () => {
     expect(button('Iniciar').disabled).toBe(false)
   })
 
+  it('a rota em cache não habilita o início durante a recarga nem após erro', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><Start epicId={EPIC} projectIds={['p1']} /></QueryClientProvider>)
+    await waitFor(() => expect(button('Iniciar').disabled).toBe(false))
+    let fail!: (reason: Error) => void
+    mocks.get.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    void client.invalidateQueries()
+    await waitFor(() => expect(button('Iniciar').disabled).toBe(true))
+    fail(new Error('rede'))
+    await screen.findByRole('alert')
+    expect(button('Iniciar').disabled).toBe(true)
+  })
+
   it('sem épico não há rota a esperar', () => {
     mount(<Start epicId={null} projectIds={['p1']} />)
     expect(button('Iniciar').disabled).toBe(false)

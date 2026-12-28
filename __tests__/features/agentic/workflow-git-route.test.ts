@@ -276,6 +276,14 @@ describe('repositório e PR da mesa', () => {
     expect(mocks.runTurn).not.toHaveBeenCalled()
   })
 
+  it('antes do primeiro push também confere os PRs manuais, inclusive um segundo PR fora da rota', async () => {
+    await open({ pr: null, stage: 'opening_pr', runState: 'failed', lastStage: 'opening_pr', lastPrompt: { stage: 'opening_pr', text: 'abra' } })
+    pull(BRANCH)
+    mocks.refs.pull(REPO, 8, { state: 'open', head: { ref: 'feat/ope-2' }, base: { ref: 'main' } })
+    await expect(retry(String(bench()._id))).rejects.toMatchObject({ code: 'EPIC_ROUTE_UNAVAILABLE', message: expect.stringContaining('aponta para main') })
+    expect(mocks.runTurn).not.toHaveBeenCalled()
+  })
+
   it('com o PR certo, a etapa segue', async () => {
     await open({ stage: 'opening_pr', runState: 'failed', lastStage: 'opening_pr', lastPrompt: { stage: 'opening_pr', text: 'abra' } })
     pull(BRANCH)

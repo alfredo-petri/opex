@@ -171,7 +171,7 @@ function useSetWorkbench() {
 export function useStartWorkbench() {
     const setWorkbench = useSetWorkbench()
     return useMutation({
-        mutationFn: async (input: { centralId: string; taskId: string; text?: string; fileIds?: string[]; modelOverrides?: StartWorkbenchModelsInput }) => unwrapApi((await api.post<ApiResponse<WorkbenchDto>>("/agentic/workbenches", input)).data),
+        mutationFn: async (input: { centralId: string; taskId: string; text?: string; fileIds?: string[]; expectedRoute?: string; modelOverrides?: StartWorkbenchModelsInput }) => unwrapApi((await api.post<ApiResponse<WorkbenchDto>>("/agentic/workbenches", input)).data),
         onSuccess: (workbench) => {
             setWorkbench(workbench)
             toast.success("Mesa aberta: o planejamento começou")
@@ -188,7 +188,7 @@ export function useRefineWorkbench() {
     const setWorkbench = useSetWorkbench()
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (input: { centralId: string; taskId: string; text?: string; fileIds?: string[]; modelOverrides?: StartWorkbenchModelsInput }) =>
+        mutationFn: async (input: { centralId: string; taskId: string; text?: string; fileIds?: string[]; expectedRoute?: string; modelOverrides?: StartWorkbenchModelsInput }) =>
             unwrapApi((await api.post<ApiResponse<RefineWorkbenchResultDto>>("/agentic/workbenches/refine", input)).data),
         onSuccess: (result, input) => {
             if (result.workbench) {

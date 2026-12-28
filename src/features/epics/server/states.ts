@@ -1,4 +1,4 @@
-import { AgenticCentral } from "@/lib/db/models/Agentic"
+import { AgenticCentral, AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask, type IDevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, type IEpic, type ITaskDelivery } from "@/lib/db/models/Epic"
 import { GithubIssueLink } from "@/lib/db/models/Github"
@@ -29,6 +29,8 @@ export interface NodeState {
     proof: DeliveryProof
     /** Entrega na branch de integração do épico (OPE-289); `null` = o repositório herda da central. */
     integrated: DeliveryProof | null
+    isolated?: boolean
+    observation?: string
     checkedAt: Date | null
 }
 
@@ -84,6 +86,8 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
     const parentIds = [...new Set([...tasks.values()].flatMap((task) => (task.epicId ? [task.epicId] : [])))]
     const [targets, parents] = await Promise.all([targetBranchesByProject([...projectById.keys()]), parentIds.length ? Epic.find({ taskId: { $in: parentIds }, "integrations.0": { $exists: true } }).select({ taskId: 1, integrations: 1 }).lean() : []])
     const integrationsOf = new Map(parents.map((epic) => [epic.taskId, epic.integrations ?? []]))
+    const routes = parents.length ? await AgenticWorkbench.find({ taskId: { $in: ids } }).select({ taskId: 1, gitRoute: 1 }).lean() : []
+    const frozen = new Map(routes.map((mesa) => [mesa.taskId, mesa.gitRoute?.mode ?? "inherited"]))
 
     const taskState = (task: LeanTask): NodeState => {
         const id = String(task._id)
@@ -94,10 +98,14 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
         const target = targets.get(task.projectId) ?? null
         const integration = task.epicId && task.taskType !== "plugin" ? activeIntegration(integrationsOf.get(task.epicId), task.projectId) : null
         const integrated = integration ? integrationProofOf(delivery, integration) : null
-        const proof = awaitingFinal(proofOf(delivery, target), integrated, integration ? integrationRecordOf(delivery, integration) : null, target)
+        const record = integration ? integrationRecordOf(delivery, integration) : null
+        const proof = awaitingFinal(proofOf(delivery, target), integrated, record, target)
+        const presence = delivery?.evidence?.presence?.find((entry) => entry.integrationId === integration?.id && entry.sha === record?.mergeSha)
         const cancelled = isCancelledIssue(issue)
         return {
             key: taskKey(id),
+            isolated: frozen.has(id) ? frozen.get(id) === "isolated" : Boolean(integration),
+            observation: presence?.ok && presence.head && presence.observation === delivery?.observation ? presence.observation : undefined,
             task,
             project,
             issue,
@@ -114,7 +122,7 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
         const state = states.get(taskKey(epicId))!
         const epic = epics.find((item) => item.taskId === epicId) as IEpic | undefined
         const own = children.filter((child) => child.epicId === epicId).map((child) => states.get(taskKey(String(child._id)))!)
-        states.set(state.key, { ...state, concluded: epic?.status === "concluded", cancelled: false, proof: epicProof(epic, own) })
+        states.set(state.key, { ...state, isolated: own.some((child) => child.isolated && !child.proof.delivered), concluded: epic?.status === "concluded", cancelled: false, proof: epicProof(epic, own) })
     }
     for (const ref of issues) {
         const key = issueRefKey(ref)

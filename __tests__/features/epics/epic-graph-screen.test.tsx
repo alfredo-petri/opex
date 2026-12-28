@@ -371,7 +371,7 @@ describe('início da mesa', () => {
     await waitFor(() => expect(within(dialog).getByText('Amostra')).toBeTruthy())
     fireEvent.click(within(dialog).getByRole('button', { name: 'Iniciar mesa' }))
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Colocar na fila' })).toBeTruthy())
-    expect(mocks.post.mock.calls[0]![1]).toMatchObject({ centralId: 'central', taskId: 'a' })
+    expect(mocks.post.mock.calls[0]![1]).toMatchObject({ centralId: 'central', taskId: 'a', expectedRoute: expect.stringContaining('o/amostra') })
   })
 })
 

@@ -15,5 +15,5 @@ export const dynamic = "force-dynamic"
 export const POST = withRoute(async ({ req }) => {
     const body = await parseBody(req, refineWorkbenchSchema)
     if (!body.ok) return body.response
-    return created(await refineWorkbench(body.data.centralId, body.data.taskId, { text: body.data.text, fileIds: body.data.fileIds, modelOverrides: body.data.modelOverrides }))
+    return created(await refineWorkbench(body.data.centralId, body.data.taskId, { text: body.data.text, fileIds: body.data.fileIds, modelOverrides: body.data.modelOverrides, expectedRoute: body.data.expectedRoute }))
 })

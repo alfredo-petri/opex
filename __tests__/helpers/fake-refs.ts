@@ -107,6 +107,11 @@ export function fakeRefs() {
       }
       if (kind === 'pulls') {
         const params = new URLSearchParams(query)
+        if (params.get('state') === 'open') return [...opened.entries()].flatMap(([key, pr]) => {
+          const ref = (pr.head as { ref?: string })?.ref
+          return key.startsWith(`${repo}#`) && pr.state === 'open' && params.get('head') === `${repo.split('/')[0]}:${ref}`
+            ? [{ html_url: `https://github.com/${repo}/pull/${pr.number}`, ...pr }] : []
+        })
         return merged.filter((pr) => pr.repo === repo && params.get('head') === `${repo.split('/')[0]}:${pr.head}` && params.get('base') === pr.base).map((pr) => ({ number: pr.number, html_url: `https://github.com/${repo}/pull/${pr.number}`, merged_at: '2026-12-20T10:00:00Z', head: { sha: pr.sha } }))
       }
       const own = [...branches.keys()].flatMap((key) => (key.startsWith(`${repo}:`) ? [key.slice(repo.length + 1)] : []))

@@ -2506,8 +2506,8 @@ async function localPreviewTornDown(loaded: Loaded): Promise<boolean> {
     return local ? local.teardownForCleanup(String(loaded.doc._id)) : false
 }
 
-export async function startWorkbench(centralId: string, taskId: string, text?: string, fileIds?: string[], modelOverrides?: StartWorkbenchModelsInput): Promise<WorkbenchDto> {
-    return runInCentral(centralId, () => startWorkbenchInCentral(centralId, taskId, text, fileIds, modelOverrides))
+export async function startWorkbench(centralId: string, taskId: string, text?: string, fileIds?: string[], modelOverrides?: StartWorkbenchModelsInput, expectedRoute?: string): Promise<WorkbenchDto> {
+    return runInCentral(centralId, () => startWorkbenchInCentral(centralId, taskId, text, fileIds, modelOverrides, "manual", expectedRoute))
 }
 
 /**
@@ -2525,7 +2525,7 @@ export async function startWorkbenchFromQueue(centralId: string, taskId: string)
 }
 
 /** Chamado pelo motor já dentro da decisão serializada de vagas da central (sem trocas de modelo: elas vêm da abertura pela tela). */
-export async function startWorkbenchInCentral(centralId: string, taskId: string, text?: string, fileIds?: string[], modelOverrides?: StartWorkbenchModelsInput, origin: "manual" | "queue" = "manual"): Promise<WorkbenchDto> {
+export async function startWorkbenchInCentral(centralId: string, taskId: string, text?: string, fileIds?: string[], modelOverrides?: StartWorkbenchModelsInput, origin: "manual" | "queue" = "manual", expectedRoute?: string): Promise<WorkbenchDto> {
     const { doc: central, config } = await loadCentral(centralId)
     await dbConnect()
     const files = await loadClaimableFiles(fileIds, null)
@@ -2552,7 +2552,7 @@ export async function startWorkbenchInCentral(centralId: string, taskId: string,
     const chosenModels = Object.fromEntries((Object.entries(overrides) as [WorkbenchModelRole, ModelOverride][]).map(([role, value]) => [WORKBENCH_MODEL_ROLE_INFO[role].label, describeModel(value)]))
     const hasModels = Object.keys(chosenModels).length > 0
 
-    const route = await prepareRoute(taskId)
+    const route = await prepareRoute(taskId, expectedRoute)
     const kindFields = (await pluginFlow()).workbenchKindFor(task)
     let doc: IAgenticWorkbench
     try {
@@ -2615,6 +2615,7 @@ interface RefineInput {
     text?: string
     fileIds?: string[]
     modelOverrides?: StartWorkbenchModelsInput
+    expectedRoute?: string
 }
 
 /** "Refinar tarefa" na tela inicial da mesa: abre a mesa em "Refinando" (ou "Especificação pronta"). */
@@ -2677,7 +2678,7 @@ async function openRefinementInCentral(centralId: string, taskId: string, input:
     const agenticFlow = resolveCentralFlow(config.environment.publishPreview, task.agenticFlow, await epicFlowOf(task.epicId))
     const planAfterRefinement = resolvePlanAfterRefinement(config.environment.planAfterRefinement, task.planAfterRefinement)
     const hasModels = Object.keys(overrides).length > 0
-    const route = await prepareRoute(taskId)
+    const route = await prepareRoute(taskId, input.expectedRoute)
     const kindFields = (await pluginFlow()).workbenchKindFor(task)
     let doc: IAgenticWorkbench
     try {

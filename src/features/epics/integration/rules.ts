@@ -86,7 +86,6 @@ export function awaitingFinal(final: DeliveryProof, integrated: DeliveryProof | 
 }
 
 /**
- * A dependência trava o início? Sempre na filha de épico. Na tarefa avulsa ela é informativa, exceto quando a entrega só
- * entrou na branch de um épico: o código ainda não está onde a avulsa começa.
+ * Na avulsa, a rota isolada já exige prova final antes mesmo de existir um PR.
  */
-export const dependencyEnforced = (epicId: string | null | undefined, reason: DependencyReason | null): boolean => Boolean(epicId) || reason === "integrated_only"
+export const dependencyEnforced = (epicId: string | null | undefined, reason: DependencyReason | null, isolated = false): boolean => Boolean(epicId) || isolated || reason === "integrated_only"

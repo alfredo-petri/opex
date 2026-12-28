@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import type { GitRoute } from "@/features/agentic/git-route"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, type IDeliveryContainment, type IDeliveryEvidence, type IEpicIntegration, type ITaskDelivery } from "@/lib/db/models/Epic"
@@ -8,7 +9,8 @@ import { activeIntegration, integrationRecordOf, mergedInto } from "../../integr
 import { parseBlockerKey } from "../../keys"
 import { saveDelivery } from "../delivery-store"
 import { targetBranchesByProject } from "../states"
-import { branchHead, containsCommit, isNotFound, mergedPulls, type GithubMergedPull } from "./github"
+import { containsCommit, isNotFound, mergedPulls, type GithubMergedPull } from "./github"
+import { checkBranch } from "./check"
 import { INVALID_REFERENCE, measurable } from "./telemetry"
 
 /**
@@ -82,7 +84,12 @@ function createReader() {
     }
     return {
         /** `null` = a branch não existe mais. */
-        head: (repo: string, branch: string) => once(heads, `${repo}:${branch}`, () => branchHead(repo, branch).catch((error: unknown) => (isNotFound(error) ? null : Promise.reject(error)))),
+        head: (repo: string, branch: string) => once(heads, `${repo}:${branch}`, async () => {
+            const check = await checkBranch(repo, branch, null)
+            if (check.status === "missing") return null
+            if (check.status !== "ok") throw check.cause
+            return check.headSha
+        }),
         pulls: (repo: string, head: string, base: string) => once(pulls, `${repo}:${head}>${base}`, () => mergedPulls(repo, head, base)),
     }
 }
@@ -92,7 +99,7 @@ type Presence = NonNullable<IDeliveryEvidence["presence"]>[number]
 /** O que a conferência de uma entrega concluiu, na forma fechada que a telemetria conta. */
 type Outcome = "confirmed" | "pending" | keyof typeof INVALID_REFERENCE | { failure: unknown }
 
-async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>): Promise<Outcome> {
+async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>, observation: string): Promise<Outcome> {
     const { delivery, repo, active, all, target } = item
     const before = delivery.evidence ?? emptyEvidence()
     const found: IDeliveryContainment[] = []
@@ -107,7 +114,10 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
         if (!head) missing = true
         if (!head || before.misses.some((miss) => miss.branch === key && miss.sha === sha && miss.head === head)) return
         const add = (via: IDeliveryContainment["via"], pr: IDeliveryContainment["pr"]) => void found.push({ integrationId, repo, branch, sha, via, pr, at: new Date() })
-        if (await containsCommit(repo, sha, head)) return add("ancestor", null)
+        if (await containsCommit(repo, sha, head)) {
+            if (integrationId) presence = { integrationId, sha, head, ok: true }
+            return add("ancestor", null)
+        }
         // Squash e rebase não levam o commit original: a prova é o PR da integração que o continha.
         for (const source of sources) {
             for (const pull of await reader.pulls(repo, source, branch)) {
@@ -145,13 +155,14 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
     // Somado ao que está gravado agora: a rota e o merge que a mesa registrou neste intervalo não se perdem.
     await saveDelivery(delivery.key, (now) => {
         const current = now.evidence ?? emptyEvidence()
+        if (now.observation !== observation) return null
         const isNew = (fact: IDeliveryContainment) => !current.contained.some((own) => own.integrationId === fact.integrationId && own.branch === fact.branch && own.sha === fact.sha)
         const replaced = (miss: { branch: string; sha: string }) => missed.some((own) => own.branch === miss.branch && own.sha === miss.sha)
         const next: IDeliveryEvidence = {
             ...current,
             contained: [...current.contained, ...found.filter(isNew)],
             misses: [...current.misses.filter((miss) => !replaced(miss)), ...missed],
-            ...(presence ? { presence: [...(current.presence ?? []).filter((own) => own.integrationId !== presence!.integrationId || own.sha !== presence!.sha), presence] } : {}),
+            ...(presence ? { presence: [...(current.presence ?? []).filter((own) => own.integrationId !== presence!.integrationId || own.sha !== presence!.sha), { ...presence, observation }] } : {}),
             error: message,
         }
         return JSON.stringify(next) === JSON.stringify(current) ? null : { evidence: next }
@@ -169,18 +180,24 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
  * Atualiza a evidência das tarefas de épicos com integração e devolve as que o GitHub não deixou conferir. A falha fica
  * gravada na entrega. Cada entrega é uma medição.
  */
-export async function refreshEvidence(keys: readonly string[]): Promise<Set<string>> {
+export async function refreshEvidence(keys: readonly string[], observation = randomUUID()): Promise<Set<string>> {
     const failed = new Set<string>()
     const reader = createReader()
-    for (const item of await pendingOf(keys)) {
+    const items = await pendingOf(keys)
+    // A ponta é compartilhada no lote: reserve todas as entregas antes da primeira consulta.
+    for (const { delivery } of items) {
+        await saveDelivery(delivery.key, () => ({ observation }))
+    }
+    for (const item of items) {
         const measured = telemetry.start("epics.integration.confirm")
-        const outcome = await refreshOne(item, reader).catch((error: unknown): Outcome => {
+        const outcome = await refreshOne(item, reader, observation).catch((error: unknown): Outcome => {
             logger.warn({ err: error }, "[epics] Entrega nas branches de integração não conferida")
             return { failure: error }
         })
         if (typeof outcome === "object") {
             failed.add(item.delivery.key)
-            measured.error(measurable(outcome.failure))
+            // Ausência comprovada já retorna "missing". Um 404 propagado é falha de acesso à consulta.
+            measured.error(isNotFound(outcome.failure) ? { status: 403 } : measurable(outcome.failure))
         } else if (outcome === "confirmed") measured.ok()
         else if (outcome === "pending") measured.cancel()
         else measured.error(INVALID_REFERENCE[outcome])

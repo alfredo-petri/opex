@@ -17,6 +17,20 @@ const mocks = vi.hoisted(() => ({
 
 vi.unmock('@/features/epics/server/gate')
 vi.unmock('@/features/epics/server/deliveries')
+vi.mock('@/lib/db/models/Opex', async () => {
+  const { memoryModel } = await import('../../helpers/memory-model')
+  const actions = memoryModel()
+  return {
+    OpexSession: (mocks.models.session = memoryModel()), OpexMessage: memoryModel(),
+    OpexPendingAction: { ...actions, findByIdAndUpdate: (id: string, update: Record<string, unknown>) => actions.findOneAndUpdate({ _id: id }, update) },
+  }
+})
+vi.mock('@/features/opex-agent/server/sessions', () => ({ opexDb: vi.fn(), loadSession: vi.fn(), publishSessionUpdated: vi.fn() }))
+vi.mock('@/features/opex-agent/server/runner', () => ({ queueFollowUp: vi.fn() }))
+vi.mock('@/features/maddox-agent/server/settings', () => ({
+  loadMaddoxSettings: async () => ({ settings: { enabled: true, disabledTools: [] } }),
+  maddoxToolMetas: async () => [{ name: 'configure_epic_branch', group: 'epics', risk: 'destructive' }],
+}))
 vi.mock('ai', () => ({ dynamicTool: (def: unknown) => def }))
 vi.mock('@/features/agentic/server/centrals', () => ({ listCentrals: async () => [] }))
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
@@ -189,6 +203,36 @@ describe('branch de integração', () => {
 
   const tool = () => epicTools.find((item) => item.name === 'configure_epic_branch')!
   const saved = () => (Epic as unknown as MemoryModel).docs[0]!.integrations as { state: string; branch: string }[] | undefined
+
+  it('Maddox: o MCP só configura a branch protegida após a decisão única no card da prévia', async () => {
+    const { callMaddoxTool } = await import('@/features/maddox-agent/server/mcp-server')
+    const { OPENCODE_SESSION_META } = await import('@/features/maddox-agent/mcp-protocol')
+    const { beginTurn, liveMessageOf, endTurn } = await import('@/features/opex-agent/server/hub')
+    const { decideAction } = await import('@/features/opex-agent/server/confirmations')
+    const session = await mocks.models.session!.create({ agent: 'maddox', opencodeSessionId: 'ses_m', clientId: null, userId: 'local' })
+    const id = String(session._id)
+    const controller = new AbortController()
+    const messageId = 'a'.repeat(24)
+    beginTurn(id, messageId, controller)
+    try {
+      mocks.refs.set(REPO, 'main', ['app-m1'])
+      mocks.refs.set(REPO, 'epic/x', ['app-m1', 'x1'])
+      mocks.refs.protect(REPO, 'epic/x')
+      const choice = { epic: await seedEpic(), projectId, mode: 'existing', branch: 'epic/x' }
+      const { token } = await run('preview_epic_branch', choice)
+      const result = await callMaddoxTool('owner', 'configure_epic_branch', { ...choice, preview: token, confirmed: true }, { [OPENCODE_SESSION_META]: 'ses_m' })
+      expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('confirmation_required') })
+      expect(saved() ?? []).toEqual([])
+      const card = liveMessageOf(id)!.parts.find((part) => part.type === 'tool')
+      expect(card?.confirmation?.summary).toContain('protegida')
+      const decide = () => decideAction(card!.confirmation!.actionId, 'confirm', 'local', { kind: 'owner', agent: 'maddox' })
+      expect(await decide()).toMatchObject({ status: 'confirmed' })
+      expect(saved()).toMatchObject([{ state: 'active', branch: 'epic/x' }])
+      await expect(decide()).rejects.toMatchObject({ code: 'OPEX_ACTION_DECIDED' })
+    } finally {
+      endTurn(id, controller, { type: 'turn-end', messageId, status: 'complete', error: null })
+    }
+  })
 
   it('o card traz repositório, rota e avisos do servidor, e só a confirmação do dono os aceita', async () => {
     mocks.refs.set(REPO, 'main', ['app-m1'])

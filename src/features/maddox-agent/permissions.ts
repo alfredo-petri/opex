@@ -40,7 +40,9 @@ export function maddoxSessionPermissions({ scope, tools, enabled, overrides = {}
     const rules: MaddoxPermissionRule[] = [{ action: `${MADDOX_MCP_SERVERS[other]}_*`, resource: "*", effect: "deny" }]
     for (const tool of tools) {
         const action = maddoxMcpToolName(scope, tool.name)
-        const effect = !enabled.has(tool.name) ? "deny" : toolConfirms(tool, overrides) ? "ask" : "allow"
+        // A branch tem card próprio, vinculado à prévia pelo servidor do Opex.
+        const serverCard = scope === "owner" && tool.name === "configure_epic_branch"
+        const effect = !enabled.has(tool.name) ? "deny" : !serverCard && toolConfirms(tool, overrides) ? "ask" : "allow"
         rules.push({ action, resource: "*", effect })
     }
     return rules

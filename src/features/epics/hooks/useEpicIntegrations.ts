@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { api, apiErrorMessage, unwrapApi } from "@/lib/api"
+import { routeIdentity } from "@/features/agentic/git-route"
 import type { ApiResponse } from "@/lib/types/api"
 import { epicDetailKey, refreshEpics } from "./useEpics"
 import type { ConfigureIntegrationInput, IntegrationChoice } from "../integration/schemas"
@@ -27,8 +28,12 @@ export function useEpicIntegrations(epicId: string, enabled = true) {
 export function useStartRoute(epicId: string | null, projectIds: readonly string[]) {
     const needed = Boolean(epicId) && projectIds.length > 0
     const query = useEpicIntegrations(epicId ?? "", needed)
-    const block = !needed || query.data ? null : query.isError ? "Não foi possível carregar de onde sai o código: tente de novo" : "Carregando de onde sai o código…"
-    return { repos: query.data?.repos.filter((repo) => projectIds.includes(repo.projectId)) ?? [], block, failed: needed && !query.data && query.isError, retrying: query.isFetching, retry: () => void query.refetch() }
+    const repos = query.data?.repos.filter((repo) => projectIds.includes(repo.projectId)) ?? []
+    const failed = needed && (query.isError || Boolean(query.data && projectIds.some((id) => !repos.some((repo) => repo.projectId === id && repo.route))))
+    const block = !needed ? null : failed ? "Não foi possível carregar de onde sai o código: tente de novo" : query.fetchStatus !== "idle" || !query.data ? "Carregando de onde sai o código…" : null
+    const first = repos[0]
+    const expectedRoute = !block && epicId && first?.route ? routeIdentity({ ...first.route, epicId, repo: first.repo, integrationId: first.integration?.id ?? null }) : undefined
+    return { repos, expectedRoute, block, failed, retrying: query.isFetching, retry: () => void query.refetch() }
 }
 
 const repoPath = (epicId: string, projectId: string) => `/epics/${epicId}/integrations/${projectId}`

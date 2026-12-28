@@ -59,7 +59,7 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
     const epicBlock = task.data?.kind === "epic" ? EPIC_ROOT_NOT_EXECUTABLE_MESSAGE : pendingBlocks.length ? blockedMessage(pendingBlocks) : null
     // A rota do código aparece antes de abrir a mesa de uma filha de épico (OPE-289).
     const routed = task.data?.epicId && task.data.project && task.data.taskType !== "plugin" ? { epicId: task.data.epicId, projectId: task.data.project.id } : null
-    const routeBlock = useStartRoute(routed?.epicId ?? null, routed ? [routed.projectId] : []).block
+    const { block: routeBlock, expectedRoute } = useStartRoute(routed?.epicId ?? null, routed ? [routed.projectId] : [])
     const existing = refinementState.data?.refinement ?? null
     const blockInput = {
         agentic: agentic ?? null,
@@ -84,7 +84,7 @@ export function StartWorkbench({ central, taskId }: { central: CentralDto; taskI
             return next
         })
     }
-    const models = Object.keys(modelOverrides).length ? { modelOverrides } : {}
+    const models = { expectedRoute, ...(Object.keys(modelOverrides).length ? { modelOverrides } : {}) }
 
     const onRefine = () => {
         // Refinamento já concluído: a mesa abre em "Especificação pronta" e o texto vai para o "Gerar plano".

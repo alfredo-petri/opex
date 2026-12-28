@@ -12,8 +12,7 @@ import { loadNodeStates, type LeanTask, type NodeState } from "./states"
 /**
  * Portão de início (OPE-272): a tarefa principal nunca abre mesa e a filha só começa com todas as dependências
  * comprovadas (merge na branch de destino) ou liberadas por exceção. Lê só o banco local; dado ausente, antigo ou com
- * erro mantém o bloqueio. Na tarefa avulsa as dependências são informativas, exceto a entrega que só entrou na branch de um
- * épico (OPE-289): ela espera o destino final.
+ * erro mantém o bloqueio. Na tarefa avulsa a dependência de rota isolada espera o destino final desde antes do PR.
  */
 
 export const toTaskRef = (task: LeanTask): TaskRefDto => ({ id: String(task._id), code: task.code, title: task.title, columnId: task.columnId, archived: task.archived === true, isEpic: task.kind === "epic" })
@@ -33,7 +32,7 @@ export function toDependencyState(dependency: ITaskDependency & { _id: unknown }
     }
     if (proof?.delivered) return { ...base, satisfied: true, enforced: dependencyEnforced(epicId, null), via: state?.task?.kind === "epic" ? "epic" : "delivery", reason: null, message: null, pr: proof.pr }
     const missing = proof ? { reason: proof.reason, message: proof.message, pr: proof.pr } : { reason: "deleted" as const, message: DEPENDENCY_REASONS.deleted, pr: null }
-    const enforced = dependencyEnforced(epicId, missing.reason)
+    const enforced = dependencyEnforced(epicId, missing.reason, state?.isolated)
     if (dependency.exception) return { ...base, ...missing, enforced, satisfied: true, via: "exception" }
     return { ...base, ...missing, enforced, satisfied: false, via: null }
 }

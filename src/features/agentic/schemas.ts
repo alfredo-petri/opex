@@ -416,6 +416,7 @@ export const refineWorkbenchSchema = z.object({
     text: optionalUserText,
     fileIds: fileIdsSchema,
     modelOverrides: startWorkbenchModelsSchema,
+    expectedRoute: z.string().optional(),
 })
 export type RefineWorkbenchInput = z.infer<typeof refineWorkbenchSchema>
 
@@ -431,6 +432,7 @@ export const startWorkbenchSchema = z.object({
     fileIds: fileIdsSchema,
     /** Trocas de modelo escolhidas na etapa inicial da mesa (opcionais). */
     modelOverrides: startWorkbenchModelsSchema,
+    expectedRoute: z.string().optional(),
 })
 
 export const permissionReplySchema = z.object({

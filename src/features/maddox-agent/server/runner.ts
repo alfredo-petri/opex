@@ -790,12 +790,20 @@ async function finishTurn(args: TurnArgs, outcome: TurnOutcome): Promise<void> {
 async function saveReply(args: TurnArgs, outcome: TurnOutcome): Promise<{ text: string; retryLater: boolean }> {
     const { sessionId, assistantId, controller } = args
     const { status, error } = outcome
-    let parts: OpexPart[] = closePendingRequests(dropPendingSteers(liveMessageOf(sessionId)?.parts ?? []))
+    const original = dropPendingSteers(liveMessageOf(sessionId)?.parts ?? [])
+    let parts: OpexPart[] = closePendingRequests(original)
     if (status !== "complete") parts = closeRunningTools(parts, error ?? "Turno encerrado")
     const text = partsText(parts)
     const usage = outcome.usage.totalTokens ? outcome.usage : null
     let retryLater = !outcome.opening.accepted && args.inputs.some((input) => input.steerId)
     try {
+        // A decisão do card da branch é persistida no Opex e continua disponível após o turno do OpenCode.
+        const cards = original.filter((part) => part.type === "tool" && part.id.startsWith("branch:") && part.confirmation)
+        if (cards.length) {
+            const { refreshConfirmations } = await import("@/features/opex-agent/server/confirmations")
+            const refreshed = await refreshConfirmations(cards)
+            parts = parts.map((part) => part.type === "tool" ? refreshed.find((card) => card.type === "tool" && card.id === part.id) ?? part : part)
+        }
         await OpexMessage.create({
             _id: assistantId,
             sessionId: new Types.ObjectId(sessionId),

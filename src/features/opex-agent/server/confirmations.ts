@@ -163,6 +163,12 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
                 await assertClientOpexEnabled(scope.actor)
                 const actor = await assertClientToolAllowed(claimed.toolName, scope.actor, target.mcpServerId)
                 executionScope = { kind: "client", actor }
+            } else if (scope.agent === "maddox") {
+                const { loadMaddoxSettings } = await import("@/features/maddox-agent/server/settings")
+                const { authorizeMaddoxTool } = await import("@/features/maddox-agent/server/scope-tools")
+                const { settings } = await loadMaddoxSettings()
+                if (!settings.enabled || claimed.toolName !== "configure_epic_branch") throw new OpexToolError("A configuração da branch está indisponível no Maddox.")
+                executionScope = await authorizeMaddoxTool(claimed.toolName, scope, settings)
             } else if (scope.agent === "routine" && scope.routineAgentId) {
                 // Conversa com um agente rotineiro (OPE-160): a ferramenta precisa continuar liberada para o
                 // agente (falha fechada) e recebe os segredos dele (Chamada HTTP).
@@ -192,7 +198,13 @@ export async function decideAction(actionId: string, decision: "confirm" | "canc
     }
     if (decision === "cancel") await OpexPendingAction.updateOne({ _id: claimed._id }, { $set: { input: null } })
 
-    await syncMessagePart(final, output, files)
+    if (scope.agent === "maddox") {
+        const { publishLine, withSessionLock } = await import("./hub")
+        await withSessionLock(sessionId, async () => {
+            publishLine(sessionId, { type: "tool-confirmation", id: claimed.toolCallId, confirmation: toConfirmationDto(final) })
+            await syncMessagePart(final, output, files)
+        })
+    } else await syncMessagePart(final, output, files)
     await recordAudit({
         userId: actorId,
         entidade: OPEX_AUDIT_ENTITY,

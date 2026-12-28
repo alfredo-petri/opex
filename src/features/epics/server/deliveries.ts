@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { runAfterResponse } from "@/lib/after-response"
 import { DomainError } from "@/lib/api/route"
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
@@ -200,7 +201,7 @@ export async function refreshDeliveries(keys: readonly string[]): Promise<{ chec
  * Antes de a filha começar: as entregas das irmãs, integradas antes, continuam nas branches delas? Vale para bloqueadoras de
  * qualquer repositório. Sem resposta do GitHub, o início é recusado; o que mudou fica gravado para o portão decidir.
  */
-export async function confirmBlockers(taskId: string): Promise<void> {
+export async function confirmBlockers(taskId: string): Promise<undefined | (() => Promise<void>)> {
     const task = await DevTask.findById(taskId).select({ epicId: 1 }).lean()
     if (!task?.epicId) return
     const dependencies = await TaskDependency.find({ taskId, parked: null, exception: null }).select({ blockerKey: 1 }).lean()
@@ -208,7 +209,8 @@ export async function confirmBlockers(taskId: string): Promise<void> {
     const before = await loadNodeStates(dependencies.map((item) => item.blockerKey))
     const keys = [...before].flatMap(([key, state]) => (state.integrated && state.task?.epicId === task.epicId ? [key] : []))
     if (!keys.length) return
-    const failed = await refreshEvidence(keys)
+    const observation = randomUUID()
+    const failed = await refreshEvidence(keys, observation)
     const after = await loadNodeStates(keys)
     await notifyDeliveriesChanged(
         keys.filter((key) => fingerprint(before.get(key)) !== fingerprint(after.get(key))),
@@ -216,6 +218,15 @@ export async function confirmBlockers(taskId: string): Promise<void> {
     )
     const unknown = keys.find((key) => failed.has(key) && after.get(key)?.integrated?.delivered)
     if (unknown) throw new DomainError(409, `Não foi possível conferir no GitHub se a entrega de ${after.get(unknown)!.task!.code} continua na branch do épico. Tente de novo em instantes.`, INTEGRATION_ERROR.unavailable)
+    return async () => {
+        const current = await loadNodeStates(keys)
+        for (const key of keys) {
+            const state = current.get(key)
+            if (!state?.integrated?.delivered || state.observation !== observation || !after.get(key)?.integrated?.delivered) {
+                throw new DomainError(409, "A prova de entrega na branch do épico mudou. Confira as dependências e tente novamente.", INTEGRATION_ERROR.unavailable)
+            }
+        }
+    }
 }
 
 export function refreshDeliveriesLater(keys: readonly string[]): void {

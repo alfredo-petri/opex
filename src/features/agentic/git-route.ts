@@ -25,6 +25,9 @@ export interface GitRoute {
 /** O que a tela mostra da rota. */
 export type GitRouteDto = Pick<GitRoute, "mode" | "base" | "target" | "finalTarget">
 
+export const routeIdentity = (route: Omit<GitRoute, "at" | "baseSha"> | null) =>
+    route ? JSON.stringify([route.epicId, route.integrationId, route.repo, route.mode, route.base, route.target, route.finalTarget]) : ""
+
 export const isIsolated = (route: GitRoute | null | undefined): route is GitRoute => route?.mode === "isolated"
 
 /** Configuração com a base e o destino da mesa. Só em memória: a central salva não muda. */
