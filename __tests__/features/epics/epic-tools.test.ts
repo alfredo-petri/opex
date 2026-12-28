@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.unmock('@/features/epics/server/gate')
 vi.unmock('@/features/epics/server/deliveries')
+vi.unmock('@/features/epics/server/model-overrides')
 vi.mock('ai', () => ({ dynamicTool: (def: unknown) => def }))
 vi.mock('@/features/agentic/server/centrals', () => ({ listCentrals: async () => [] }))
 vi.mock('@/lib/db', () => ({ dbConnect: vi.fn(), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: 'CRIAR', ATUALIZAR: 'ATUALIZAR', MOVER: 'MOVER', EXCLUIR: 'EXCLUIR' } }))
@@ -28,7 +29,11 @@ vi.mock('@/features/observability/server/registry', () => ({ observedProjectOf: 
 vi.mock('@/lib/integrations/runtime', () => ({ getIntegrationConfig: async () => ({}) }))
 vi.mock('@/lib/integrations/server', () => ({ integrationDebug: vi.fn() }))
 vi.mock('@/features/agentic/server/queue', () => ({ notifyTasksColumnChanged: mocks.queue, listCentralQueue: async () => [] }))
-vi.mock('@/features/agentic/server/settings', () => ({ loadAgenticSettings: async () => ({ settings: { columns: { queue: 'todo', onStart: 'doing', onPr: null, onDone: 'done' } } }) }))
+vi.mock('@/features/agentic/server/settings', async () => {
+  const { DEFAULT_AGENTIC_SETTINGS } = await import('@/features/agentic/schemas')
+  return { loadAgenticSettings: async () => ({ settings: { ...DEFAULT_AGENTIC_SETTINGS, columns: { queue: 'todo', onStart: 'doing', onPr: null, onDone: 'done' } } }), assertAgentConfigs: vi.fn(async () => undefined) }
+})
+vi.mock('@/features/ai/server/settings', async (original) => ({ ...(await original<object>()), loadTaskRefinementSettings: async () => ({ settings: { agent: 'plan', model: 'refiner/model', variant: null } }) }))
 vi.mock('@/features/opex-agent/server/watch-events', () => ({ watchTaskMoved: async () => {}, watchTaskArchived: async () => {}, watchTargetDeleted: async () => {} }))
 vi.mock('@/features/github/server/events', () => ({ publishGithubUpdated: vi.fn() }))
 vi.mock('@/features/github/server/mappings', () => ({ getMapping: async () => ({ typeLabels: {}, priorityLabels: {} }) }))
@@ -211,6 +216,23 @@ describe('vínculos e dependências', () => {
     await run('remove_issue_dependency', { repo: REPO, number: 4, blockedBy: 2 })
     await run('remove_sub_issue', { repo: REPO, parent: root, subIssue: 4 })
     expect([mocks.github.blockersOf(`${REPO}#4`), mocks.github.parentOf(`${REPO}#4`), byCode('APP-4').epicId]).toEqual([[], null, null])
+  })
+})
+
+describe('modelos por etapa (OPE-292)', () => {
+  it('define, consulta e volta a herdar com model null', async () => {
+    const epic = await seedEpic()
+    const planning = (result: Result) => (result.roles as { role: string }[]).find((item) => item.role === 'planning')
+    expect(await run('set_epic_model', { epic, role: 'planning', model: 'openai/gpt-5', variant: 'high' })).toMatchObject({ role: 'planning', definedInEpic: true, model: 'openai/gpt-5', variant: 'high' })
+    expect(mocks.audit).toHaveBeenCalledWith(expect.objectContaining({ depois: expect.objectContaining({ modelo: 'openai/gpt-5 (high)', origem: 'agente' }) }))
+    expect(planning(await run('get_epic_models', { epic }))).toMatchObject({ definedInEpic: true })
+    expect(await run('set_epic_model', { epic, role: 'planning', model: null, variant: null })).toMatchObject({ role: 'planning', definedInEpic: false })
+    expect(planning(await run('get_epic_models', { epic }))).toMatchObject({ definedInEpic: false, inherited: { source: 'global' } })
+  })
+
+  it('o Guia da entrega não é etapa do épico', async () => {
+    const epic = await seedEpic()
+    await expect(run('set_epic_model', { epic, role: 'guide', model: 'openai/gpt-5', variant: null })).rejects.toThrow()
   })
 })
 

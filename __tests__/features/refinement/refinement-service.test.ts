@@ -5,6 +5,7 @@ const SPEC = '## Especificação técnica\n\n- critério de aceite\n- localizaç
 const mocks = vi.hoisted(() => {
     const fakeClient = {
         session: {
+            message: { get: vi.fn() },
             get: vi.fn(async () => null),
             create: vi.fn(async ({ location }: { location: { directory: string } }) => ({ id: 'sess-1', location: { directory: location.directory } })),
             interrupt: vi.fn(async () => ({})),
@@ -29,7 +30,7 @@ const mocks = vi.hoisted(() => {
         run: vi.fn(),
         updateTask: vi.fn(async () => {}),
         recordAudit: vi.fn(async () => {}),
-        publishAppEvent: vi.fn(async () => {}),
+        publishAppEvent: vi.fn(async (_event: string, _payload: unknown) => {}),
         publishWorkbenchEvent: vi.fn(),
         isActive: vi.fn(() => false),
         abort: vi.fn(),
@@ -115,6 +116,7 @@ vi.mock('@/features/refinement/server/workbench-link', () => ({
     delegateToWorkbench: mocks.delegate,
 }))
 
+import { taskEpicModels } from '@/features/epics/server/model-overrides'
 import { closeRefinement, continueRefinement, exhaustRefinementRestart, getRefinementState, interruptRefinement, markLostRefinement, queueRefinementStart, reconnectRefinement, recoverRefinement, releaseRefinementSession, replyRefinementForm, sendRefinementMessage, startRefinement } from '@/features/refinement/server/service'
 
 beforeEach(() => {
@@ -147,7 +149,7 @@ beforeEach(() => {
     })
     mocks.updateOne.mockImplementation(async (_filter: unknown, update: { $set?: Record<string, unknown> }) => {
         if (mocks.doc && update.$set) Object.assign(mocks.doc, update.$set)
-        return { modifiedCount: 1 }
+        return { modifiedCount: 1, matchedCount: 1 }
     })
 })
 
@@ -294,6 +296,7 @@ describe('turno e conclusão', () => {
     })
 
     it('OPE-181: limite do provedor no principal: o fallback do Agente Refinador conclui e grava a especificação', async () => {
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
         mocks.settings = { fallbacks: [{ model: 'deepseek/flash', variant: null }] }
         mocks.run
             .mockImplementationOnce(async (_client: unknown, _request: unknown, hooks: { onText?: (d: string) => void }) => {
@@ -306,7 +309,29 @@ describe('turno e conclusão', () => {
         expect(mocks.run).toHaveBeenCalledTimes(2)
         expect(mocks.run.mock.calls[0]![1]).toMatchObject({ agent: { model: 'anthropic/claude' }, providerLimit: { maxWaitMs: 60_000, maxAttempts: 3 } })
         expect(mocks.run.mock.calls[1]![1]).toMatchObject({ sessionId: 'sess-1', agent: { model: 'deepseek/flash' } })
+        expect(mocks.updateOne).toHaveBeenCalledWith(expect.anything(), { $set: expect.objectContaining({
+            turnModel: expect.objectContaining({ model: 'deepseek/flash', fallback: true, source: 'refiner' }),
+        }) })
         expect(mocks.publishWorkbenchEvent).toHaveBeenCalledWith('c'.repeat(24), expect.objectContaining({ type: 'notice', message: expect.stringContaining('continuando com deepseek/flash') }))
+    })
+
+    it('retoma a consolidação enviada sem marco pelo ID confirmado no OpenCode', async () => {
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura 1')).mockRejectedValueOnce(new Error('leitura 2'))
+        mocks.run.mockResolvedValueOnce({ outcome: 'succeeded', text: 'Sem especificação', message: null, costUsd: 0, durationMs: 1 })
+            .mockImplementationOnce(() => new Promise(() => {}))
+            .mockResolvedValueOnce({ outcome: 'succeeded', text: SPEC, message: null, costUsd: 0, durationMs: 1 })
+        await startRefinement('t1')
+        await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2))
+        const id = mocks.run.mock.calls[1]![1].messageId
+        expect(id).toMatch(/^msg_/)
+        expect(mocks.doc?.attemptMessageId).toBe(id)
+        mocks.isActive.mockReturnValue(false)
+        mocks.doc = { ...mocks.doc, runState: 'interrupted' }
+        mocks.fakeClient.session.message.get.mockResolvedValueOnce({ type: 'user', id, time: { created: 1234 } })
+        mocks.probe.mockResolvedValueOnce({ outcome: 'recovered', follow: true })
+        await reconnectRefinement('t1')
+        await vi.waitFor(() => expect(mocks.doc?.resolved).toBe(true))
+        expect(mocks.run.mock.calls[2]![1]).toMatchObject({ attach: true, startedAt: 1234 })
     })
 
     it('OPE-181: limite sem fallback: o refinamento falha com o motivo real', async () => {
@@ -426,13 +451,59 @@ describe('turno e conclusão', () => {
         })
     })
 
+    it('atualiza a mesa ainda em execução e não recupera a resposta anterior se cair antes de enviar a consolidação', async () => {
+        const centralId = 'a'.repeat(24)
+        mocks.link = { id: 'w1', centralId, stage: 'refining', refinementModel: null }
+        const second = { model: 'openai/b', variant: 'high' }
+        vi.mocked(taskEpicModels).mockResolvedValueOnce({}).mockResolvedValueOnce({ refinement: second })
+        const seen: unknown[] = []
+        const previousIdle = Date.now() + 5000
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura transitória')).mockResolvedValueOnce({ time: { idle: previousIdle } } as never)
+        const { tryMarkWorkbenchActive } = await import('@/features/agentic/server/hub')
+        vi.mocked(tryMarkWorkbenchActive).mockImplementationOnce(() => {
+            mocks.isActive.mockReturnValue(true)
+            return true
+        })
+        mocks.run.mockResolvedValueOnce({ outcome: 'succeeded', text: 'Sem especificação', message: null, costUsd: 0, durationMs: 1 })
+        mocks.publishAppEvent.mockImplementation(async (event, payload) => {
+            if (event !== 'agentic-updated') return
+            seen.push({ payload, model: mocks.doc?.turnModel, state: mocks.doc?.runState })
+            // Suspende o processo na publicação posterior à gravação, antes do segundo envio.
+            if (seen.length === 2) await new Promise<void>(() => {})
+        })
+        try {
+            await startRefinement('t1', { fromWorkbench: true })
+            await vi.waitFor(() => expect(seen).toHaveLength(2))
+            const payload = { centralId, workbenchId: 'w1', taskId: 't1', turnModelChanged: true }
+            expect(seen).toMatchObject([
+                { payload, model: { model: 'anthropic/claude', source: 'refiner' }, state: 'running' },
+                { payload, model: { ...second, source: 'epic' }, state: 'running' },
+            ])
+            mocks.isActive.mockReturnValue(false)
+            mocks.doc = { ...mocks.doc, runState: 'interrupted' }
+            mocks.probe.mockImplementationOnce(async (_session, since) => previousIdle >= since
+                ? { outcome: 'recovered', follow: true } : { outcome: 'nothing', follow: false })
+            await reconnectRefinement('t1')
+            expect(mocks.probe).toHaveBeenCalledWith('sess-1', previousIdle + 1)
+            expect(mocks.run).toHaveBeenCalledOnce()
+            expect(mocks.doc?.reconnect).toMatchObject({ outcome: 'nothing' })
+        } finally {
+            mocks.publishAppEvent.mockResolvedValue(undefined)
+        }
+    })
+
     it('turno sem a especificação dispara a consolidação automática e conclui sem exigir Continuar', async () => {
+        mocks.fakeClient.session.get.mockRejectedValueOnce(new Error('leitura transitória')).mockResolvedValueOnce(null)
+        const first = { model: 'openai/a', variant: 'low' }
+        const second = { model: 'openai/b', variant: 'high' }
+        vi.mocked(taskEpicModels).mockResolvedValueOnce({ refinement: first }).mockResolvedValueOnce({ refinement: second })
         mocks.run
             .mockResolvedValueOnce({ outcome: 'succeeded', text: 'Tudo esclarecido!', message: null, costUsd: 0, durationMs: 1 })
             .mockResolvedValueOnce({ outcome: 'succeeded', text: SPEC, message: null, costUsd: 0, durationMs: 1 })
         await startRefinement('t1')
         await vi.waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2), { timeout: 3000 })
         // A segunda rodada é a consolidação, sem novas perguntas.
+        expect(mocks.run.mock.calls.map((call) => (call[1] as { agent: unknown }).agent)).toMatchObject([first, second])
         const secondText = (mocks.run.mock.calls[1]![1] as { text: string }).text
         expect(secondText).toContain('NÃO faça novas perguntas')
         await vi.waitFor(() => expect(mocks.updateTask).toHaveBeenCalledWith('t1', { technicalSpec: '- critério de aceite\n- localização: /tarefas\n- edge case: vazio' }, 'local'))
@@ -687,6 +758,23 @@ describe('refinamento na mesa de trabalho (OPE-137)', () => {
         await startRefinement('t1', { fromWorkbench: true })
         await vi.waitFor(() => expect(mocks.run).toHaveBeenCalled())
         expect((mocks.run.mock.calls[0]![1] as { agent: unknown }).agent).toEqual({ agent: null, model: 'openai/gpt-5', variant: 'high' })
+    })
+
+    it.each([
+        ['sem mesa: o do épico', null, 'epic/refiner'],
+        ['mesa sem troca: o do épico', { id: 'w1', centralId: 'a'.repeat(24), stage: 'refining', refinementModel: null }, 'epic/refiner'],
+        ['mesa com troca: o da mesa', { id: 'w1', centralId: 'a'.repeat(24), stage: 'refining', refinementModel: { model: 'openai/gpt-5', variant: null } }, 'openai/gpt-5'],
+    ])('OPE-292: modelo do refinamento de tarefa em épico — %s', async (_name, link, expected) => {
+        vi.mocked(taskEpicModels).mockResolvedValue({ refinement: { model: 'epic/refiner', variant: null } })
+        try {
+            mocks.link = link
+            mocks.run.mockReturnValue(new Promise(() => undefined))
+            await startRefinement('t1', { fromWorkbench: true })
+            await vi.waitFor(() => expect(mocks.run).toHaveBeenCalled())
+            expect((mocks.run.mock.calls[0]![1] as { agent: { model: string } }).agent.model).toBe(expected)
+        } finally {
+            vi.mocked(taskEpicModels).mockResolvedValue({})
+        }
     })
 
     it('concluído com a mesa em Refinando: a sessão fica para o Continuar refinamento', async () => {

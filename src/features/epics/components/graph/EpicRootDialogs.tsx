@@ -11,7 +11,7 @@ import { EpicEditDialog } from "../dialogs/EpicEditDialog"
 import { ReopenEpicDialog } from "../dialogs/ReopenEpicDialog"
 
 interface EpicRootDialogsProps {
-    type: "edit-epic" | "conclude-epic" | "reopen-epic"
+    type: "edit-epic" | "epic-models" | "conclude-epic" | "reopen-epic"
     epic: EpicSummaryDto
     onClose: () => void
     onFailure: (message: string) => void
@@ -23,11 +23,12 @@ export function EpicRootDialogs({ type, epic, onClose, onFailure }: EpicRootDial
     const { save, pending } = useSaveEpic(epic)
     const { columns } = useTaskBoard()
     const tasks = useTaskList(false).data?.tasks ?? []
-    if (type === "edit-epic")
+    if (type === "edit-epic" || type === "epic-models")
         return (
             <EpicEditDialog
                 epic={epic}
                 open
+                initialTab={type === "epic-models" ? "models" : "general"}
                 submitting={pending}
                 onClose={onClose}
                 onSubmit={async (values) => {

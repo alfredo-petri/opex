@@ -1,3 +1,5 @@
+import type { EpicUpdatedEvent } from "@/features/epics/types"
+
 /**
  * Alvo de um `agentic-updated` de mesa (`{ centralId, workbenchId, taskId }`) e quais consultas são de
  * outra mesa (módulo puro, OPE-188). Uma consulta de outra mesa só fica desatualizada: é buscada de novo
@@ -37,3 +39,7 @@ export function isOtherWorkbenchQuery(queryKey: readonly unknown[], target: Work
     if (BY_WORKBENCH.has(kind)) return id !== target.workbenchId
     return false
 }
+
+/** Mudanças de um épico que trocam o modelo herdado pelas mesas: os modelos dele ou as tarefas que fazem parte dele (OPE-292). */
+const EPIC_MODEL_CHANGES: ReadonlySet<EpicUpdatedEvent["change"]> = new Set(["models", "children", "created"])
+export const changesEpicModels = (event: EpicUpdatedEvent | null | undefined) => Boolean(event && EPIC_MODEL_CHANGES.has(event.change))

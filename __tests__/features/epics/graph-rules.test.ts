@@ -106,11 +106,13 @@ describe('ações', () => {
   })
 
   it('a raiz edita, sincroniza e só conclui com tudo terminado; encerrada, reabre', () => {
-    expect(ids(ROOT)).toEqual(expect.arrayContaining(['edit-epic', 'sync-epic']))
+    expect(ids(ROOT)).toEqual(expect.arrayContaining(['edit-epic', 'epic-models', 'sync-epic']))
     expect(ids(ROOT)).not.toContain('conclude-epic')
     expect(nodeActions(ROOT, { epicActive: true, epicComplete: true }).map((item) => item.id)).toContain('conclude-epic')
     const closed = nodeActions(ROOT, { epicActive: false, epicComplete: true }).map((item) => item.id)
     expect(closed).toContain('reopen-epic')
+    // Consulta os modelos também com o épico encerrado (a aba abre somente leitura).
+    expect(closed).toContain('epic-models')
     expect(closed).not.toContain('conclude-epic')
     expect(closed).not.toContain('create-dependent')
   })

@@ -68,6 +68,7 @@ vi.mock('@/features/agentic/server/workflow', () => ({ getWorkbench: mocks.getWo
 
 import { AgenticFork, AgenticWorkbench } from '@/lib/db/models/Agentic'
 import { defaultCentralConfig } from '@/features/agentic/schemas'
+import { taskEpicModels } from '@/features/epics/server/model-overrides'
 import { closeFork, integrateFork, openFork, sendForkMessage, setForkModel } from '@/features/agentic/server/forks'
 
 type Docs = { docs: Record<string, unknown>[]; create: (doc: Record<string, unknown>) => Promise<{ _id: string }> }
@@ -188,6 +189,23 @@ describe('trocar o modelo do fork', () => {
     await sendForkMessage(id, dto.id, 'e sem a mesa?')
     expect(lastTurn().agent).toEqual({ agent: 'plan', model: null, variant: null })
     await settle(dto.id)
+  })
+
+  it('Fork do épico (OPE-292): vale sem troca no fork nem na mesa e é relido a cada mensagem', async () => {
+    vi.mocked(taskEpicModels).mockResolvedValue({ fork: { model: 'openai/o3', variant: 'low' } })
+    try {
+      const id = await workbench()
+      const dto = await openFork(id, 'a')
+      expect(dto.model).toMatchObject({ model: 'openai/o3', variant: 'low', overridden: false, source: 'epic' })
+      await settle(dto.id)
+      expect(lastTurn().agent).toEqual({ agent: 'plan', model: 'openai/o3', variant: 'low' })
+      bench(id).modelOverrides = { fork: { model: 'anthropic/opus', variant: null } }
+      await sendForkMessage(id, dto.id, 'e agora?')
+      expect(lastTurn().agent.model).toBe('anthropic/opus')
+      await settle(dto.id)
+    } finally {
+      vi.mocked(taskEpicModels).mockResolvedValue({})
+    }
   })
 
   it('fork que não está em aberto não troca (409)', async () => {

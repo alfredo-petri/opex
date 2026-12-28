@@ -28,6 +28,7 @@ fala com o Prometheus.
 | `observability.detail.open` | Navegador | Do clique na operação até o detalhe aparecer | — |
 | `epics.health.open` | Navegador | Da troca para o modo Saúde até a saúde aparecer nos cartões | `epic_health_open` |
 | `epics.health.read` | Servidor | Consulta da saúde de um épico | — |
+| `epics.models.save` | Servidor | Troca ou volta à herança do modelo de uma etapa do épico, pela tela ou por um agente | — |
 | `prognostic.findings.open` | Navegador | Da abertura da aba Saúde de uma entrega até os achados aparecerem | `prognostic_findings_open` |
 | `prognostic.proposal.convert` | Servidor | Criação da tarefa e da issue de uma proposta aprovada; a nova tentativa conta de novo | — |
 | `prognostic.monitor.check` | Servidor | Conferência de um épico acompanhado (agenda, cobrança, orçamento e dados), sem IA | — |
@@ -38,6 +39,13 @@ fala com o Prometheus.
   viram label.
 - As operações do navegador também somam em `app_operation_release_total`, com `operation`, `outcome` e `release_age`: quantas
   versões a aba está atrás do servidor (`0` a `5`, ou `other` quando não dá para saber).
+- **Modelos do épico**: `opex_epic_model_changes_total` e `opex_epic_model_change_duration_ms_total` contam ações e somam
+  duração por `role`, `origin` (tela/agente), `action` (save/remove) e `result` (ok/error). A contagem e a duração usam
+  a mesma decisão de amostragem, tanto na gravação como nos turnos. Reconexões usam a origem do envio e só contam se
+  acompanharem o turno e a origem for conhecida.
+- **Turnos dos agentes da mesa** (OPE-292, `src/lib/telemetry/model-turns.ts`): `opex_model_turns_total` (quantidade) e
+  `opex_model_turn_duration_ms_total` (soma, em ms), com `role` (etapa), `origin` (nível que definiu o modelo: `workbench`, `epic`,
+  `central`...) e `result` (`ok`, `error`, `cancelled`). Sem ids nem nomes de modelo. O fallback não muda a origem.
 - **Filtro** (`useTaskListTelemetry`): a busca conta uma vez, 600 ms depois da última tecla. "Mostrar arquivadas" espera a
   consulta ao servidor; os outros filtros rodam no navegador. Restaurar filtros salvos, ordenar, trocar de visualização ou
   repetir o mesmo valor não conta. O valor pesquisado ou escolhido nunca sai da tela.

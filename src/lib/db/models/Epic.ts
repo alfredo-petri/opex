@@ -63,6 +63,8 @@ export interface IEpic {
     checkedAt: Date | null
     checkError: string | null
     execution?: IEpicExecution | null
+    /** Modelo/variante das mesas das entregas, por papel (OPE-292); papel ausente = herda da central. */
+    modelOverrides?: Partial<Record<string, { model: string; variant: string | null }>>
     cycles?: IEpicCycle[]
     createdAt: Date
     updatedAt: Date
@@ -81,6 +83,8 @@ const EpicSchema = new Schema<IEpic>(
         checkedAt: { type: Date, default: null },
         checkError: { type: String, default: null },
         execution: { type: Schema.Types.Mixed, default: null },
+        // Sem padrão `null`: cada papel é gravado sozinho (`modelOverrides.<papel>`), e o Mongo não cria campo dentro de `null`.
+        modelOverrides: { type: Schema.Types.Mixed },
         cycles: { type: [Schema.Types.Mixed] as unknown as IEpicCycle[], default: [] },
     },
     { collection: "epics", versionKey: false, timestamps: true },

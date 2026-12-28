@@ -21,6 +21,7 @@ export const TELEMETRY_CATALOG = defineTelemetryCatalog([
     { name: "observability.detail.open", feature: "observability", side: "browser", label: "Abrir o detalhe de uma operação", description: "Do clique na operação até o detalhe aparecer" },
     { name: "epics.health.open", feature: "epics", side: "browser", label: "Abrir o modo Saúde do grafo", description: "Da troca de modo até a saúde aparecer nos cartões", event: "epic_health_open" },
     { name: "epics.health.read", feature: "epics", side: "server", label: "Ler a saúde das entregas", description: "Consulta da saúde de um épico na API" },
+    { name: "epics.models.save", feature: "epics", side: "server", label: "Salvar um modelo do épico", description: "Troca ou volta à herança do modelo de uma etapa, pela tela ou por um agente" },
     { name: "prognostic.findings.open", feature: "prognostic", side: "browser", label: "Abrir os achados de uma entrega", description: "Da abertura da aba Saúde até os achados aparecerem", event: "prognostic_findings_open" },
     { name: "prognostic.proposal.convert", feature: "prognostic", side: "server", label: "Criar a tarefa de uma proposta", description: "Tarefa e issue de cada proposta aprovada; a nova tentativa conta de novo" },
     { name: "prognostic.monitor.check", feature: "prognostic", side: "server", label: "Conferir um épico acompanhado", description: "Agenda, cobrança, orçamento e dados de um épico, sem IA" },

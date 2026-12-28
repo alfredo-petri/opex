@@ -88,10 +88,10 @@ export interface SlotQueueDto {
 }
 
 /**
- * De onde vem o modelo efetivo: troca do fork, troca da mesa, central, Configurações Padrão (global),
+ * De onde vem o modelo efetivo: troca do fork, troca da mesa, épico da tarefa (OPE-292), central, Configurações Padrão (global),
  * Agente Refinador (papel Refinamento) ou Agente Adversário (papel de mesmo nome — OPE-187).
  */
-export type ModelSourceDto = "fork" | "workbench" | "central" | "global" | "refiner" | "adversary"
+export type ModelSourceDto = "fork" | "workbench" | "epic" | "central" | "global" | "refiner" | "adversary"
 
 /** Modelo efetivo de um papel na mesa ou no fork: o do papel (`overridden: false`) ou o trocado. */
 export interface ModelChoiceDto {
@@ -99,12 +99,20 @@ export interface ModelChoiceDto {
     model: string | null
     variant: string | null
     overridden: boolean
-    /** Valor sem a troca deste nível (na mesa: central/global; no fork: o Fork da mesa). */
+    /** Valor sem a troca deste nível (na mesa: épico/central/global; no fork: o Fork da mesa). */
     inherited?: { model: string | null; variant: string | null }
-    /** Origem do valor efetivo (precedência fork > mesa > central > global). */
+    /** Origem do valor efetivo (precedência fork > mesa > épico > central > global). */
     source?: ModelSourceDto
     /** Origem do valor herdado (o que vale ao voltar ao padrão). */
     inheritedSource?: ModelSourceDto
+}
+
+/** Modelo solicitado no turno em andamento; difere do modelo efetivo quando a configuração muda durante o turno (OPE-292). */
+export interface TurnModelDto {
+    fallback?: boolean
+    model: string | null
+    variant: string | null
+    source: ModelSourceDto
 }
 
 /**
@@ -165,6 +173,8 @@ export interface WorkbenchDto {
     forksDonePrompt: { count: number; at: string } | null
     /** Modelo efetivo de cada papel da conversa principal (`null` quando a central não pôde ser lida). */
     models: WorkbenchModelsDto | null
+    /** Modelo do turno em andamento na conversa principal (`null` = nenhum agente trabalhando agora). */
+    turnModel?: TurnModelDto | null
     /** Chat durante a execução (padrão global + ajuste da central): mensagens com o agente trabalhando. */
     liveChat: boolean
     /** O Agente Adversário se aplica a esta mesa (ativo e a central no escopo): passo "Revisão adversária" na trilha. */
@@ -231,6 +241,8 @@ export interface ForkDto {
     readOnly: boolean
     /** Modelo efetivo do fork (papel Fork da conversa ou o trocado; `null` quando a central não pôde ser lida). */
     model: ModelChoiceDto | null
+    /** Modelo da resposta em andamento (`null` = o fork não está respondendo). */
+    turnModel?: TurnModelDto | null
     /** Chat durante a execução (padrão global + ajuste da central). */
     liveChat: boolean
     forkedFromStage: WorkbenchStage

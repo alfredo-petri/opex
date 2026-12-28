@@ -200,6 +200,26 @@ describe('build na Builder Machine (integração ativa)', () => {
 })
 
 describe('build com backup (OPE-54)', () => {
+  it('relê o modelo e a variante do épico entre o preparo e a correção', async () => {
+    const { taskEpicModels } = await import('@/features/epics/server/model-overrides')
+    const first = { model: 'openai/a', variant: 'high' }
+    const second = { model: 'openai/b', variant: 'low' }
+    vi.mocked(taskEpicModels).mockResolvedValue({ build: first })
+    mocks.runBuild.mockImplementationOnce(async () => {
+      vi.mocked(taskEpicModels).mockResolvedValue({ build: second })
+      return { exitCode: 1, tail: 'erro na imagem' }
+    })
+    try {
+      const wb = await workbench()
+      await startBuildTurn(String(wb._id))
+      await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+      expect(mocks.runTurn.mock.calls.map(([, req]) => req.agent)).toMatchObject([first, second])
+      expect(mocks.runBuild).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.mocked(taskEpicModels).mockResolvedValue({})
+    }
+  })
+
   it('reserva o backup e manda criar o dump antes de publicar a prévia', async () => {
     const wb = await workbench()
 
