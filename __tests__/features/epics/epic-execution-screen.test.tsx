@@ -181,6 +181,16 @@ describe('barra de execução', () => {
 })
 
 describe('iniciar disponíveis', () => {
+  it('permite conferir a nova rota quando o único card está retido na fila', async () => {
+    const { bar } = await mount({ mode: 'assisted', eligible: [], queued: 1, tasks: [
+      { taskId: 'a', ineligible: 'queued', dispatch: { status: 'queued', origin: 'selection', hold: 'route_changed', attempts: 0 } },
+    ] })
+    click(bar, 'Iniciar disponíveis (1)')
+    fireEvent.click(card(A))
+    click(screen.getByRole('region', { name: 'Escolha das entregas' }), 'Iniciar escolhidas')
+    expect(await within(screen.getByRole('alertdialog')).findByRole('list', { name: 'Branches usadas' })).toBeTruthy()
+  })
+
   it('escolhe pelo grafo só o que está disponível e envia as escolhidas', async () => {
     const { shown, bar } = await mount({ mode: 'assisted' })
     click(bar, 'Iniciar disponíveis (2)')

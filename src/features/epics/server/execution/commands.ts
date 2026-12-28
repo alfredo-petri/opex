@@ -133,11 +133,12 @@ export async function startEpicTasks(epicId: string, taskIds: readonly string[],
         const fresh = chosen.filter((item) => !held.includes(item))
         const refused = fresh.filter((item) => item.ineligible !== null && !((item.ineligible === "withdrawn" || item.ineligible === "failed" || item.ineligible === "awaiting_release") && !item.central.problem && !item.blocked))
         if (refused.length) throw new DomainError(409, refused.map((item) => `${item.task.code}: ${INELIGIBLE_LABELS[item.ineligible!].toLowerCase()}`).join("; "), EPIC_EXECUTION_ERROR.notEligible, { taskIds: refused.map((item) => item.id) })
-        for (const item of held) await EpicDispatch.updateOne({ _id: item.dispatch!._id, status: "queued" }, { $set: { origin: "selection", runId: null, actorId, attempts: 0, nextAttemptAt: null } })
+        const confirmed = (task: typeof chosen[number]["task"]) => task.taskType === "plugin" ? undefined : expectedRoutes?.[task.projectId]
+        for (const item of held) await EpicDispatch.updateOne({ _id: item.dispatch!._id, status: "queued" }, { $set: { origin: "selection", expectedRoute: confirmed(item.task) ?? item.dispatch!.expectedRoute ?? null, runId: null, actorId, attempts: 0, nextAttemptAt: null } })
         // Escolher a entrega já é liberá-la.
         const retained = fresh.filter((item) => item.ineligible === "awaiting_release").map((item) => item.id)
         if (retained.length) await releaseTasks(retained)
-        for (const item of fresh) await createDispatch(snapshot, item, "selection", actorId)
+        for (const item of fresh) await createDispatch(snapshot, item, "selection", actorId, confirmed(item.task))
         return { root: snapshot.root, codes: chosen.map((item) => item.task.code), released: held.map((item) => item.id), execution: snapshot.execution }
     })
     await audit(root as EpicRoot["root"], actorId, source, {}, { iniciadas: codes.join(", ") })

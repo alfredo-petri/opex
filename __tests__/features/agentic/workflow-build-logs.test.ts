@@ -98,7 +98,7 @@ vi.mock('@/features/agentic/server/build-logs', () => ({
   restartBuildSection: mocks.restartSection,
   setBuildRun: mocks.setRun,
 }))
-vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => true) }))
+vi.mock('@/features/agentic/server/preview-build', () => ({ runPreviewBuild: mocks.runBuild, releasePreviewBuild: vi.fn(async () => true), previewJobExists: vi.fn() }))
 vi.mock('@/features/agentic/server/reconnect', () => ({ probeReconnect: mocks.probe }))
 vi.mock('@/features/agentic/server/remote-preview', () => ({ reserveRemotePreview: mocks.reserveRemote, invalidateRemotePreview: mocks.invalidateRemote, assertRemotePreview: mocks.assertRemote, remotePreviewTimeoutMinutes: (minutes: number) => Math.max(25, minutes) }))
 vi.mock('@/features/agentic/server/log', () => ({ centralLogger: () => ({ info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() }) }))
@@ -112,7 +112,7 @@ vi.mock('@/features/agentic/server/runner', () => ({ runAgentTurn: mocks.runTurn
 vi.mock('@/features/tasks/server/service', () => ({ getTask: vi.fn(), moveTask: vi.fn() }))
 vi.mock('@/features/ai/task-context-prompt', () => ({ buildTaskContextPrompt: vi.fn(() => 'tarefa') }))
 
-import { releasePreviewBuild } from '@/features/agentic/server/preview-build'
+import { previewJobExists, releasePreviewBuild } from '@/features/agentic/server/preview-build'
 import { readBuiltVersion } from '@/features/agentic/server/preview-version'
 import { checkDeliveryGuide, ensureDeliveryGuide } from '@/features/delivery-guide/server/workflow-hook'
 import { AgenticBuildJob, AgenticWorkbench } from '@/lib/db/models/Agentic'
@@ -405,7 +405,21 @@ describe('workflow — build da prévia rodado pelo app', () => {
     expect((mocks.runBuild.mock.calls[0]![0] as { jobId: string }).jobId).toBe('build-abc')
   })
 
-  it.each([false, true])('reconexão remota com PR para main: só acompanha o job já confirmado (confirmado: %s)', async (jobConfirmed) => {
+  it('sem resposta conclusiva do host, preserva a reserva sem reenviar o comando', async () => {
+    mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: githubConfig() })
+    vi.mocked(previewJobExists).mockResolvedValue(null)
+    const wb = await workbench({
+      stage: 'building', runState: 'interrupted', lastStage: 'building', lastPrompt: { stage: 'building', text: UP },
+      previewBuild: { method: 'github', port: 4015, job: 'build-abc', jobConfirmed: false, prepared: true, attempt: 'a1', statePath: '/srv/a1.json' },
+    })
+    const response = await reconnect(String(wb._id))
+    expect(response.reconnect?.outcome).toBe('transient')
+    expect(doc()).toMatchObject({ runState: 'interrupted', previewBuild: { job: 'build-abc', jobConfirmed: false } })
+    expect(mocks.runBuild).not.toHaveBeenCalled()
+  })
+
+  it.each([[false, false], [false, true], [true, true]] as const)('reconexão remota com PR para main: confirmado %s, presente no host %s', async (jobConfirmed, present) => {
+    vi.mocked(previewJobExists).mockResolvedValue(present)
     mocks.loadCentral.mockResolvedValue({ doc: { projectName: 'App', projectId: 'p1' }, config: githubConfig() })
     mocks.probe.mockResolvedValue({ outcome: 'finished' })
     gh.request.mockResolvedValue([{ html_url: 'https://github.com/org/app/pull/9', head: { ref: 'feat/ope-88' }, base: { ref: 'main' } }])
@@ -422,11 +436,15 @@ describe('workflow — build da prévia rodado pelo app', () => {
       gitRoute: { mode: 'isolated', repo: 'org/app', base: 'epic/x', target: 'epic/x', finalTarget: 'main' },
       previewBuild: { method: 'github', port: 4015, job: 'build-abc', jobConfirmed, prepared: true, attempt: 'a1', statePath: '/srv/a1.json' },
     })
-    await reconnect(String(wb._id))
-    await vi.waitFor(() => expect(mocks.runBuild).toHaveBeenCalledWith(expect.objectContaining({ follow: jobConfirmed })))
-    if (jobConfirmed) await vi.waitFor(() => expect(doc().stage).toBe('preview'))
-    else await vi.waitFor(() => expect(gh.request).toHaveBeenCalledWith(expect.stringContaining('/pulls?state=open')))
-    expect(gh.request).toHaveBeenCalledTimes(jobConfirmed ? 0 : 1)
+    const response = await reconnect(String(wb._id))
+    expect(previewJobExists).toHaveBeenCalledTimes(jobConfirmed ? 0 : 1)
+    expect(mocks.runBuild).toHaveBeenCalledWith(expect.objectContaining({ follow: present }))
+    if (present) await vi.waitFor(() => expect(doc().stage).toBe('preview'))
+    else {
+      expect(response.reconnect).toMatchObject({ outcome: 'nothing', message: expect.stringMatching(/main.*epic\/x.*Corrija/) })
+      expect(doc()).toMatchObject({ runState: 'failed', error: response.reconnect?.message })
+    }
+    expect(gh.request).toHaveBeenCalledTimes(present ? 0 : 1)
     expect(sent).not.toHaveBeenCalled()
   })
 

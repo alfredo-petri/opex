@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { outputTail, releasePreviewBuild, runPreviewBuild } from '@/features/agentic/server/preview-build'
+import { outputTail, previewJobExists, releasePreviewBuild, runPreviewBuild } from '@/features/agentic/server/preview-build'
 import { detachedReleaseCommand } from '@/features/local-docker/detached-commands'
 import type { HostRunner } from '@/features/local-docker/server/shell'
 
@@ -30,6 +30,15 @@ describe('runPreviewBuild', () => {
 })
 
 describe('retomada e limpeza do job', () => {
+  it.each([['present', true], ['absent', false], ['', null]] as const)('sonda somente leitura do job: %s', async (output, expected) => {
+    const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output }))
+    expect(await previewJobExists('build-3', run)).toBe(expected)
+    const command = run.mock.calls[0]![0]
+    expect(command).toContain('/pid')
+    expect(command).toContain('/exit')
+    expect(command).not.toMatch(/mkdir|nohup|cmd\.sh/)
+  })
+
   it('mantém o job no host e, na retomada, só acompanha', async () => {
     const run = vi.fn<HostRunner>(async () => ({ exitCode: 0, output: '' }))
     await runPreviewBuild({ run: 'x', jobId: 'build-3', timeoutMs: 1_000, signal: new AbortController().signal, onOutput: vi.fn(), follow: true }, run)

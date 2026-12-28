@@ -13,7 +13,7 @@ import { getLocalUser } from "@/lib/local-user"
 import { buildTaskContextPrompt } from "@/features/ai/task-context-prompt"
 import { getTask, moveTask } from "@/features/tasks/server/service"
 import { EPIC_ERROR } from "@/features/epics/constants"
-import { epicFlowOf } from "@/features/epics/server/execution/dispatches"
+import { epicFlowOf, queuedRoute } from "@/features/epics/server/execution/dispatches"
 import { assertNotEpicRoot, assertTaskStartable, isEpicRoot, withStartableTask } from "@/features/epics/server/gate"
 import { INTEGRATION_ERROR } from "@/features/epics/integration/constants"
 import { assertWorkbenchRoute, prepareRoute, type PreparedRoute } from "@/features/epics/server/integration/route"
@@ -71,7 +71,7 @@ import { createRunFollower } from "./github-run-follow"
 import { appendBuildOutput, beginBuildSection, dropBuilds, restartBuildSection, resumeBuild, setBuildRun, settleBuild, startBuild } from "./build-logs"
 import { AttachUnavailableError, launchInBackground } from "./attach"
 import { holdBuildJob, releaseBuildJob } from "./build-job-cleanup"
-import { runPreviewBuild } from "./preview-build"
+import { previewJobExists, runPreviewBuild } from "./preview-build"
 import { buildQueuePosition, buildQueuePositions, pumpBuildQueue } from "./build-queue"
 import { cleanupTargets, cleanupVerificationCommands, deletionContext, hasCleanupWork, type CleanupTargets } from "./environment-cleanup"
 import { entryColumnForProject, loadCentral, publishAgentic, repoForProject } from "./centrals"
@@ -1136,13 +1136,14 @@ async function releaseTurnClaim(doc: IAgenticWorkbench, claimId: string): Promis
  * Reconexão que não chegou a acompanhar a execução (OPE-281): a mesa volta ao estado em que estava, inclusive na espera
  * da retomada automática, em vez de virar falha. Um Parar no meio do caminho vence.
  */
-async function undoAttach(previous: IAgenticWorkbench): Promise<void> {
+async function undoAttach(previous: IAgenticWorkbench, cause: unknown): Promise<void> {
+    const conflict = cause instanceof PreviewRouteConflict ? cause.message : null
     const id = String(previous._id)
     const mine = { _id: previous._id, runState: "running", "runOwner.id": currentRunOwner().id }
     const pending = { pendingPermissions: [], pendingForms: [] }
     const undone = await AgenticWorkbench.updateOne(
         { ...mine, stopRequestedAt: previous.stopRequestedAt ?? null },
-        { $set: { runState: previous.runState, error: previous.error ?? null, restart: previous.restart ?? null, reconnect: { outcome: "transient", message: null, at: new Date() }, ...pending } },
+        { $set: { runState: conflict ? "failed" : previous.runState, error: conflict ?? previous.error ?? null, restart: conflict ? null : previous.restart ?? null, reconnect: { outcome: conflict ? "nothing" : "transient", message: conflict, at: new Date() }, ...pending } },
     )
     if (undone.modifiedCount !== 1) await AgenticWorkbench.updateOne(mine, { $set: { runState: "interrupted", error: "Interrompido pelo usuário", ...pending } })
     await syncWorkbenchTimer(id)
@@ -1245,7 +1246,7 @@ async function launchTurn(loaded: Loaded, turn: TurnPlan, options: LaunchOptions
     await launchInBackground({
         attach: turn.attach === true,
         run: (onAttached) => executeTurns(id, turn, controller, onAttached, turn.attach ? (loaded.doc.stopRequestedAt ?? null) : null),
-        undo: () => undoAttach(loaded.doc),
+        undo: (cause) => undoAttach(loaded.doc, cause),
         onError: (error) => log.error("Falha inesperada na mesa", error),
         onEnd: () => {
             clearWorkbenchActive(id, controller)
@@ -1497,9 +1498,13 @@ async function buildTurn(
         }
         return afterBuild(client, loaded)
     }
-    // O app reiniciou antes de o host confirmar o job reservado (OPE-281): o início é repetido com o mesmo id, e o host o
-    // ignora se o comando já rodou. Sem o OpenCode, a retomada tenta de novo com a reserva intacta.
+    // Prévia remota sem confirmação: só se repete o início se o host confirmar a ausência do job reservado.
     let unconfirmedJob = resumeJob !== null && saved?.jobConfirmed === false
+    if (remote && unconfirmedJob && resumeJob) {
+        const exists = await previewJobExists(resumeJob).catch(() => null)
+        if (exists === null) throw new AttachUnavailableError()
+        if (exists) unconfirmedJob = false
+    }
     if (unconfirmedJob && (await probeReconnect(sessionId, stepStart(doc))).outcome === "transient") throw new AttachUnavailableError()
     let step: BuildAgentStep | null = null
     // Reconexão sem comando no host: o agente estava preparando ou corrigindo (acompanha o turno dele).
@@ -1614,6 +1619,7 @@ async function buildTurn(
         } catch (error) {
             // Sem o script, o acompanhamento do run não pode seguir escrevendo no log (o próximo build seria outro).
             follower?.abort()
+            if (!following && isRouteRefusal(error)) throw new PreviewRouteConflict(error.message)
             if (!following) throw new AttachUnavailableError(errorText(error))
             throw error
         }
@@ -2517,12 +2523,13 @@ export async function startWorkbench(centralId: string, taskId: string, text?: s
  * 19); senão, vai ao planejamento como sempre.
  */
 export async function startWorkbenchFromQueue(centralId: string, taskId: string): Promise<void> {
+    const expectedRoute = await queuedRoute(taskId)
     const refinement = await (await refinementModule()).refinementSnapshot(taskId)
     if (refinement && !refinement.concluded) {
-        await openRefinementInCentral(centralId, taskId, {}, "queue")
+        await openRefinementInCentral(centralId, taskId, { expectedRoute }, "queue")
         return
     }
-    await startWorkbenchInCentral(centralId, taskId, undefined, undefined, undefined, "queue")
+    await startWorkbenchInCentral(centralId, taskId, undefined, undefined, undefined, "queue", expectedRoute)
 }
 
 /** Chamado pelo motor já dentro da decisão serializada de vagas da central (sem trocas de modelo: elas vêm da abertura pela tela). */
@@ -3358,6 +3365,8 @@ async function completeManually(loaded: Loaded, reason: string, fromStage: Workb
 }
 
 /** `active`: já havia turno vivo; `superseded`: outro início venceu a disputa, ou a condição de quem pediu não vale mais. */
+class PreviewRouteConflict extends AttachUnavailableError {}
+
 type ReconnectAttempt = ReconnectOutcome | "active" | "superseded"
 
 const sharedReconnect = (id: string, accepts: (doc: IAgenticWorkbench) => boolean = () => true): Promise<ReconnectAttempt> => shareReconnect(`workbench:${id}`, () => attemptReconnect(id, accepts))
@@ -3387,6 +3396,7 @@ async function attemptReconnect(id: string, accepts: (doc: IAgenticWorkbench) =>
             return outcome
         } catch (error) {
             if (error instanceof DomainError && error.code === "WORKBENCH_BUSY") return "superseded"
+            if (error instanceof PreviewRouteConflict) return "nothing"
             if (error instanceof AttachUnavailableError) return "transient"
             throw error
         }

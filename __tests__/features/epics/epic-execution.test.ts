@@ -587,6 +587,24 @@ describe('tarefa aprovada numa análise (OPE-278)', () => {
 })
 
 describe('decisões do dono', () => {
+  it('a rota confirmada acompanha o card até a vaga e só uma nova confirmação libera a troca', async () => {
+    setCentral({ maxConcurrent: 1 })
+    await openBench(await task('APP-90', { epicId: null }), 'manual')
+    const card = await task('APP-2')
+    const routes = (base: string) => ({ [projectId]: JSON.stringify([epicId, null, REPO, 'inherited', base, 'main', 'main']) })
+    await startEpicTasks(epicId, [card], ACTOR, 'tela', routes('main'))
+    await settle()
+    expect(dispatchesOf(card)).toMatchObject([{ status: 'queued', expectedRoute: routes('main')[projectId] }])
+    setCentral({ git: { baseBranch: 'develop', prTargetBranch: 'main' } })
+    await pumpAllCentralQueues()
+    expect(benchOf(card)).toBeFalsy()
+    expect((await getEpicExecution(epicId)).tasks).toMatchObject([{ dispatch: { hold: 'route_changed' } }])
+    await expect(openBench(card, 'queue')).rejects.toMatchObject({ status: 409 })
+    await startEpicTasks(epicId, [card], ACTOR, 'tela', routes('develop'))
+    await settle()
+    expect(dispatchesOf(card)).toMatchObject([{ status: 'started', expectedRoute: routes('develop')[projectId] }])
+  })
+
   it('o card retirado da fila não volta sozinho; devolver à automação encaminha de novo', async () => {
     setCentral({ maxConcurrent: 1 })
     await openBench(await task('APP-90', { epicId: null }), 'manual')

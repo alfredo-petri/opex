@@ -57,10 +57,10 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
         const ref = parseBlockerKey(key)
         return ref?.kind === "task" ? [ref.id] : []
     })
-    const tasks = ids.length ? await DevTask.find({ _id: { $in: ids }, epicId: { $ne: null } }).select({ epicId: 1, projectId: 1 }).lean() : []
+    const tasks = ids.length ? await DevTask.find({ _id: { $in: ids } }).select({ epicId: 1, projectId: 1 }).lean() : []
     if (!tasks.length) return []
-    const epics = await Epic.find({ taskId: { $in: [...new Set(tasks.map((task) => task.epicId))] }, "integrations.0": { $exists: true } }).select({ taskId: 1, integrations: 1 }).lean()
-    if (!epics.length) return []
+    const parents = [...new Set(tasks.flatMap((task) => task.epicId ?? []))]
+    const epics = parents.length ? await Epic.find({ taskId: { $in: parents }, "integrations.0": { $exists: true } }).select({ taskId: 1, integrations: 1 }).lean() : []
     const [deliveries, targets] = await Promise.all([TaskDelivery.find({ key: { $in: tasks.map((task) => `task:${String(task._id)}`) } }).lean(), targetBranchesByProject([...new Set(tasks.map((task) => task.projectId))])])
     const integrationsOf = new Map(epics.map((epic) => [epic.taskId, (epic.integrations ?? []) as IEpicIntegration[]]))
     const deliveryOf = new Map(deliveries.map((delivery) => [delivery.key, delivery as ITaskDelivery]))
@@ -69,7 +69,16 @@ async function pendingOf(keys: readonly string[]): Promise<Pending[]> {
         const all = (integrationsOf.get(task.epicId!) ?? []).filter((item) => item.projectId === task.projectId)
         const delivery = deliveryOf.get(`task:${taskId}`)
         const merged = delivery?.prs.filter((pr) => pr.state === "merged" && pr.mergeSha) ?? []
-        if (!all.length || !delivery || !merged.length) return []
+        if (!delivery || !merged.length) return []
+        if (!all.length) {
+            // Sem integração atual, só o PR individual identificado na rota histórica pode provar a incorporação.
+            return (delivery.evidence?.routes ?? []).flatMap((route): Pending[] => {
+                if (!route.integrationId) return []
+                const pr = merged.find((item) => item.repo === route.repo && item.number === route.pr && item.baseRef === route.target)
+                if (!pr?.mergeSha) return []
+                return [{ delivery, taskId, repo: route.repo, shas: [{ sha: pr.mergeSha, baseRef: route.target }], active: null, all: [], target: route.finalTarget }]
+            })
+        }
         return [{ delivery, taskId, repo: merged[0]!.repo, shas: merged.map((pr) => ({ sha: pr.mergeSha!, baseRef: pr.baseRef })), active: activeIntegration(all, task.projectId), all, target: targets.get(task.projectId) ?? delivery.defaultBranch }]
     })
 }
@@ -143,6 +152,7 @@ async function refreshOne(item: Pending, reader: ReturnType<typeof createReader>
         if (target && !item.shas.some((merge) => merge.baseRef === target) && !known(null, target)) {
             for (const { sha, baseRef } of item.shas) {
                 const sources = [...new Set(all.filter((entry) => entry.branch === baseRef || known(entry.id, entry.branch)).map((entry) => entry.branch))]
+                if (!all.length) sources.push(baseRef)
                 if (sources.length) await find(sha, target, null, sources)
                 if (known(null, target)) break
             }

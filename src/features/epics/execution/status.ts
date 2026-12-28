@@ -32,7 +32,8 @@ export function startableIds(execution: Pick<EpicExecutionDto, "eligible" | "tas
         const node = byTask.get(id)
         return node && node.blockers.length === 0 && execution.centrals.some((central) => central.projectId === node.projectId)
     })
-    return [...execution.eligible, ...ready]
+    const changed = execution.tasks.filter((task) => task.dispatch?.hold === "route_changed").map((task) => task.taskId)
+    return [...execution.eligible, ...ready, ...changed]
 }
 
 export interface StartForecast {
@@ -100,6 +101,8 @@ export function waitingReasons({ execution, nodes, attention }: WaitingInput): s
         if (affected.length) reasons.push(`${named(affected)}: ${INELIGIBLE_LABELS[problem].toLowerCase()}.`)
     }
     const held = having((task) => task.dispatch?.hold === "route_unavailable")
+    const changed = having((task) => task.dispatch?.hold === "route_changed")
+    if (changed.length) reasons.push(`${named(changed)}: a rota mudou. Use Iniciar disponíveis para conferir e confirmar a nova rota.`)
     if (held.length) reasons.push(`${named(held)}: a branch do épico não pode ser usada agora. Veja o motivo em Configurar a execução.`)
     const integrated = nodes.filter((node) => node.integrated && !node.delivered)
     if (integrated.length && tasks.every((task) => task.ineligible === "finished" || task.ineligible === "not_counted")) reasons.push(`Todas as entregas terminaram. ${list(integrated.map((node) => node.label))}: ${integrated.length === 1 ? "falta" : "faltam"} chegar da branch do épico ao destino final.`)

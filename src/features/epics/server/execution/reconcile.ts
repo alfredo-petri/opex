@@ -38,7 +38,7 @@ interface Decisions {
     wake: string[]
 }
 
-export async function createDispatch(snapshot: Pick<ExecutionSnapshot, "epic" | "execution">, item: ChildSnapshot, origin: EpicDispatchOrigin, actorId: string): Promise<LeanDispatch | null> {
+export async function createDispatch(snapshot: Pick<ExecutionSnapshot, "epic" | "execution">, item: ChildSnapshot, origin: EpicDispatchOrigin, actorId: string, expectedRoute?: string): Promise<LeanDispatch | null> {
     // A falha anterior termina aqui: a nova tentativa começa do zero.
     await EpicDispatch.updateMany({ taskId: item.id, status: "failed" }, { $set: { status: "cancelled", endedAt: new Date() } })
     try {
@@ -48,6 +48,7 @@ export async function createDispatch(snapshot: Pick<ExecutionSnapshot, "epic" | 
             runId: origin === "automatic" ? snapshot.execution.runId : null,
             cycle: currentCycle(snapshot.epic).number,
             origin,
+            expectedRoute: expectedRoute ?? null,
             status: "queued",
             queueColumn: item.central.queueColumn!,
             // O card da tentativa anterior continua na fila: a origem é a de lá.

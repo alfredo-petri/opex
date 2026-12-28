@@ -13,7 +13,7 @@ interface LaunchOptions {
     /** Corpo do turno. Na reconexão, chama `onAttached` quando passa a acompanhar ou quando o resultado já foi lido. */
     run: (onAttached: () => void) => Promise<unknown>
     /** Devolve o registro ao estado anterior quando a reconexão não se confirmou. */
-    undo: () => Promise<void>
+    undo: (cause: unknown) => Promise<void>
     /** Falha inesperada de um turno normal ou já confirmado. */
     onError: (error: unknown) => unknown
     onEnd: () => void
@@ -35,7 +35,7 @@ export async function launchInBackground({ attach, run, undo, onError, onEnd }: 
                 await onError(error)
                 return
             }
-            await undo()
+            await undo(error)
             throw error instanceof AttachUnavailableError ? error : new AttachUnavailableError(error instanceof Error ? error.message : String(error))
         })
         .finally(onEnd)

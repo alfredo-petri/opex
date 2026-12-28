@@ -1,5 +1,7 @@
 import { DomainError } from "@/lib/api/route"
-import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
+import { AgenticCentral, AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
+import { parseCentralConfig } from "@/features/agentic/logic"
+import { routeIdentity } from "@/features/agentic/git-route"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, type IEpic } from "@/lib/db/models/Epic"
 import { EpicDispatch, type IEpicDispatch } from "@/lib/db/models/EpicExecution"
@@ -11,7 +13,7 @@ import type { TaskAgenticFlow } from "@/features/tasks/constants"
 import { DISPATCH_MAX_ATTEMPTS, DISPATCH_RETRY_MS, EPIC_EXECUTION_ERROR, EPIC_EXECUTION_UPDATED_EVENT, HOLD_REASONS, type EpicExecutionChange, type HoldReason } from "../../execution/constants"
 import { countsTowardLimit, currentCycle, executionOf } from "../../execution/eligibility"
 import { taskKey } from "../../keys"
-import { isDelivered } from "../../integration/rules"
+import { currentIntegration, isDelivered, routeOf } from "../../integration/rules"
 import { routeImpediments } from "../integration/route"
 import { loadNodeStates } from "../states"
 import { recordExecutionMetric } from "./telemetry"
@@ -25,6 +27,11 @@ export type LeanDispatch = IEpicDispatch & { _id: unknown }
 
 /** Ainda respondem por um card: na fila ou parado depois das tentativas. */
 const OPEN = ["queued", "failed"] as const
+
+export async function queuedRoute(taskId: string): Promise<string | undefined> {
+    const dispatch = await EpicDispatch.findOne({ taskId, status: "queued" }).select({ expectedRoute: 1 }).lean()
+    return dispatch?.expectedRoute ?? undefined
+}
 
 export async function publishExecution(epicId: string, kind: EpicExecutionChange): Promise<void> {
     await publishAppEvent(EPIC_EXECUTION_UPDATED_EVENT, { epicId, kind })
@@ -77,6 +84,12 @@ export async function holdsFor(taskIds: readonly string[], now = new Date()): Pr
     const epicIds = [...new Set(dispatches.map((dispatch) => dispatch.epicId))]
     const epics = new Map((await Epic.find({ taskId: { $in: epicIds } }).lean()).map((epic) => [epic.taskId, epic as IEpic]))
     const states = await loadNodeStates(dispatches.map((dispatch) => taskKey(dispatch.taskId)))
+    const projects = new Set(dispatches.flatMap((dispatch) => {
+        const projectId = states.get(taskKey(dispatch.taskId))?.task?.projectId
+        return dispatch.expectedRoute && projectId ? [projectId] : []
+    }))
+    const centrals = projects.size ? await AgenticCentral.find({ projectId: { $in: [...projects] } }).select({ projectId: 1, config: 1 }).lean() : []
+    const gits = new Map(centrals.map((central) => [central.projectId, parseCentralConfig(central.config).git]))
     const free = new Map<string, number>()
     const freeIn = async (epicId: string, maxParallel: number | null) => {
         if (maxParallel === null) return Number.POSITIVE_INFINITY
@@ -97,6 +110,14 @@ export async function holdsFor(taskIds: readonly string[], now = new Date()): Pr
         else if (dispatch.cycle !== currentCycle(epic).number) holds.set(taskId, "old_cycle")
         else if (dispatch.nextAttemptAt && new Date(dispatch.nextAttemptAt) > now) holds.set(taskId, "retry")
         else if (blockedRoutes.has(taskId)) continue
+        else if (dispatch.expectedRoute) {
+            const projectId = state?.task?.projectId
+            const git = projectId && gits.get(projectId)
+            const integration = projectId ? currentIntegration(epic.integrations, projectId) : null
+            const route = git && state?.project && state.task?.epicId === dispatch.epicId && state.task.taskType !== "plugin"
+                ? routeOf({ epicId: dispatch.epicId, repo: state.project.repo, git, integration, at: now }) : null
+            if (routeIdentity(route) !== dispatch.expectedRoute) holds.set(taskId, "route_changed")
+        }
         // A seleção é uma escolha do dono: só a automação para na pausa e no limite do épico.
         else if (dispatch.origin === "selection") continue
         else if (execution!.state !== "running") holds.set(taskId, "epic_paused")

@@ -1,4 +1,4 @@
-import { detachedReleaseCommand } from "@/features/local-docker/detached-commands"
+import { detachedReleaseCommand, jobDir } from "@/features/local-docker/detached-commands"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 
 /**
@@ -55,6 +55,16 @@ export function outputTail(output: string, lines = TAIL_LINES, maxChars = TAIL_C
 
 async function defaultRunner(): Promise<HostRunner> {
     return (await import("@/features/local-docker/server/shell")).runOnHost
+}
+
+/** O início é idempotente por pid ou resultado gravado. Só a ausência confirmada autoriza reenviar. */
+export async function previewJobExists(id: string, runner?: HostRunner): Promise<boolean | null> {
+    const dir = jobDir(id)
+    const run = runner ?? (await defaultRunner())
+    const result = await run(`if [ -s ${dir}/pid ] || [ -f ${dir}/exit ]; then echo present; else echo absent; fi`, 30_000, { quiet: true })
+    if (result.exitCode !== 0) return null
+    const status = result.output.trim()
+    return status === "present" ? true : status === "absent" ? false : null
 }
 
 export async function runPreviewBuild(input: PreviewBuildInput, runner?: HostRunner): Promise<PreviewBuildResult> {

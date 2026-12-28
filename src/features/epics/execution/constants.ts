@@ -57,6 +57,7 @@ export const HOLD_REASONS = {
     old_cycle: "De um ciclo anterior do épico",
     awaiting_release: "Aguarda sua liberação",
     route_unavailable: "Branch do épico indisponível",
+    route_changed: "Rota alterada. Confira e confirme novamente em Iniciar disponíveis",
 } as const
 export type HoldReason = keyof typeof HOLD_REASONS
 

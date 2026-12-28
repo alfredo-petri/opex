@@ -268,6 +268,9 @@ padrão `preview.yml`) e serviço Compose (`previewService`, padrão `app`) no m
   Estado `remote-preview-<tentativa>.json` fora do worktree, na pasta do backup, guarda tentativa, SHA, runId
   e confirmação de publicação. A URL do run aparece no log da aba Build e o selo **GitHub Action** do
   resumo do build vira o link do run (nova aba) quando o log traz a URL (OPE-214); reconexão retoma o mesmo job do script, que por sua vez retoma o run registrado. O agendador existente e a reconciliação de turnos continuam cobrindo reinícios.
+  Se faltou confirmação do host, a prévia remota consulta primeiro o PID ou resultado do job reservado. Se existir,
+  só acompanha; sem resposta conclusiva, preserva a reserva. Se estiver ausente, confere os PRs antes de reenviar.
+  Um destino divergente interrompe a retomada automática e mostra o motivo e a ação necessária na mesa.
 - O runner baixa o artefato daquela execução, valida SHA/tentativa/checksum, confere backup (só
   quando ligado na central) e worktree, revalida porta e importa a imagem. Publica com override
   Compose por tentativa, `--no-build --pull never`, mesma variável de porta/projeto/serviço. Porta
