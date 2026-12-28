@@ -56,7 +56,7 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
 import { EpicBranchSync, EpicEnvironment } from '@/lib/db/models/EpicBranches'
-import { SYNC_GRACE_MS } from '@/features/epics/server/branches/claim'
+import { claimSync, SYNC_GRACE_MS } from '@/features/epics/server/branches/claim'
 import { reviewSync, startSync } from '@/features/epics/server/branches/sync'
 import { syncMergeBranch } from '@/features/epics/branches/rules'
 import { cancelSync, finishSync, reconcileOpenSyncs } from '@/features/epics/server/branches/sync-pull'
@@ -278,6 +278,14 @@ describe('concluir e cancelar ao mesmo tempo', () => {
     paused.run = hook.run
     return hook.result
   }
+
+  it('dois pedidos que leram a operação no mesmo instante: só um fica com ela', async () => {
+    await openConflict()
+    const read = structuredClone(syncs.docs[0]!) as unknown as Parameters<typeof claimSync>[0]
+    const claims = await Promise.all([claimSync(read), claimSync(read)])
+    expect(claims.filter(Boolean)).toHaveLength(1)
+    expect(syncs.docs[0]!.holder).toBe(claims.find(Boolean)!.holder)
+  })
 
   it('cancelar durante a conclusão é recusado, e a conclusão termina', async () => {
     const { helper } = await openConflict()
