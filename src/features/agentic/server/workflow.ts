@@ -3734,14 +3734,7 @@ async function assertCleanupDone(client: OpencodeClient, targets: CleanupTargets
 async function finalizeDeletion(doc: IAgenticWorkbench): Promise<void> {
     const id = String(doc._id)
     const current = await loadWorkbench(id)
-    if (isIsolated(current.gitRoute) && current.pr?.state === "merged") {
-        try {
-            const { preserveMergedRoute } = await import("@/features/epics/server/deliveries")
-            await preserveMergedRoute(current.taskId, current.pr, current.gitRoute)
-        } catch {
-            throw new DomainError(409, "Não foi possível preservar a entrega na branch do épico. Confira o PR e tente excluir a mesa novamente.", "EPIC_DELIVERY_NOT_SAVED")
-        }
-    }
+    if (isIsolated(current.gitRoute) && current.pr) await (await import("@/features/epics/server/deliveries")).preserveWorkbenchDelivery(current)
     await (await forksModule()).deleteWorkbenchForks(id)
     await removeWorkbenchSessions(current)
     // Sessões que rodadas do Agente Adversário ainda seguram (melhor esforço; o histórico fica).

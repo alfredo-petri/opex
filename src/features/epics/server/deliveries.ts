@@ -1,6 +1,6 @@
 import { runAfterResponse } from "@/lib/after-response"
 import { DomainError } from "@/lib/api/route"
-import { AgenticWorkbench } from "@/lib/db/models/Agentic"
+import { AgenticWorkbench, type IAgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDelivery, TaskDependency, type IDeliveryPr } from "@/lib/db/models/Epic"
 import { GithubIssueLink } from "@/lib/db/models/Github"
@@ -57,6 +57,7 @@ interface Subject {
     /** PRs das mesas da tarefa. */
     prs: number[]
     routes?: Map<number, GitRoute>
+    deleting?: boolean
 }
 
 function toPr(raw: RawPr | null | undefined, repo: string, via: IDeliveryPr["via"]): IDeliveryPr | null {
@@ -134,12 +135,18 @@ async function readBatch(repo: string, subjects: readonly Subject[]): Promise<vo
             subject.prs.map((number) => (repository[`p${number}`] as RawPr | null | undefined) ?? null),
         )
         const missing = subject.issue !== null && !issue
+        if (subject.deleting) {
+            const pr = read[0]
+            const raw = repository[`p${subject.prs[0]}`] as RawPr | null
+            if (!pr || pr.number !== subject.prs[0] || !pr.baseRef || !["OPEN", "CLOSED", "MERGED"].includes(raw?.state ?? "") || (pr.state === "merged" && !pr.mergeSha))
+                throw new Error("Não foi possível confirmar o PR da mesa")
+        }
         // Junta com o que está gravado agora, e não antes da consulta: um merge visto pela mesa nesse intervalo não se perde.
         await saveDelivery(subject.key, (known) => {
             const prs = mergeDeliveryPrs(known.prs, read)
             let evidence = known.evidence
             for (const pr of prs) {
-                const route = pr.repo === repo && pr.state === "merged" && subject.routes?.get(pr.number)
+                const route = pr.repo === repo && (subject.deleting || pr.state === "merged") && subject.routes?.get(pr.number)
                 if (route) evidence = routeFact(evidence, route, pr) ?? evidence
             }
             return {
@@ -186,13 +193,15 @@ export async function refreshDeliveries(keys: readonly string[]): Promise<{ chec
     const before = await loadNodeStates(subjectKeys)
     // A mudança de projeto não pode substituir os PRs históricos por PRs homônimos do novo repositório.
     for (const subject of subjects) {
-        const repo = before.get(subject.key)?.historicalRepo?.toLowerCase()
+        const state = before.get(subject.key)
+        const repo = state?.historicalRepo?.toLowerCase()
         if (repo && repo !== subject.repo) {
             subject.repo = repo
             subject.issue = null
             subject.prs = []
             subject.routes = undefined
         }
+        for (const number of state?.pendingRoutePrs ?? []) if (!subject.prs.includes(number)) subject.prs.push(number)
     }
     const byRepo = Map.groupBy(subjects, (subject) => subject.repo)
     for (const [repo, items] of byRepo) {
@@ -284,17 +293,28 @@ export async function pendingDeliveryKeys(): Promise<string[]> {
     return [...new Set([...fromEpics, ...fromTasks])]
 }
 
-/** Última oportunidade de guardar a obrigação de incorporação antes de apagar a mesa. */
-export async function preserveMergedRoute(taskId: string, pr: { number: number; baseRef?: string | null; url: string; mergedAt: Date | null; mergeCommitSha: string | null }, route: GitRoute): Promise<void> {
+/** A exclusão individual e a da central podem chegar antes da varredura do PR. */
+export async function preserveWorkbenchDelivery({ taskId, pr, gitRoute: route }: Pick<IAgenticWorkbench, "taskId" | "pr" | "gitRoute">): Promise<void> {
+    if (route?.mode !== "isolated" || !pr) return
+    try {
+        const repo = route.repo.toLowerCase()
+        if (!route.integrationId || repoFromPrUrl(pr.url)?.toLowerCase() !== repo) throw new Error("Rota divergente")
+        if (pr.state === "merged" && pr.baseRef && pr.mergeCommitSha) return await preserveMergedRoute(taskId, pr, route)
+        await readBatch(repo, [{ key: taskKey(taskId), repo, issue: null, code: null, prs: [pr.number], routes: new Map([[pr.number, route]]), deleting: true }])
+    } catch {
+        throw new DomainError(409, `Não foi possível preservar a entrega do PR ${route.repo}#${pr.number}. Confira o PR e tente a exclusão novamente.`, "EPIC_DELIVERY_NOT_SAVED")
+    }
+}
+
+async function preserveMergedRoute(taskId: string, pr: NonNullable<IAgenticWorkbench["pr"]>, route: GitRoute): Promise<void> {
     const repo = route.repo.toLowerCase()
     await saveDelivery(taskKey(taskId), (known) => {
         const evidence = routeFact(known.evidence, route, { repo, number: pr.number })
-        if (!evidence) return null
-        const recovered = known.prs.some((item) => item.repo === repo && item.number === pr.number && item.state === "merged")
-        if (recovered) return { evidence }
+        const recovered = known.prs.some((item) => item.repo === repo && item.number === pr.number && item.state === "merged" && item.mergeSha)
+        if (recovered) return evidence ? { evidence } : null
         if (!pr.baseRef || repoFromPrUrl(pr.url)?.toLowerCase() !== repo) throw new Error("PR sem destino confirmado")
         const fact: IDeliveryPr = { repo, number: pr.number, url: pr.url, title: "", state: "merged", baseRef: pr.baseRef, mergeSha: pr.mergeCommitSha, mergedAt: pr.mergedAt, via: "workbench" }
-        return { evidence, prs: mergeDeliveryPrs(known.prs, [fact]), checkedAt: new Date() }
+        return { ...(evidence ? { evidence } : {}), prs: mergeDeliveryPrs(known.prs, [fact]), checkedAt: new Date() }
     })
 }
 

@@ -76,7 +76,9 @@ Sem vínculo, a conferência usa o repositório, o PR individual e a branch de o
 Excluir a mesa concluída mantém a exigência de prova final ou exceção auditada. Mesmo se a tarefa mudar de projeto,
 a prova exige o repositório original e a branch de destino desse repositório em conjunto.
 Se a gravação falhar no merge, a sincronização recupera a rota da mesa junto com o PR. A exclusão de uma mesa
-isolada com PR mergeado exige preservar essa entrega; uma falha mantém a mesa para nova tentativa.
+isolada com PR, inclusive em lote ao excluir a central, exige preservar essa entrega antes de remover os registros.
+Sem confirmação local completa do merge, o Opex consulta o GitHub. Se o PR ainda estiver aberto ou fechado sem
+merge, a rota e o número continuam disponíveis para a sincronização. Falha de consulta ou gravação impede a exclusão.
 Reconferir um repositório preserva os PRs dos demais, inclusive quando os números coincidem.
 Busca a incorporação por ancestralidade ou PR consolidado no destino atual da central original (sem central, na branch padrão
 registrada), inclusive depois da remoção da branch de origem. As provas de destinos anteriores ficam no histórico.

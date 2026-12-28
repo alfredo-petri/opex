@@ -51,7 +51,9 @@ vi.mock('@/features/github/client', async () => {
 vi.mock('@/lib/db/models/DevTask', async () => ({ DevTask: (mocks.models.task = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Project', async () => ({ Project: (mocks.models.project = (await import('../../helpers/memory-model')).memoryModel()) }))
 vi.mock('@/lib/db/models/Github', async () => ({ GithubIssueLink: (await import('../../helpers/memory-model')).memoryModel() }))
-vi.mock('@/features/agentic/server/forks', () => ({ deleteWorkbenchForks: vi.fn(), handleWorkbenchDone: vi.fn() }))
+vi.mock('@/features/agentic/server/forks', () => ({ deleteWorkbenchForks: vi.fn(), deleteCentralForks: vi.fn(), handleWorkbenchDone: vi.fn() }))
+vi.mock('@/features/ai/server/agent-memory-service', () => ({ archiveCentralMemories: vi.fn(async () => true) }))
+vi.mock('@/lib/pusher/channels', () => ({ publishAppEvent: vi.fn(async () => undefined) }))
 vi.mock('@/features/epics/server/deliveries', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/features/epics/server/deliveries')>()), recordWorkbenchMerge: mocks.recordMerge, confirmBlockers: vi.fn(async () => undefined) }))
 vi.mock('@/features/refinement/server/service', () => ({ refinementSnapshot: vi.fn(async () => null), releaseRefinementSession: vi.fn(async () => undefined) }))
 vi.mock('@/lib/db/models/Agentic', async () => {
@@ -295,6 +297,56 @@ describe('repositório e PR da mesa', () => {
 })
 
 describe('merge', () => {
+  it.each(['MERGED', 'OPEN', 'CLOSED'] as const)('excluir antes da varredura preserva o PR %s e mantém a avulsa bloqueada', async (state) => {
+    const gate = await vi.importActual<typeof import('@/features/epics/server/gate')>('@/features/epics/server/gate')
+    const { refreshDeliveries } = await import('@/features/epics/server/deliveries')
+    const outside = String((await mocks.models.task!.create({ projectId, code: 'OPE-9', epicId: null, taskType: 'feature' }))._id)
+    const key = `task:${taskId}`
+    await TaskDependency.create({ taskId: outside, blockerKey: key, exception: null, parked: null })
+    await open()
+    const id = String(bench()._id)
+    await mocks.models.task!.updateOne({ _id: taskId }, { $set: { epicId: null } })
+    mocks.refs.github.addPr(REPO, { number: 7, baseRef: BRANCH, state })
+    await expect(deleteWorkbench(id)).resolves.toEqual({ deleted: true })
+    expect(benches.docs).toHaveLength(0)
+    expect(await TaskDelivery.findOne({ key }).lean()).toMatchObject({ prs: [{ state: state.toLowerCase() }], evidence: { routes: [{ target: BRANCH }] } })
+    await expect(gate.assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+    mocks.refs.github.addPr(REPO, { number: 7, baseRef: BRANCH, state: 'MERGED' })
+    mocks.refs.commit(REPO, BRANCH, 'sha7')
+    mocks.refs.squash(REPO, 32, BRANCH, 'main')
+    await refreshDeliveries([key])
+    await expect(gate.assertTaskStartable(outside)).resolves.toBeUndefined()
+  })
+
+  it('PR indisponível no GitHub mantém a mesa para nova tentativa', async () => {
+    await open()
+    await expect(deleteWorkbench(String(bench()._id))).rejects.toMatchObject({ status: 409 })
+    expect(bench()).toMatchObject({ runState: 'failed', error: expect.stringContaining('org/app#7') })
+  })
+
+  it('exclusão da central preserva o merge e mantém o lote inteiro em caso de falha', async () => {
+    const { deleteCentral } = await vi.importActual<typeof import('@/features/agentic/server/centrals')>('@/features/agentic/server/centrals')
+    const gate = await vi.importActual<typeof import('@/features/epics/server/gate')>('@/features/epics/server/gate')
+    const outside = String((await mocks.models.task!.create({ projectId, code: 'OPE-9', epicId: null, taskType: 'feature' }))._id)
+    await TaskDependency.create({ taskId: outside, blockerKey: `task:${taskId}`, exception: null, parked: null })
+    const centralId = 'c0000000000000000000000a'
+    centrals.docs.length = 0
+    await centrals.create({ _id: centralId, projectId, config: defaultCentralConfig('/home/u/app') })
+    await open({ centralId, stage: 'done', taskId: 'outra', gitRoute: null })
+    await open({ centralId, stage: 'done', pr: { number: 7, url: `https://github.com/${REPO}/pull/7`, state: 'merged', baseRef: BRANCH, mergeCommitSha: 'sha7', mergedAt: new Date() } })
+    await mocks.models.task!.updateOne({ _id: taskId }, { $set: { epicId: null } })
+    const write = vi.spyOn(TaskDelivery as unknown as MemoryModel, 'updateOne').mockRejectedValueOnce(new Error('falha'))
+    await expect(deleteCentral(centralId, 'local')).rejects.toMatchObject({ code: 'EPIC_DELIVERY_NOT_SAVED' })
+    write.mockRestore()
+    expect(benches.docs).toHaveLength(2)
+    expect(await centrals.exists({ _id: centralId })).toBeTruthy()
+    await deleteCentral(centralId, 'local')
+    expect(benches.docs).toHaveLength(0)
+    expect(await centrals.exists({ _id: centralId })).toBeNull()
+    expect(await TaskDelivery.findOne({ key: `task:${taskId}` }).lean()).toMatchObject({ prs: [{ mergeSha: 'sha7' }], evidence: { routes: [{ target: BRANCH }] } })
+    await expect(gate.assertTaskStartable(outside)).rejects.toMatchObject({ code: 'TASK_BLOCKED' })
+  })
+
   it.each([true, false])('falha ao gravar o merge: preserva a obrigação antes de excluir (sincronização: %s)', async (sync) => {
     const deliveries = await vi.importActual<typeof import('@/features/epics/server/deliveries')>('@/features/epics/server/deliveries')
     const gate = await vi.importActual<typeof import('@/features/epics/server/gate')>('@/features/epics/server/gate')

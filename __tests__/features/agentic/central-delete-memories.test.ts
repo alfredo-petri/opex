@@ -50,7 +50,7 @@ describe('excluir central', () => {
     mocks.releaseJob.mockResolvedValueOnce(false)
     expect(await releaseBuildJob('mesa-1', 'build-a')).toBe(false)
     await deleteCentral(CENTRAL, 'local')
-    expect(mocks.deleteWorkbenches).toHaveBeenCalledWith({ centralId: CENTRAL })
+    expect(mocks.deleteWorkbenches).toHaveBeenCalledWith({ centralId: CENTRAL, stage: 'done', _id: { $in: [] } })
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + BUILD_JOB_RETRY_MS + 1_000)
     try {
       expect(await processPendingBuildJobs()).toBe(1)

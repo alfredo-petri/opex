@@ -31,6 +31,7 @@ export interface NodeState {
     integrated: DeliveryProof | null
     isolated?: boolean
     historicalRepo?: string
+    pendingRoutePrs?: number[]
     confirmedPresence?: string
     checkedAt: Date | null
 }
@@ -122,6 +123,9 @@ export async function loadNodeStates(keys: readonly string[]): Promise<Map<strin
             key: taskKey(id),
             isolated: Boolean(isolated) || (frozen.has(id) ? frozen.get(id) === "isolated" : Boolean(integration)),
             historicalRepo: route?.repo,
+            pendingRoutePrs: delivery?.evidence?.routes.flatMap((item) =>
+                item.integrationId && item.repo === (route?.repo ?? project?.repo)?.toLowerCase() &&
+                !delivery.prs.some((pr) => pr.repo === item.repo && pr.number === item.pr && pr.state === "merged" && pr.mergeSha) ? [item.pr] : []),
             confirmedPresence: presence?.observation && presence.observation === delivery?.observation && !delivery?.evidence?.error ? presenceKey(presence) : undefined,
             task,
             project,
