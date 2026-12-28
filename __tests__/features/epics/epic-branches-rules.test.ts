@@ -80,7 +80,7 @@ describe('comandos', () => {
   })
 
   it('lê a configuração do Compose, a recusa dele e a resposta ilegível', () => {
-    expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envFile: 'written', links: {}, config: { services: {} }, error: null })
+    expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n{\n"services":{}\n}')).toEqual({ dir: '/tmp/x', envFile: 'written', links: {}, files: {}, config: { services: {} }, error: null })
     expect(parseConfigOutput('@@opex-env written\n@@opex-dir /tmp/x\n@@opex-compose-error\nserviço inválido')).toMatchObject({ envFile: 'written', config: null, error: 'serviço inválido' })
     // Sem a confirmação de que o .env foi gravado, nada passa.
     expect(parseConfigOutput('nada')).toMatchObject({ envFile: 'exposed', config: null })
@@ -225,6 +225,33 @@ describe('comandos com Git de verdade', () => {
     })
   })
 
+  it.each(['bash', 'zsh'].filter((shell) => spawnSync(shell, ['-c', 'true']).status === 0))('lê os arquivos de secrets do commit e do worktree, só os de dentro (%s)', (shell) => {
+    const outside = join(root, 'fora.txt')
+    writeFileSync(outside, 'mongodb://h/producao')
+    mkdirSync(join(origin, 'teste'))
+    git(origin, 'checkout', '-q', 'epic/x')
+    writeFileSync(join(origin, 'teste/uri com espaço'), 'mongodb://h/producao\n')
+    writeFileSync(join(origin, 'teste/binario'), Buffer.from([255, 65]))
+    writeFileSync(join(origin, 'teste/nulo'), 'a\0b')
+    writeFileSync(join(origin, 'teste/grande'), 'x'.repeat(65_537))
+    symlinkSync('uri com espaço', join(origin, 'teste/atalho'))
+    symlinkSync(outside, join(origin, 'teste/externo'))
+    git(origin, 'add', '-A')
+    const sha = commit('epic/x', '.gitignore', '.env\n')
+    // O Compose resolve os caminhos a partir da pasta em que roda, com este recuo.
+    mkdirSync(join(root, 'bin'))
+    const names = ['.env', 'teste/uri com espaço', 'teste/atalho', 'teste/externo', 'teste/binario', 'teste/nulo', 'teste/grande', 'teste', 'teste/nada']
+    writeFileSync(join(root, 'bin/docker'), `#!/bin/sh\ncat <<FIM\n{\n  "secrets": {\n${names.map((name, index) => `    "s${index}": {\n      "name": "s${index}",\n      "file": "$PWD/${name}"\n    }`).join(',\n')}\n  }\n}\nFIM\n`)
+    chmodSync(join(root, 'bin/docker'), 0o755)
+    const own = plan({ directory: checkout, worktreePath: join(root, 'env') })
+    sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
+    for (const command of [reviewConfigCommand(own, sha), worktreeConfigCommand(own)]) {
+      const { dir, files, config } = parseConfigOutput(execFileSync(shell, ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from('A=teste\n').toString('base64') } }))
+      expect(Object.keys(config!.secrets!)).toHaveLength(names.length)
+      expect(files).toEqual({ [`${dir}/.env`]: 'A=teste\n', [`${dir}/teste/uri com espaço`]: 'mongodb://h/producao\n', [`${dir}/teste/atalho`]: 'mongodb://h/producao\n' })
+    }
+  })
+
   it('lê as variáveis dos containers e distingue nenhum container de leitura incompleta', () => {
     const bin = join(root, 'docker-bin')
     mkdirSync(bin)
@@ -276,7 +303,7 @@ describe('comandos com Git de verdade', () => {
     const read = () => parseConfigOutput(execFileSync('bash', ['-c', linksCommand], { cwd: folder, encoding: 'utf8' })).links
     expect(read()).toEqual({ 'dentro/externo': null, atalho: 'dentro', raiz: '' })
     const blocked = (source: string) =>
-      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], productionFiles: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
+      checkIsolation({ config: { services: { app: { volumes: [{ type: 'bind', source: join(folder, source) }] } } }, links: read(), files: {}, worktreePath: folder, composeProject: 'x', fileEnv: {}, port: 1, production: [], productionFiles: [], databaseKeys: [], noDatabase: true, noProduction: true }).blockers.length > 0
     expect([blocked('atalho'), blocked('atalho/externo'), blocked('raiz/atalho/externo')]).toEqual([false, true, true])
     // Um nome que não cabe numa linha não pode esconder um destino de fora.
     symlinkSync(join(root, 'app'), join(folder, 'dois\nnomes'))

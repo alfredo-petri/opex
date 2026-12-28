@@ -212,8 +212,8 @@ projeto, os da origem de um mover que não terminou e os que o Compose subiu de 
 Ambientes, o `environment` e o `build.args` do Compose em disco também entram na comparação, mas não confirmam o banco em uso, porque podem ter
 mudado depois que o container subiu. **Cada container** precisa mostrar o próprio banco: o de um não vale
 pelo de outro, nem no mesmo stack, porque o Docker não diz se quem não mostra é um proxy ou lê a conexão de um arquivo. Banco que não passa por
-variável é declarado em `DATABASE_NAME` no serviço, no Compose da produção; serviço sem banco (proxy, cache) usa `DATABASE_NAME=nenhum`, que não conta
-como banco em nenhum dos lados. Sem nenhum container, a produção não foi identificada: a publicação só segue com "Este projeto não tem
+variável é declarado em `DATABASE_NAME` no serviço, no Compose da produção; serviço sem banco (proxy, cache) declara `OPEX_SEM_BANCO=1`
+(variável própria: qualquer texto em `DATABASE_NAME`, até `nenhum`, é um nome de banco e entra na comparação). Sem nenhum container, a produção não foi identificada: a publicação só segue com "Este projeto não tem
 produção" marcado, e o banco dos arquivos continua proibido. As regras:
 
 - **Bloqueia**: banco com o mesmo nome do da produção, mesmo em outro host (no Redis, o mesmo índice, porque dois nomes de host podem ser o mesmo servidor), no `.env`,
@@ -227,7 +227,10 @@ produção" marcado, e o banco dos arquivos continua proibido. As regras:
   Compose (ou no `.env` da central) que não aparece no container dele; volume externo ou de nome fixo; volume com `driver`
   próprio ou com qualquer `driver_opts`, inclusive `type: tmpfs` (com `o: bind`, o Linux ignora o tipo e monta a pasta do `device`; nem a
   pasta do ambiente serve, porque ela sai ao atualizar e ao encerrar, e o volume perderia os dados; memória só pelo `tmpfs` do serviço); volumes de um container de fora; `secrets` (inclusive os do build) ou `configs` de um serviço que vêm de arquivo fora do ambiente, de origem externa, de driver ou de
-  variável que não está nas do teste, porque podem trazer a conexão da produção mesmo com a variável de banco certa (URI escrita no `content` de um config entra na comparação); pasta do
+  variável que não está nas do teste, porque podem trazer a conexão da produção mesmo com a variável de banco certa; arquivo de `secrets` ou `configs` do próprio repositório (ou `content`
+  de um config) com a conexão da produção: o texto é lido no servidor, do commit na revisão e do worktree antes do build, e bloqueia se uma URI ou
+  linha `CHAVE=valor` levar ao mesmo banco ou se o nome do banco da produção aparecer solto (JSON, YAML, `dbname=`), sem contar usuário e servidor
+  da URI nem endereços da web; arquivo que não dá para ler (pasta, binário, acima de 64 KB, fora do Git) também bloqueia, e a mensagem nunca traz o conteúdo; pasta do
   servidor fora do ambiente, inclusive por link simbólico do repositório, seguido até o destino final mesmo quando passa por outro link;
   `container_name` fixo; rede do host; porta diferente da reservada; `.env` no commit (arquivo, pasta ou link, mesmo quebrado) ou fora do
   `.gitignore`. Nos dois casos do `.env`, nada é gravado e o Compose nem é lido. A gravação cria um arquivo novo e troca o nome, sem seguir link.

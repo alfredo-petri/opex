@@ -101,6 +101,8 @@ let projectId = ''
 let epicId = ''
 let created = ''
 let compose: Record<string, unknown> = {}
+/** Arquivos de `secrets` lidos no servidor. */
+let files: Record<string, string> = {}
 /** Containers no ar a partir do checkout da central. */
 let checkout: Containers = []
 
@@ -152,9 +154,10 @@ beforeEach(async () => {
   mocks.destination.current = 'opex@servidor (senha)'
   created = '2026-01-01T00:00:00Z'
   compose = { services: { app: { environment: {} } } }
+  files = {}
   checkout = [{ service: 'app', env: { MONGODB_URI: 'mongodb://mongodb:27017/app', S3_BUCKET: 'arquivos' } }]
   mocks.host.mockImplementation(async (command: string) => {
-    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env written\n@@opex-dir /srv/env\n${JSON.stringify(compose)}` }
+    if (command.includes('config --format json')) return { exitCode: 0, output: `@@opex-env written\n@@opex-dir /srv/env\n${Object.entries(files).map(([file, text]) => `@@opex-file ${file}\t${Buffer.from(text).toString('base64')}\n`).join('')}${JSON.stringify(compose)}` }
     if (command.includes('cat ') && command.includes('.env')) return { exitCode: 0, output: PROD_ENV }
     if (command.includes('@@opex-containers-end')) return { exitCode: 0, output: containersOutput(checkout) }
     if (command.includes('docker inspect')) return { exitCode: 0, output: created }
@@ -270,8 +273,22 @@ describe('publicar', () => {
       expect(mocks.build).not.toHaveBeenCalled()
     })
 
-    it('arquivo do próprio ambiente publica', async () => {
+    it('arquivo do próprio ambiente com a conexão da produção bloqueia a revisão e, se mudar depois dela, o build', async () => {
+      const SAME = expect.stringContaining('Banco igual ao da produção em secret uri')
       compose = own('/srv/env/teste/uri')
+      files = { '/srv/env/teste/uri': SECRET }
+      await publish()
+      files = { '/srv/env/teste/uri': 'mongodb://mongodb:27017/app\n' }
+      await settle()
+      expect((await view()).environment).toMatchObject({ status: 'failed', message: SAME })
+      expect((await reviewPublish(epicId, [projectId])).repos[0]!.blockers).toEqual([SAME])
+      await expect(publish()).rejects.toMatchObject({ code: 'EPIC_BRANCHES_BLOCKED' })
+      expect(mocks.build).not.toHaveBeenCalled()
+    })
+
+    it('arquivo do próprio ambiente com a conexão de teste publica', async () => {
+      compose = own('/srv/env/teste/uri')
+      files = { '/srv/env/teste/uri': SECRET }
       await publish()
       await settle()
       expect((await view()).environment).toMatchObject({ status: 'running' })
@@ -412,7 +429,7 @@ describe('publicar', () => {
     })
 
     it('proxy da produção que declara não usar banco não impede a publicação', async () => {
-      checkout = [...app({ MONGODB_URI: 'mongodb://mongodb:27017/app' }), { service: 'proxy', env: { DATABASE_NAME: 'nenhum' } }]
+      checkout = [...app({ MONGODB_URI: 'mongodb://mongodb:27017/app' }), { service: 'proxy', env: { OPEX_SEM_BANCO: '1' } }]
       await saveVariables({ MONGODB_URI: SECRET })
       await publish()
       await settle()

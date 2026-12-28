@@ -1,4 +1,5 @@
 import { posix } from "node:path"
+import { parseEnvText } from "@/features/environments/env-import"
 
 /**
  * Isolamento do ambiente de teste do épico (OPE-290): compara a configuração final do Compose com a produção. Módulo
@@ -49,6 +50,8 @@ export interface IsolationInput {
     composeProject: string
     worktreePath: string
     links: WorktreeLinks
+    /** Texto dos arquivos do worktree que o Compose entrega por `secrets` e `configs`, pelo caminho. Fora daqui = não deu para ler. */
+    files: Readonly<Record<string, string>>
     port: number
     /** Containers da produção. Cada um mostra o próprio banco ou declara que não usa: o de um não vale pelo outro. Vazio = produção não encontrada. */
     production: readonly ProductionContainer[]
@@ -143,8 +146,8 @@ function libpqDefault(env: Env): Database[] {
     return (value("PGHOST") || value("PGHOSTADDR")) && value("PGUSER") && !value("PGDATABASE") ? [{ key: "PGUSER", kind: "other", name: value("PGUSER").toLowerCase() }] : []
 }
 
-/** `DATABASE_NAME=nenhum`: o serviço declara que não usa banco. Não é o nome de um, nem quando o teste reaproveita o Compose. */
-const declaresNoDatabase = (env: Env) => env.DATABASE_NAME?.trim().toLowerCase() === "nenhum"
+/** `OPEX_SEM_BANCO=1`: o serviço declara que não usa banco. Variável própria, porque qualquer texto em `DATABASE_NAME` é um nome válido. */
+const declaresNoDatabase = (env: Env) => env.OPEX_SEM_BANCO?.trim() === "1"
 
 export function databasesOf(env: Env, marked: readonly string[]): Database[] {
     const named = Object.entries(env).flatMap(([key, raw]): Database[] => {
@@ -152,7 +155,6 @@ export function databasesOf(env: Env, marked: readonly string[]): Database[] {
         if (!value) return []
         const uri = fromUri(key, value)
         if (uri) return uri
-        if (declaresNoDatabase({ [key]: value })) return []
         return marked.includes(key) || NAME_KEY.test(key) ? [{ key, kind: "other", name: value.toLowerCase() }] : []
     })
     return [...named, ...libpqDefault(env)]
@@ -200,16 +202,36 @@ function volumeProblem(key: string, volume: NonNullable<NonNullable<IsolationCon
 }
 
 const CONTENT_URI = /[a-z][a-z+]*:\/\/[^\s"'`<>]+/gi
+/** O que não diz o banco: usuário e servidor da conexão (`databasesOf` lê o resto) e endereços da web. */
+const NOT_A_NAME = /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|rediss?|valkeys?):\/\/[^\s"'`<>/?;]*|https?:\/\/[^\s"'`<>,;]+/gi
+
+interface FileText {
+    label: string
+    text: string
+}
+
+/** O JSON pode escrever `/` como `\/` e qualquer letra como `\uXXXX`. */
+const plainText = (text: string) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16))).replaceAll("\\/", "/")
+
+/** Conexões do arquivo: as linhas `CHAVE=valor` e as URIs em qualquer formato. */
+const fileEnvs = (text: string): Env[] => [Object.fromEntries(parseEnvText(text).entries.map((item) => [item.key, item.value])), ...(text.match(CONTENT_URI) ?? []).map((uri) => ({ uri }))]
+
+/** O nome sozinho também leva ao banco (`producao`, `"database": "producao"`). Índice do Redis não: o número aparece em qualquer texto. */
+function citesDatabase(text: string, known: readonly Database[]): boolean {
+    const words = new Set(text.replace(NOT_A_NAME, " ").toLowerCase().split(/[^\p{L}\p{N}_$.-]+/u).flatMap((word) => [word, word.replace(/^[.-]+|[.-]+$/g, "")]))
+    return known.some((item) => item.kind === "other" && /\D/.test(item.name) && words.has(item.name))
+}
 
 /** `secrets` e `configs` dos serviços: a conexão pode vir do arquivo, com a variável de banco apontando para o teste. */
-function composeFiles({ config, fileEnv, links }: IsolationInput, root: string): { blockers: string[]; envs: Env[] } {
+function composeFiles({ config, fileEnv, links, files }: IsolationInput, root: string): { blockers: string[]; texts: FileText[] } {
     const refs = Object.entries(config.services ?? {}).flatMap(([service, value]) => [
         ...[...(value.secrets ?? []), ...(value.build?.secrets ?? [])].map(({ source = "" }) => ({ service, label: `secret ${source}`, origin: config.secrets?.[source] })),
         ...(value.configs ?? []).map(({ source = "" }) => ({ service, label: `config ${source}`, origin: config.configs?.[source] })),
     ])
     const problemOf = (origin: ComposeFile | null | undefined) => {
         if (origin && !origin.driver && !origin.template_driver) {
-            if (origin.file) return staysInside(origin.file, root, links) ? null : "vem de um arquivo do servidor fora do ambiente de teste e pode ter a conexão da produção: use um arquivo do repositório ou uma variável do ambiente de teste"
+            if (origin.file && staysInside(origin.file, root, links)) return Object.hasOwn(files, origin.file) ? null : "não pôde ser lido para conferir a conexão (pasta, arquivo binário, maior que 64 KB ou que não está no Git): use um arquivo de texto do repositório ou uma variável do ambiente de teste"
+            if (origin.file) return "vem de um arquivo do servidor fora do ambiente de teste e pode ter a conexão da produção: use um arquivo do repositório ou uma variável do ambiente de teste"
             if (origin.environment) return fileEnv[origin.environment] === undefined ? `vem da variável ${origin.environment}, que não está nas variáveis do ambiente de teste: adicione-a` : null
             if (origin.content !== undefined) return null
         }
@@ -220,7 +242,10 @@ function composeFiles({ config, fileEnv, links }: IsolationInput, root: string):
             const problem = problemOf(origin)
             return problem ? [`O ${label} do serviço ${service} ${problem}.`] : []
         }),
-        envs: refs.flatMap(({ label, origin }) => (origin?.content?.match(CONTENT_URI) ?? []).map((uri) => ({ [label]: uri }))),
+        texts: refs.flatMap(({ label, origin }) => {
+            const text = origin?.content ?? (origin?.file && Object.hasOwn(files, origin.file) ? files[origin.file] : undefined)
+            return text === undefined ? [] : [{ label, text: plainText(text) }]
+        }),
     }
 }
 
@@ -260,8 +285,11 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     blockers.push(...files.blockers)
 
     const { runtime, build: buildArgs } = composeEnvs(config)
-    const environments = [input.fileEnv, ...runtime, ...files.envs]
-    const databases = environments.flatMap((env) => databasesOf(env, databaseKeys))
+    const environments = [input.fileEnv, ...runtime]
+    const databases = [
+        ...environments.flatMap((env) => databasesOf(env, databaseKeys)),
+        ...files.texts.flatMap(({ label, text }) => fileEnvs(text).flatMap((env) => databasesOf(env, databaseKeys)).map((item) => ({ ...item, key: label }))),
+    ]
     const buildDatabases = buildArgs.flatMap((env) => databasesOf(env, databaseKeys))
     const productionEnvs = [...production.map((container) => container.env), ...productionFiles]
     const known = productionEnvs.flatMap((env) => databasesOf(env, databaseKeys))
@@ -278,11 +306,13 @@ export function checkIsolation(input: IsolationInput): IsolationReport {
     if (unclear.length) blockers.push(`O índice do Redis em ${unclear.join(", ")} depende do cliente que lê a URL: informe-o só no caminho, como em redis://servidor:6379/1, sem ?db=.`)
     const same = keysWhere((item) => !item.ambiguous && isLive(item))
     if (same.length) blockers.push(`Banco igual ao da produção em ${same.join(", ")}: informe um banco de teste com outro nome (no Redis, outro índice).`)
+    const cited = unique(files.texts.filter(({ label, text }) => !same.includes(label) && citesDatabase(text, known)).map((item) => item.label))
+    if (cited.length) blockers.push(`O conteúdo de ${cited.join(", ")} cita o nome do banco da produção: troque-o pelo do banco de teste. Se não for a conexão, entregue-o por uma variável do ambiente de teste.`)
     if (!databases.length && !input.noDatabase) blockers.push('Nenhuma variável de banco foi reconhecida: marque qual delas aponta para o banco ou a opção "Este projeto não usa banco".')
     if (!production.length) {
         // Os arquivos não bastam: podem ter mudado depois que a produção subiu.
         if (!input.noProduction) blockers.push('Nenhum container da produção foi encontrado, e não dá para confirmar o banco que ela usa: vincule a produção em Ambientes ou marque "Este projeto não tem produção".')
-    } else if ((databases.length || buildDatabases.length) && unconfirmed.length) blockers.push(`O banco que a produção usa em execução não foi reconhecido em ${unconfirmed.join(", ")}, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco ou, no Compose de lá, declare em cada um desses serviços o nome do banco em DATABASE_NAME (DATABASE_NAME=nenhum nos que não usam banco, como um proxy) e recrie os containers.`)
+    } else if ((databases.length || buildDatabases.length) && unconfirmed.length) blockers.push(`O banco que a produção usa em execução não foi reconhecido em ${unconfirmed.join(", ")}, e não dá para garantir que o de teste é outro. Marque a variável que aponta para o banco ou, no Compose de lá, declare em cada um desses serviços o nome do banco em DATABASE_NAME (OPEX_SEM_BANCO=1 nos que não usam banco, como um proxy) e recrie os containers.`)
 
     const databaseNames = new Set([...databases, ...buildDatabases].map((item) => item.key))
     const shared = unique(

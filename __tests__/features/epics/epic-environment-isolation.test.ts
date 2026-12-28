@@ -9,7 +9,7 @@ type Fields = Partial<Omit<IsolationInput, 'production'>> & { production?: Recor
 /** `production`: as variáveis de cada container. */
 const check = ({ production = [PROD], ...fields }: Fields = {}) =>
   checkIsolation({
-    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, port: 3170, production: production.map((env, index) => ({ name: `servico-${index} de app`, env })), productionFiles: [],
+    config: config(), fileEnv: { MONGODB_URI: 'mongodb://u:p@mongodb:27017/app_teste' }, composeProject: 'app-env', worktreePath: '/srv/env', links: {}, files: {}, port: 3170, production: production.map((env, index) => ({ name: `servico-${index} de app`, env })), productionFiles: [],
     databaseKeys: [], noDatabase: false, noProduction: false, ...fields,
   })
 
@@ -181,12 +181,20 @@ describe('banco', () => {
   })
 
   it('proxy que declara não usar banco passa, inclusive com o mesmo Compose no teste', () => {
-    const proxy = { DATABASE_NAME: 'nenhum' }
+    const proxy = { OPEX_SEM_BANCO: '1' }
     const own = { services: { ...config().services, proxy: { environment: proxy } } }
     expect(check({ production: [PROD, proxy], config: own }).blockers).toEqual([])
     // A declaração não é um banco: não serve como o do teste nem esconde o que a mesma produção mostra.
     expect(check({ production: [PROD, proxy], config: own, fileEnv: {} }).blockers[0]).toContain('Nenhuma variável de banco')
     expect(check({ production: [{ ...proxy, URL: 'mongodb://h/app_teste' }] }).blockers[0]).toContain('Banco igual')
+  })
+
+  it('banco que se chama mesmo "nenhum" é comparado como qualquer outro', () => {
+    const live = { DATABASE_HOST: 'mongodb', DATABASE_NAME: 'nenhum' }
+    expect(check({ production: [live], fileEnv: { MONGODB_URI: 'mongodb://mongodb/nenhum' } }).blockers).toEqual([expect.stringContaining('Banco igual ao da produção em MONGODB_URI')])
+    expect(check({ production: [PROD], fileEnv: { DATABASE_NAME: 'nenhum' } }).blockers).toEqual([])
+    expect(check({ production: [live] }).blockers).toEqual([])
+    expect(check({ production: [{ OPEX_SEM_BANCO: '0' }] }).blockers[0]).toContain('não foi reconhecido')
   })
 
   it('produção não encontrada ou sem banco reconhecido bloqueia', () => {
@@ -273,9 +281,51 @@ describe('secrets e configs', () => {
   })
 
   it('arquivo do repositório e variável do teste passam; o que nenhum serviço usa não conta', () => {
-    expect(secret({ file: '/srv/env/teste/uri' })).toEqual([])
+    expect(secret({ file: '/srv/env/teste/uri' }, { files: { '/srv/env/teste/uri': 'mongodb://app:p@h/app_teste\n' } })).toEqual([])
     expect(secret({ environment: 'MONGODB_URI' })).toEqual([])
     expect(check({ config: { ...config(), secrets: { sobra: { file: FORA } } } }).blockers).toEqual([])
+  })
+
+  describe('conteúdo de um arquivo do repositório', () => {
+    const FILE = '/srv/env/teste/uri'
+    const content = (text: string, fields: Fields = {}) => secret({ file: FILE }, { files: { [FILE]: text }, ...fields })
+
+    it.each([
+      ['URI', 'mongodb://u:segredo@h/app\n'],
+      ['.env', 'TEMA=escuro\nURL="mongodb://h/app"\n'],
+      ['URI com escape do JSON', '{"url":"mongodb:\\/\\/h\\/%61pp"}'],
+      ['nome do banco em .env', 'DATABASE_NAME=app'],
+    ])('conexão da produção bloqueia: %s', (_, text) => {
+      expect(content(text)).toEqual([expect.stringContaining('Banco igual ao da produção em secret uri')])
+    })
+
+    it.each([
+      ['só o nome', 'app\n'],
+      ['JSON', '{"mongo":{"host":"h","name":"\\u0061pp"}}'],
+      ['YAML', 'mongo:\n  database: App\n'],
+      ['conexão do libpq', 'host=h dbname=app'],
+      ['esquema que o Opex não conhece', 'postgresql+psycopg2://u:segredo@h/app'],
+      ['depois de uma URI de teste', 'url=mongodb://h/app_teste;database=app'],
+    ])('nome do banco da produção bloqueia: %s', (_, text) => {
+      const blockers = content(text)
+      expect(blockers).toEqual([expect.stringContaining('O conteúdo de secret uri cita o nome do banco da produção')])
+      expect(blockers[0]).not.toContain('segredo')
+    })
+
+    it('usuário, servidor e endereço da web com o mesmo nome do banco não bloqueiam', () => {
+      expect(content('url=mongodb://app:p@app:27017/app_teste\nsite=http://app:3000/app\nsenha=x9-app-2')).toEqual([])
+    })
+
+    it('Redis compara o índice, sem confundir com outros números', () => {
+      const production = [{ REDIS_URL: 'redis://h/0', DATABASE_NAME: 'app' }]
+      expect(content('redis://h:6379/0', { production })).toEqual([expect.stringContaining('Banco igual ao da produção em secret uri')])
+      expect(content('redis://h:6379/1\ntentativas=0', { production })).toEqual([])
+    })
+
+    it('serviço do Postgres e arquivo que não pôde ser lido bloqueiam', () => {
+      expect(content('PGSERVICE=principal')).toEqual([expect.stringContaining('secret uri vem do arquivo de serviços')])
+      expect(secret({ file: FILE })).toEqual([expect.stringContaining('O secret uri do serviço app não pôde ser lido')])
+    })
   })
 
   it('vale para o build e para configs', () => {

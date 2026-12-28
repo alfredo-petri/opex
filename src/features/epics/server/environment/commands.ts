@@ -71,6 +71,7 @@ export const retireWorktreeCommand = (plan: Pick<EnvironmentPlan, "directory" | 
 const DIR_MARK = "@@opex-dir "
 const ENV_MARK = "@@opex-env "
 const LINK_MARK = "@@opex-link "
+const FILE_MARK = "@@opex-file "
 const ERROR_MARK = "@@opex-compose-error"
 
 /**
@@ -86,8 +87,17 @@ const WRITE_ENV = `{ file=$(umask 077 && mktemp .env.XXXXXX) && { { printf '%s' 
 const withEnvFile = (committed: string, plan: EnvironmentPlan) =>
     `if ${committed}; then echo "${ENV_MARK}committed"; elif ! git check-ignore -q .env; then echo "${ENV_MARK}exposed"; else ${WRITE_ENV} && echo "${ENV_MARK}written" && ${configSteps(plan)}; fi`
 
+/** Teto de cada arquivo lido, em bytes. Acima dele, o arquivo não é conferido e a publicação para. */
+const FILE_MAX = 65_536
+
+/**
+ * Conteúdo dos arquivos que a configuração (em `$config`) entrega por `secrets` e `configs`, se estiverem na pasta atual. O
+ * caminho sai como veio no JSON; o que tiver escape não é achado e fica sem conteúdo.
+ */
+const FILE_CONTENTS = `root=$(pwd -P) && printf '%s\\n' "$config" | sed -n 's/^ *"file": "\\(.*\\)",\\{0,1\\}$/\\1/p' | sort -u | while IFS= read -r file; do real=$(realpath -e -- "$file" 2>/dev/null) || continue; case "$real" in "$root"/*) ;; *) continue ;; esac; if [ -f "$real" ] && [ "$(wc -c < "$real")" -le ${FILE_MAX} ]; then printf '${FILE_MARK}%s\\t%s\\n' "$file" "$(base64 -w0 < "$real")"; fi; done`
+
 /** A configuração final do Compose traz os valores das variáveis: só roda pelo executor SSH, que não guarda a saída. */
-const configSteps = (plan: EnvironmentPlan) => `echo "${DIR_MARK}$(pwd)" && ${linksCommand} && errors=$(mktemp) && { ${compose(plan, "config --format json")} 2>"$errors" || { echo "${ERROR_MARK}"; tail -n 3 "$errors"; }; }; rm -f "$errors"`
+const configSteps = (plan: EnvironmentPlan) => `echo "${DIR_MARK}$(pwd)" && ${linksCommand} && errors=$(mktemp) && if config=$(${compose(plan, "config --format json")} 2>"$errors"); then ${FILE_CONTENTS}; printf '%s\\n' "$config"; else echo "${ERROR_MARK}"; tail -n 3 "$errors"; fi; rm -f "$errors"`
 
 /** Lê a configuração do commit numa pasta temporária, sem tocar no worktree da versão no ar. */
 export const reviewConfigCommand = (plan: EnvironmentPlan, sha: string) =>
@@ -101,6 +111,8 @@ export interface ConfigRead {
     dir: string
     envFile: "written" | keyof typeof ENV_FILE_PROBLEM
     links: WorktreeLinks
+    /** Texto dos arquivos de `secrets` e `configs`, pelo caminho. Sem o que não é texto. */
+    files: Record<string, string>
     config: IsolationConfig | null
     /** Texto do Compose quando a configuração não vale. */
     error: string | null
@@ -115,12 +127,26 @@ const parseLinks = (lines: readonly string[]): WorktreeLinks =>
         }),
     )
 
+const parseFiles = (lines: readonly string[]): Record<string, string> =>
+    Object.fromEntries(
+        lines.flatMap((line) => {
+            if (!line.startsWith(FILE_MARK)) return []
+            const [file = "", content = ""] = line.slice(FILE_MARK.length).split("\t")
+            try {
+                const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(content, "base64"))
+                return text.includes("\0") ? [] : [[file, text]]
+            } catch {
+                return []
+            }
+        }),
+    )
+
 export function parseConfigOutput(output: string): ConfigRead {
     const lines = output.split(/\r?\n/)
     const after = (mark: string) => lines.find((line) => line.startsWith(mark))?.slice(mark.length).trim() ?? ""
     const state = after(ENV_MARK)
     const envFile: ConfigRead["envFile"] = state === "written" || state === "committed" ? state : "exposed"
-    const read = { dir: after(DIR_MARK), envFile, links: parseLinks(lines) }
+    const read = { dir: after(DIR_MARK), envFile, links: parseLinks(lines), files: parseFiles(lines) }
     if (envFile !== "written") return { ...read, config: null, error: null }
     const failed = lines.indexOf(ERROR_MARK)
     if (failed >= 0) return { ...read, config: null, error: lines.slice(failed + 1).join(" ").trim() || "erro sem detalhes" }
