@@ -29,6 +29,8 @@ const NOW = new Date('2026-12-29T18:06:00Z')
 const PROJECT = 'a'.repeat(24)
 const EPIC = 'e'.repeat(24)
 
+// Lotes montados errados de propósito: o tipo do contrato não os aceitaria.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>
 interface Reply {
   status: number

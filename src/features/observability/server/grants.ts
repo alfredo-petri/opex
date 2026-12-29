@@ -21,12 +21,22 @@ export interface IssuedGrant {
 
 export async function issueObservabilityGrant(input: ObservabilityGrantInput, now = new Date()): Promise<IssuedGrant> {
     const { projects, environments, from, to, ttlMinutes, issuedBy } = observabilityGrantSchema.parse(input)
+    return issue({ projects, environments, publicationId: null, from: new Date(from), to: new Date(to), issuedBy }, ttlMinutes, now)
+}
+
+/** Acesso às medições de uma publicação de teste. Sem projeto nem ambiente: a observabilidade o recusa. */
+export async function issueTestGrant({ publicationId, from, to, ttlMinutes, issuedBy }: { publicationId: string; from: Date; to: Date; ttlMinutes: number; issuedBy: string }, now = new Date()): Promise<IssuedGrant> {
+    return issue({ projects: [], environments: [], publicationId, from, to, issuedBy }, ttlMinutes, now)
+}
+
+async function issue(fields: Pick<IObservabilityGrant, "projects" | "environments" | "publicationId" | "from" | "to" | "issuedBy">, ttlMinutes: number, now: Date): Promise<IssuedGrant> {
     await dbConnect()
     const id = randomBytes(12).toString("hex")
     const secret = randomBytes(32).toString("base64url")
     const expiresAt = new Date(now.getTime() + ttlMinutes * 60_000)
-    await ObservabilityGrant.create({ _id: id, secretHash: hash(secret), projects, environments, from: new Date(from), to: new Date(to), issuedBy, createdAt: now, revokedAt: null, expiresAt })
-    await recordAudit({ userId: issuedBy, entidade: "ObservabilityGrant", entidadeId: id, acao: AcaoAuditoria.CRIAR, depois: { projetos: projects, ambientes: environments, de: from, ate: to, validade: expiresAt.toISOString() } })
+    await ObservabilityGrant.create({ _id: id, secretHash: hash(secret), ...fields, createdAt: now, revokedAt: null, expiresAt })
+    const scope = fields.publicationId ? { publicacaoDeTeste: fields.publicationId } : { projetos: fields.projects, ambientes: fields.environments }
+    await recordAudit({ userId: fields.issuedBy, entidade: "ObservabilityGrant", entidadeId: id, acao: AcaoAuditoria.CRIAR, depois: { ...scope, de: fields.from.toISOString(), ate: fields.to.toISOString(), validade: expiresAt.toISOString() } })
     return { id, token: `${PREFIX}_${id}.${secret}`, expiresAt }
 }
 
@@ -37,8 +47,8 @@ export async function revokeObservabilityGrant(id: string, actorId: string, now 
     return modifiedCount > 0
 }
 
-/** Escopo da concessão, ou `null` quando o segredo não confere, venceu ou foi revogado. Relida a cada chamada. */
-export async function scopeOfAuthorization(authorization: string | null, now = Date.now()): Promise<Extract<ObservabilityScope, { kind: "grant" }> | null> {
+/** A concessão do segredo, ou `null` quando ele não confere, venceu ou foi revogado. Relida a cada chamada. */
+async function grantOf(authorization: string | null, now: number): Promise<IObservabilityGrant | null> {
     const match = /^Bearer obs_([a-f0-9]{24})\.([\w-]{20,100})$/.exec(authorization ?? "")
     if (!match) return null
     await dbConnect()
@@ -47,5 +57,18 @@ export async function scopeOfAuthorization(authorization: string | null, now = D
     const matches = timingSafeEqual(Buffer.from(hash(match[2])), Buffer.from(grant.secretHash))
     // O TTL do MongoDB apaga com atraso: a validade é conferida aqui.
     if (!matches || grant.revokedAt || grant.expiresAt.getTime() <= now) return null
+    return grant
+}
+
+/** Escopo da concessão na observabilidade. A de uma publicação de teste não vale aqui. */
+export async function scopeOfAuthorization(authorization: string | null, now = Date.now()): Promise<Extract<ObservabilityScope, { kind: "grant" }> | null> {
+    const grant = await grantOf(authorization, now)
+    if (!grant || grant.publicationId) return null
     return { kind: "grant", id: grant._id, projects: grant.projects, environments: grant.environments, from: grant.from.getTime(), to: grant.to.getTime() }
+}
+
+/** Concessão de uma publicação de teste. A da observabilidade não vale aqui. */
+export async function testGrantOfAuthorization(authorization: string | null, now = Date.now()): Promise<{ id: string; publicationId: string } | null> {
+    const grant = await grantOf(authorization, now)
+    return grant?.publicationId ? { id: grant._id, publicationId: grant.publicationId } : null
 }

@@ -6,13 +6,14 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ReasonButton } from "@/components/ui/reason-button"
 import { tabSwap } from "@/components/motion/presets"
-import { NEW_RUN_STEPS, useNewRun, type NewRunOptions } from "../../hooks/useNewRun"
+import { useNewRun, type NewRunOptions } from "../../hooks/useNewRun"
 import { EngineStep } from "./EngineStep"
 import { LinksStep } from "./LinksStep"
 import { PeriodStep } from "./PeriodStep"
 import { ScopeStep } from "./ScopeStep"
+import { TestDataStep } from "./TestDataStep"
 
-const STEPS = [ScopeStep, PeriodStep, LinksStep, EngineStep]
+const STEPS = { production: [ScopeStep, PeriodStep, LinksStep, EngineStep], test: [ScopeStep, PeriodStep, TestDataStep, EngineStep] }
 
 interface NewRunDialogProps extends NewRunOptions {
     open: boolean
@@ -32,15 +33,15 @@ export const NewRunDialog = ({ open, onClose, ...content }: NewRunDialogProps) =
 
 function NewRunContent({ epicId, onClose, taskIds, onStarted }: Omit<NewRunDialogProps, "open">) {
     const state = useNewRun(epicId, { taskIds, onStarted })
-    const { step, setStep, blockedReason, submit, submitting } = state
-    const Step = STEPS[step]!
-    const last = step === STEPS.length - 1
+    const { origin, steps, step, setStep, blockedReason, submit, submitting } = state
+    const Step = STEPS[origin][step]!
+    const last = step === steps.length - 1
     return (
         <>
             <DialogHeader>
                 <DialogTitle>Nova análise</DialogTitle>
                 <DialogDescription>
-                    Etapa {step + 1} de {STEPS.length}: {NEW_RUN_STEPS[step]}
+                    Etapa {step + 1} de {steps.length}: {steps[step]}
                 </DialogDescription>
             </DialogHeader>
             <div className="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 py-1">

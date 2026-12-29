@@ -1,15 +1,15 @@
-import type { WindowPeriod } from "../constants"
+import type { TestPeriod, WindowPeriod } from "../constants"
 import type { PreviewDto } from "../types"
 
 /** Escolhas da nova análise, sem React. Módulo puro. */
 
 /** `custom` usa os dias escolhidos no calendário. */
-export type PeriodChoice = { kind: WindowPeriod } | { kind: "custom"; start: string; end: string }
+export type PeriodChoice = { kind: WindowPeriod | TestPeriod } | { kind: "custom"; start: string; end: string }
 
 const localMidnight = (day: string) => new Date(`${day}T00:00:00-03:00`)
 
 /** Campos de período do pedido; `null` enquanto o intervalo não está completo. */
-export function periodInput(choice: PeriodChoice): { period: WindowPeriod } | { from: string; to: string } | null {
+export function periodInput(choice: PeriodChoice): { period: WindowPeriod | TestPeriod } | { from: string; to: string } | null {
     if (choice.kind !== "custom") return { period: choice.kind }
     if (!choice.start || !choice.end) return null
     const end = localMidnight(choice.end)

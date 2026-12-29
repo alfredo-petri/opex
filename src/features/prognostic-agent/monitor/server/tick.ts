@@ -8,7 +8,7 @@ import { PrognosticMonitor, type IPrognosticMonitor, type MonitorAttempt } from 
 import { getLocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import { telemetry } from "@/lib/telemetry/server"
-import { isActiveStatus, MAX_ACTIVE_RUNS } from "../../constants"
+import { isActiveStatus, MAX_ACTIVE_RUNS, PRODUCTION_RUNS } from "../../constants"
 import { engineStatus } from "../../server/consumption"
 import { errorForLog } from "../../server/log"
 import { startAutomaticRun } from "../../server/runs"
@@ -108,7 +108,7 @@ async function evaluate(monitor: IPrognosticMonitor, scope: EpicScope, now: Date
     const attempt = monitor.attempt && isCurrentAttempt(monitor.attempt, revision) ? monitor.attempt : null
     const at = now.getTime()
     const [last, running, slot] = await Promise.all([
-        PrognosticRun.findOne({ epicId, status: { $in: ["completed", "no_evidence"] } }).sort({ createdAt: -1 }).select({ createdAt: 1, window: 1 }).lean<LastRun | null>(),
+        PrognosticRun.findOne({ epicId, ...PRODUCTION_RUNS, status: { $in: ["completed", "no_evidence"] } }).sort({ createdAt: -1 }).select({ createdAt: 1, window: 1 }).lean<LastRun | null>(),
         PrognosticRun.exists({ activeEpicId: epicId }),
         PrognosticRun.exists({ activeSlot: { $gte: MAX_ACTIVE_RUNS - MAX_AUTOMATIC_RUNS } }),
     ])

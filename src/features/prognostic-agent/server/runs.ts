@@ -7,7 +7,7 @@ import { MIN_SAMPLE_COMPARE } from "@/features/observability/constants"
 import type { LocalUser } from "@/lib/local-user"
 import { loggerFor } from "@/lib/logger"
 import { currentRelease, releaseLabel } from "@/lib/telemetry/release"
-import { DAY_MS, isActiveStatus, isAutomatic, MAX_ACTIVE_RUNS, PROGNOSTIC_AUDIT_ENTITY, RUN_TRIGGER_LABELS, type ConfigSource } from "../constants"
+import { activeKeyOf, DAY_MS, isActiveStatus, isAutomatic, MAX_ACTIVE_RUNS, PROGNOSTIC_AUDIT_ENTITY, PRODUCTION_RUNS, RUN_TRIGGER_LABELS, type ConfigSource } from "../constants"
 import { expiredState } from "../format"
 import { firstStages } from "../logic/stages"
 import type { ListRunsInput, PrognosticSettings, StartRunData } from "../schemas"
@@ -42,7 +42,7 @@ export interface StartedRun {
     created: boolean
 }
 
-interface Launch extends Pick<StartRunData, "key" | "epicId" | "taskIds" | "period" | "from" | "to"> {
+interface Launch extends Pick<StartRunData, "key" | "epicId" | "taskIds" | "publicationId" | "period" | "from" | "to"> {
     chosen: { source: ConfigSource; settings: PrognosticSettings }
     retryOf: string | null
     trigger?: RunTriggerDto
@@ -76,8 +76,8 @@ async function insertRun(fields: Omit<IPrognosticRun, "_id">): Promise<{ run: IP
             if ((error as { code?: number } | null)?.code !== 11000) throw error
             const repeated = (await byKey(fields.key)) ?? (fields.retryOf ? await byRetry(fields.retryOf) : null)
             if (repeated) return { repeated }
-            const active = await PrognosticRun.findOne({ activeEpicId: fields.epicId }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id"> | null>()
-            if (active) throw new DomainError(409, "Este épico já tem uma análise em andamento", "RUN_ACTIVE", { runId: String(active._id) })
+            const active = await PrognosticRun.findOne({ activeEpicId: fields.activeEpicId }).select({ _id: 1 }).lean<Pick<IPrognosticRun, "_id"> | null>()
+            if (active) throw new DomainError(409, fields.origin ? "Este épico já tem uma análise de ambiente de teste em andamento" : "Este épico já tem uma análise em andamento", "RUN_ACTIVE", { runId: String(active._id) })
         }
     }
     throw new DomainError(409, `Já há ${MAX_ACTIVE_RUNS} análises em andamento. Espere uma terminar ou cancele uma delas`, "RUNS_FULL")
@@ -91,7 +91,9 @@ async function launch({ chosen, retryOf, trigger = MANUAL, confirm, ...input }: 
     const inserted = await insertRun({
         key: input.key,
         epicId: input.epicId,
-        activeEpicId: input.epicId,
+        origin: plan.origin,
+        testData: null,
+        activeEpicId: activeKeyOf(input.epicId, plan.origin?.kind ?? "production"),
         status: "collecting",
         stage: "collecting",
         message: null,
@@ -130,7 +132,7 @@ async function launch({ chosen, retryOf, trigger = MANUAL, confirm, ...input }: 
         entidade: PROGNOSTIC_AUDIT_ENTITY,
         entidadeId: id,
         acao: AcaoAuditoria.EXECUTAR,
-        depois: { epico: input.epicId, entregas: plan.deliveries.map(({ code }) => code), de: iso(run.window.from), ate: iso(run.window.to), motor: chosen.settings.engine, modelo: plan.config.model, origem: chosen.source, limites: chosen.settings.limits, disparo: RUN_TRIGGER_LABELS[trigger.kind], tentativaDe: retryOf },
+        depois: { epico: input.epicId, ...(plan.origin ? { publicacaoDeTeste: plan.origin.publicationId, commit: plan.origin.sha } : {}), entregas: plan.deliveries.map(({ code }) => code), de: iso(run.window.from), ate: iso(run.window.to), motor: chosen.settings.engine, modelo: plan.config.model, origem: chosen.source, limites: chosen.settings.limits, disparo: RUN_TRIGGER_LABELS[trigger.kind], tentativaDe: retryOf },
     })
     await publishRun(run)
     launchRun(id, activationId)
@@ -147,7 +149,7 @@ export async function startRun({ settings, ...input }: StartRunData, user: Local
 }
 
 /** Análise pedida pela rotina do acompanhamento, já com cobrança, orçamento e dados conferidos para a configuração `chosen`. */
-export async function startAutomaticRun(input: Omit<Launch, "taskIds"> & { trigger: RunTriggerDto }, user: LocalUser): Promise<StartedRun> {
+export async function startAutomaticRun(input: Omit<Launch, "taskIds" | "publicationId"> & { trigger: RunTriggerDto }, user: LocalUser): Promise<StartedRun> {
     await dbConnect()
     const repeated = (await byKey(input.key)) ?? (input.retryOf ? await byRetry(input.retryOf) : null)
     if (repeated) return repeated
@@ -169,8 +171,10 @@ export async function retryRun(id: string, key: string, user: LocalUser): Promis
     const next = await byRetry(id)
     if (next) return next
     const { source, settings } = run.config
+    // A publicação de teste é conferida de novo: pode ter expirado.
+    const publicationId = run.origin?.publicationId
     const taskIds = run.scope.whole ? [] : run.scope.deliveries.map(({ taskId }) => taskId)
-    return launch({ key, epicId: run.epicId, taskIds, from: iso(run.window.from), to: iso(run.window.to), chosen: { source, settings }, retryOf: id }, user)
+    return launch({ key, epicId: run.epicId, taskIds, publicationId, from: iso(run.window.from), to: iso(run.window.to), chosen: { source, settings }, retryOf: id }, user)
 }
 
 export async function cancelRun(id: string, user: LocalUser): Promise<RunDetailDto> {
@@ -192,6 +196,7 @@ function toSummary(run: IPrognosticRun, epic: EpicRefDto): RunSummaryDto {
     return {
         id: String(run._id),
         epic,
+        origin: run.origin ?? null,
         status: run.status,
         stage: run.stage,
         message: run.message,
@@ -230,13 +235,14 @@ async function proposalsOf(run: IPrognosticRun, saved: readonly IPrognosticPropo
 /** Dia do calendário de São Paulo. */
 const dayStart = (day: string) => new Date(`${day}T00:00:00-03:00`)
 
-export async function listRuns({ epicId, statuses, engines, from, to, q, page }: ListRunsInput): Promise<RunListDto> {
+export async function listRuns({ epicId, statuses, engines, origins, from, to, q, page }: ListRunsInput): Promise<RunListDto> {
     await dbConnect()
     await interruptStale()
     const filter: Record<string, unknown> = {}
     if (epicId) filter.epicId = epicId
     if (statuses.length) filter.status = { $in: statuses }
     if (engines.length) filter["config.settings.engine"] = { $in: engines }
+    if (origins.length === 1) Object.assign(filter, origins[0] === "test" ? { "origin.kind": "test" } : PRODUCTION_RUNS)
     if (from || to) filter.createdAt = { ...(from ? { $gte: dayStart(from) } : {}), ...(to ? { $lt: new Date(dayStart(to).getTime() + DAY_MS) } : {}) }
     if (q) {
         const pattern = { $regex: escapeRegex(q), $options: "i" }
@@ -245,7 +251,7 @@ export async function listRuns({ epicId, statuses, engines, from, to, q, page }:
     }
     const [runs, total] = await Promise.all([
         PrognosticRun.find(filter)
-            .select({ checks: 0, steps: 0, health: 0, baseline: 0, comparisons: 0 })
+            .select({ checks: 0, steps: 0, health: 0, baseline: 0, comparisons: 0, testData: 0 })
             .sort({ createdAt: -1 })
             .skip((page - 1) * PAGE_SIZE)
             .limit(PAGE_SIZE)
@@ -264,7 +270,8 @@ export async function getRun(id: string): Promise<RunDetailDto> {
     const [epics, facts, proposals, retried] = await Promise.all([
         epicRefs([run.epicId]),
         listFacts(id),
-        PrognosticProposal.find({ epicId: run.epicId, $or: [{ fingerprint: { $in: run.proposals.map(({ fingerprint }) => fingerprint) } }, { seenIn: id }, { runId: id }] }).lean<IPrognosticProposal[]>(),
+        // Sugestão de análise de teste fica só no relatório: nunca se junta às propostas de produção.
+        run.origin ? [] : PrognosticProposal.find({ epicId: run.epicId, $or: [{ fingerprint: { $in: run.proposals.map(({ fingerprint }) => fingerprint) } }, { seenIn: id }, { runId: id }] }).lean<IPrognosticProposal[]>(),
         retryOfRun(id),
     ])
     const { source, settings, provider, providerLabel, model, modelLabel, variant } = run.config
@@ -274,6 +281,7 @@ export async function getRun(id: string): Promise<RunDetailDto> {
         appVersion: run.appVersion,
         scope: run.scope,
         previousFrom: iso(run.window.previousFrom),
+        testData: run.testData ?? null,
         config: { source, settings, provider, providerLabel, model, modelLabel, variant },
         consumption: run.consumption,
         stages: run.stages.map(({ id: stage, startedAt, finishedAt, outcome }) => ({ id: stage, startedAt: startedAt ? iso(startedAt) : null, finishedAt: finishedAt ? iso(finishedAt) : null, outcome })),

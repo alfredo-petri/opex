@@ -22,7 +22,7 @@ import { formatWindow, runElapsed } from "../../format"
 import { useCancelRun, usePrognosticRealtime, useRetryRun, useRun } from "../../hooks/usePrognostic"
 import { CORRECTIONS_TAB } from "../../monitor/paths"
 import type { RunDetailDto } from "../../types"
-import { RunStatusBadge } from "../badges"
+import { OriginBadge, RunStatusBadge } from "../badges"
 import { CorrectionsTab } from "./CorrectionsTab"
 import { ExecutionTab } from "./ExecutionTab"
 import { FindingsTab } from "./FindingsTab"
@@ -42,6 +42,8 @@ const TABS = {
 }
 type TabId = keyof typeof TABS
 const TAB_IDS = Object.keys(TABS) as TabId[]
+/** Correção publicada só se mede em produção. */
+const TEST_TAB_IDS = TAB_IDS.filter((id) => id !== CORRECTIONS_TAB)
 const TAB_DEFAULTS: { aba: TabId } = { aba: "visao-geral" }
 const TAB_SCHEMA: UrlFilterSchema<{ aba: TabId }> = { aba: urlFilterCodecs.string(TAB_IDS) }
 
@@ -62,7 +64,9 @@ function RunContent({ run }: { run: RunDetailDto }) {
     const [{ aba }, setTab] = useUrlFilters(TAB_DEFAULTS, TAB_SCHEMA)
     const now = useNow(1_000, isActiveStatus(run.status))
     const back = useReturnTarget() ?? { href: BACK, label: "Voltar para as análises" }
-    const { View } = TABS[aba]
+    const tabs = run.origin ? TEST_TAB_IDS : TAB_IDS
+    const tab = tabs.includes(aba) ? aba : TAB_DEFAULTS.aba
+    const { View } = TABS[tab]
     const counts: Partial<Record<TabId, number>> = { achados: run.report?.findings.length, metricas: run.facts.length, [CORRECTIONS_TAB]: run.comparisons.length, propostas: run.proposalsList.length }
     return (
         <AgentPageFrame
@@ -74,8 +78,8 @@ function RunContent({ run }: { run: RunDetailDto }) {
             backLabel={back.label}
             actions={<RunActions run={run} />}
             notice={<RunNotice run={run} />}
-            tabs={TAB_IDS.map((value) => ({ value, label: counts[value] ? `${TABS[value].label} (${counts[value]})` : TABS[value].label }))}
-            tab={aba}
+            tabs={tabs.map((value) => ({ value, label: counts[value] ? `${TABS[value].label} (${counts[value]})` : TABS[value].label }))}
+            tab={tab}
             onTabChange={(value) => setTab({ aba: value as TabId })}
         >
             <View run={run} />
@@ -112,7 +116,7 @@ function RunNotice({ run: { message, status, failedStage, retryOf, retriedBy } }
     )
 }
 
-function RunActions({ run: { id, status, canCancel, canRetry } }: { run: RunDetailDto }) {
+function RunActions({ run: { id, origin, status, canCancel, canRetry } }: { run: RunDetailDto }) {
     const router = useRouter()
     const cancel = useCancelRun(id)
     const retry = useRetryRun(id)
@@ -121,6 +125,7 @@ function RunActions({ run: { id, status, canCancel, canRetry } }: { run: RunDeta
     const [retryKey] = useState(randomId)
     return (
         <>
+            {origin && <OriginBadge origin={origin} />}
             <RunStatusBadge status={status} />
             {canCancel && (
                 <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setConfirming(true)}>

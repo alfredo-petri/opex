@@ -4,9 +4,10 @@ import { formatDay } from "../../format"
 import type { ProposalDto } from "../../types"
 import { InfoList, type InfoItem } from "../InfoList"
 
-export const ProposalBadges = ({ proposal: { status, type, code, effort } }: { proposal: ProposalDto }) => (
+/** `decidable` desligado = sugestão que fica só no relatório: não tem situação. */
+export const ProposalBadges = ({ proposal: { status, type, code, effort }, decidable = true }: { proposal: ProposalDto; decidable?: boolean }) => (
     <div className="flex flex-wrap gap-1.5">
-        <Badge variant={status === "open" ? "default" : "outline"}>{PROPOSAL_STATUS_LABELS[status]}</Badge>
+        {decidable && <Badge variant={status === "open" ? "default" : "outline"}>{PROPOSAL_STATUS_LABELS[status]}</Badge>}
         <Badge variant="outline">{PROPOSAL_TYPE_LABELS[type]}</Badge>
         <Badge variant="outline">{code ?? "Épico"}</Badge>
         <Badge variant="outline">Esforço {EFFORT_LABELS[effort].toLowerCase()}</Badge>
@@ -21,7 +22,7 @@ const BRIEF = [
 ] as const
 
 /** O texto vigente da proposta; `extra` = linhas próprias de quem mostra. */
-export function ProposalText({ proposal, extra = [], stacked = false }: { proposal: ProposalDto; extra?: readonly InfoItem[]; stacked?: boolean }) {
+export function ProposalText({ proposal, extra = [], stacked = false, decidable = true }: { proposal: ProposalDto; extra?: readonly InfoItem[]; stacked?: boolean; decidable?: boolean }) {
     const { impact, risk, expectedResult, reassessment, brief, edited, decision, status } = proposal
     return (
         <div className="space-y-3">
@@ -47,7 +48,7 @@ export function ProposalText({ proposal, extra = [], stacked = false }: { propos
                         ),
                 )
             ) : (
-                <p className="text-sm text-(--chart-negative-3)">Faltam a experiência, os critérios de aceite e os testes. Edite a proposta para poder aprovar.</p>
+                decidable && <p className="text-sm text-(--chart-negative-3)">Faltam a experiência, os critérios de aceite e os testes. Edite a proposta para poder aprovar.</p>
             )}
         </div>
     )

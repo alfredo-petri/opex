@@ -1,6 +1,6 @@
 import type { OpencodeClient } from "@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client"
 import { shellQuote } from "@/features/agentic/preview-backup"
-import { issueObservabilityGrant } from "@/features/observability/server/grants"
+import { issueObservabilityGrant, issueTestGrant } from "@/features/observability/server/grants"
 import { runAgentTurn, type TurnResult } from "@/lib/ai/opencode-run"
 import { previewBaseUrl } from "@/lib/instance"
 import { loggerFor } from "@/lib/logger"
@@ -68,8 +68,12 @@ async function prepareSession(input: EngineInput, client: OpencodeClient) {
     await saveResources({ directory })
     signal.throwIfAborted()
 
-    const { projects, environments, from, to } = context.scope
-    const grant = await issueObservabilityGrant({ projects: [...projects], environments: [...environments], from: new Date(from).toISOString(), to: new Date(to).toISOString(), ttlMinutes: Math.min(DAY_MS / 60_000, config.settings.limits.maxMinutes + 5), issuedBy: `prognostic:${runId}` })
+    const { scope } = context
+    const access = { ttlMinutes: Math.min(DAY_MS / 60_000, config.settings.limits.maxMinutes + 5), issuedBy: `prognostic:${runId}` }
+    const grant =
+        scope.kind === "test"
+            ? await issueTestGrant({ publicationId: scope.origin.publicationId, from: new Date(scope.window.from), to: new Date(scope.window.to), ...access })
+            : await issueObservabilityGrant({ projects: [...scope.projects], environments: [...scope.environments], from: new Date(scope.from).toISOString(), to: new Date(scope.to).toISOString(), ...access })
     const server = `${PROGNOSTIC_MCP_PREFIX}${runId}`
     await saveResources({ grantId: grant.id, mcpName: server })
     signal.throwIfAborted()

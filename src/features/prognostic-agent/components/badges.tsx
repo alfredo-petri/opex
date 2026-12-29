@@ -1,8 +1,9 @@
-import { Loader2 } from "lucide-react"
+import { FlaskConical, Loader2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import { COMPARISON_LABELS, CONFIDENCE_LABELS, HEALTH_LABELS, isActiveStatus, RUN_STATUS_LABELS, SEVERITY_LABELS, type ComparisonResult, type Confidence, type HealthState, type RunStatus, type Severity } from "../constants"
+import { COMPARISON_LABELS, CONFIDENCE_LABELS, HEALTH_LABELS, isActiveStatus, RUN_ORIGIN_LABELS, RUN_STATUS_LABELS, SEVERITY_LABELS, type ComparisonResult, type Confidence, type HealthState, type RunStatus, type Severity } from "../constants"
 import { MONITOR_STATE_LABELS, type MonitorState } from "../monitor/constants"
+import type { TestOriginDto } from "../types"
 
 const OK = "border-transparent bg-(--chart-positive-1)/15 text-(--chart-positive-1)"
 const INFO = "border-transparent bg-primary/15 text-foreground"
@@ -23,6 +24,16 @@ export const RunStatusBadge = ({ status }: { status: RunStatus }) => (
     <Badge variant="outline" className={cn(BASE, STATUS_TONE[status])}>
         {isActiveStatus(status) && <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden />}
         {RUN_STATUS_LABELS[status]}
+    </Badge>
+)
+
+/** Só as análises de teste levam a marca: sem ela, a origem é a produção. */
+export const OriginBadge = ({ origin: { projectName, sha } }: { origin: Pick<TestOriginDto, "projectName" | "sha"> }) => (
+    <Badge variant="outline" className="max-w-full gap-1 border-transparent bg-(--chart-info-2)/15 text-foreground">
+        <FlaskConical className="h-3 w-3 shrink-0" aria-hidden />
+        <span className="truncate">
+            {RUN_ORIGIN_LABELS.test}: {projectName} <span className="font-mono">{sha.slice(0, 7)}</span>
+        </span>
     </Badge>
 )
 

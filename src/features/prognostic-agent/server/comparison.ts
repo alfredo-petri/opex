@@ -1,4 +1,5 @@
 import { PrognosticProposal, PrognosticRun, type IPrognosticProposal, type IPrognosticRun } from "@/lib/db/models/Prognostic"
+import { PRODUCTION_RUNS } from "../constants"
 import { baselineFromFact, compareMeasure, joinOutcomes, levelOf, measuredBy, measureLabel } from "../logic/comparison"
 import { ownerIn, type Lineage } from "../logic/lineage"
 import { exposureIn, hoursOf, lastHours, spanOf, type Stretch } from "../logic/precheck"
@@ -176,7 +177,7 @@ async function compareFinding(input: CompareInput, target: Target, source: Sourc
 export async function compareCorrections(input: CompareInput): Promise<FindingComparisonDto[]> {
     const { targets, sources } = await loadTargets(input)
     if (targets.length === 0) return []
-    const previous = await PrognosticRun.find({ epicId: input.run.epicId, status: "completed" }).select({ comparisons: 1 }).sort({ createdAt: -1 }).limit(50).lean<Previous[]>()
+    const previous = await PrognosticRun.find({ epicId: input.run.epicId, status: "completed", ...PRODUCTION_RUNS }).select({ comparisons: 1 }).sort({ createdAt: -1 }).limit(50).lean<Previous[]>()
     const facts = new Map<string, ReadonlyMap<string, FactDto>>()
     const compared: FindingComparisonDto[] = []
     for (const target of targets) {

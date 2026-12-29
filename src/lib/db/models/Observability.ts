@@ -345,6 +345,8 @@ export interface IObservabilityGrant {
     secretHash: string
     projects: string[]
     environments: Environment[]
+    /** Concessão de uma publicação de teste (OPE-293): não abre nada da observabilidade. */
+    publicationId?: string | null
     from: Date
     to: Date
     issuedBy: string
@@ -362,6 +364,7 @@ const ObservabilityGrantSchema = new Schema<IObservabilityGrant>(
         from: { type: Date, required: true },
         to: { type: Date, required: true },
         issuedBy: { type: String, required: true },
+        publicationId: { type: String, default: null },
         createdAt: { type: Date, required: true },
         revokedAt: { type: Date, default: null },
         expiresAt: { type: Date, required: true },

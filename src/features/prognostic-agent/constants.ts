@@ -41,6 +41,16 @@ export const RUN_TRIGGER_LABELS: Record<RunTrigger, string> = { manual: "Manual"
 
 export const isAutomatic = (trigger: RunTrigger) => trigger !== "manual"
 
+/** De onde vêm as medições: produção ou uma publicação do ambiente de teste (OPE-293). Análise sem origem gravada é de produção. */
+export const RUN_ORIGINS = ["production", "test"] as const
+export type RunOrigin = (typeof RUN_ORIGINS)[number]
+export const RUN_ORIGIN_LABELS: Record<RunOrigin, string> = { production: "Produção", test: "Ambiente de teste" }
+
+/** Condição de toda leitura que decide algo sobre a produção: análise de teste nunca entra em saúde, ciclos, propostas ou acompanhamento. */
+export const PRODUCTION_RUNS = { "origin.kind": { $ne: "test" } } as const
+/** Vaga do épico: teste e produção não disputam a mesma. */
+export const activeKeyOf = (epicId: string, origin: RunOrigin) => (origin === "test" ? `test:${epicId}` : epicId)
+
 /** Resultado de uma correção, calculado pelo Opex entre a linha de base do achado e o período depois da publicação dela. */
 export const COMPARISON_RESULTS = ["regression", "persistent", "partial", "resolved", "inconclusive"] as const
 export type ComparisonResult = (typeof COMPARISON_RESULTS)[number]
@@ -84,7 +94,7 @@ export type FindingCategory = (typeof FINDING_CATEGORIES)[number]
 export const CATEGORY_LABELS: Record<FindingCategory, string> = { reliability: "Confiabilidade", performance: "Desempenho", usage: "Uso", experience: "Experiência", instrumentation: "Coleta e medição" }
 
 /** Medições que sustentam cada categoria; ausente = qualquer uma. */
-export const CATEGORY_METRICS: Partial<Record<FindingCategory, readonly FactMetric[]>> = { reliability: ["error_rate", "occurrences"], performance: ["average", "p50", "p95", "occurrences"], usage: ["usage", "pageviews", "event"] }
+export const CATEGORY_METRICS: Partial<Record<FindingCategory, readonly FactMetric[]>> = { reliability: ["error_rate", "occurrences"], performance: ["average", "p50", "p95", "occurrences", "total", "ratio"], usage: ["usage", "pageviews", "event", "total"] }
 
 /** O que um achado afirma sobre um fato: só o valor, ou que ele subiu ou desceu em relação à referência. */
 export const FACT_READINGS = ["value", "up", "down"] as const
@@ -126,6 +136,11 @@ export const WINDOW_PERIOD_LABELS: Record<WindowPeriod, string> = { "7d": "7 dia
 export const WINDOW_PERIOD_DAYS: Record<WindowPeriod, number> = { "7d": 7, "14d": 14, "30d": 30, "90d": 90 }
 export const DEFAULT_PERIOD: WindowPeriod = "7d"
 export const MIN_WINDOW_HOURS = 24
+/** Períodos da análise de uma publicação de teste. */
+export const TEST_PERIODS = ["all", "24h", "7d"] as const
+export type TestPeriod = (typeof TEST_PERIODS)[number]
+export const TEST_PERIOD_LABELS: Record<TestPeriod, string> = { all: "Toda a publicação", "24h": "24 horas", "7d": "7 dias" }
+export const TEST_PERIOD_HOURS: Record<TestPeriod, number | null> = { all: null, "24h": 24, "7d": 168 }
 export const MAX_WINDOW_DAYS = 90
 
 /** Uma entrega precisa deste tempo no ar para ser avaliada. */

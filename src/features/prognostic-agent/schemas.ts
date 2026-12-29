@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { aiProviderIdIn } from "@nandobfer/integracoes/modules/integrations/ia/ai/schemas"
 import { OPEX_PROVIDER_IDS } from "@/features/opex-agent/constants"
-import { CONFIDENCES, DAY_MS, EFFORTS, FINDING_CATEGORIES, FACT_READINGS, FINDING_KINDS, HOUR_MS, MAX_APPROVALS, MAX_FINDINGS, MAX_PROPOSALS, MAX_WINDOW_DAYS, MIN_WINDOW_HOURS, PROGNOSTIC_ENGINES, PROPOSAL_TYPES, RUN_STATUSES, SEVERITIES, WINDOW_PERIODS } from "./constants"
+import { CONFIDENCES, DAY_MS, EFFORTS, FINDING_CATEGORIES, FACT_READINGS, FINDING_KINDS, HOUR_MS, MAX_APPROVALS, MAX_FINDINGS, MAX_PROPOSALS, MAX_WINDOW_DAYS, MIN_WINDOW_HOURS, PROGNOSTIC_ENGINES, PROPOSAL_TYPES, RUN_ORIGINS, RUN_STATUSES, SEVERITIES, TEST_PERIODS, WINDOW_PERIODS } from "./constants"
 
 /** Contratos do Agente Prognóstico: os mesmos schemas valem na API, nos formulários e na validação do relatório. */
 
@@ -47,7 +47,7 @@ export const DEFAULT_PROGNOSTIC_SETTINGS: PrognosticSettings = {
 export const epicSettingsSchema = z.object({ settings: prognosticSettingsSchema.nullable() })
 
 const windowShape = {
-    period: z.enum(WINDOW_PERIODS).optional(),
+    period: z.enum([...new Set([...WINDOW_PERIODS, ...TEST_PERIODS])]).optional(),
     from: z.iso.datetime({ offset: true, message: "Data inválida" }).optional(),
     to: z.iso.datetime({ offset: true, message: "Data inválida" }).optional(),
 }
@@ -56,16 +56,22 @@ interface WindowFields {
     period?: string
     from?: string
     to?: string
+    publicationId?: string
+    taskIds?: string[]
 }
 
-function refineWindow({ period, from, to }: WindowFields, context: z.RefinementCtx): void {
+function refineWindow({ period, from, to, publicationId, taskIds }: WindowFields, context: z.RefinementCtx): void {
+    // A versão publicada reúne todas as entregas da branch: não dá para separar uma.
+    if (publicationId && taskIds?.length) context.addIssue({ code: "custom", path: ["taskIds"], message: "A análise do ambiente de teste vale para a publicação inteira" })
     if (!from && !to) {
-        if (!period) context.addIssue({ code: "custom", path: ["period"], message: "Escolha o período" })
+        const allowed: readonly string[] = publicationId ? TEST_PERIODS : WINDOW_PERIODS
+        if (!period || !allowed.includes(period)) context.addIssue({ code: "custom", path: ["period"], message: "Escolha o período" })
         return
     }
     if (!from || !to) return context.addIssue({ code: "custom", path: [from ? "to" : "from"], message: "Informe o início e o fim" })
     const length = Date.parse(to) - Date.parse(from)
-    if (length < MIN_WINDOW_HOURS * HOUR_MS) context.addIssue({ code: "custom", path: ["to"], message: `O período deve ter ao menos ${MIN_WINDOW_HOURS} horas` })
+    if (publicationId && length <= 0) context.addIssue({ code: "custom", path: ["to"], message: "O fim deve ser depois do início" })
+    if (!publicationId && length < MIN_WINDOW_HOURS * HOUR_MS) context.addIssue({ code: "custom", path: ["to"], message: `O período deve ter ao menos ${MIN_WINDOW_HOURS} horas` })
     if (length > MAX_WINDOW_DAYS * DAY_MS) context.addIssue({ code: "custom", path: ["to"], message: `Escolha no máximo ${MAX_WINDOW_DAYS} dias` })
 }
 
@@ -73,6 +79,8 @@ const scopeShape = {
     epicId: objectIdSchema,
     /** Entregas da análise. Vazia = todas as publicadas do épico. */
     taskIds: z.array(objectIdSchema).max(100, "Escolha no máximo 100 entregas").default([]),
+    /** Publicação do ambiente de teste a analisar (OPE-293); ausente = produção. */
+    publicationId: objectIdSchema.optional(),
 }
 
 export const previewRunSchema = z.object({ ...scopeShape, ...windowShape }).superRefine(refineWindow)
@@ -104,6 +112,7 @@ export const listRunsSchema = z.object({
     epicId: objectIdSchema.optional(),
     statuses: csv(RUN_STATUSES),
     engines: csv(PROGNOSTIC_ENGINES),
+    origins: csv(RUN_ORIGINS),
     from: z.iso.date("Data inválida").optional(),
     to: z.iso.date("Data inválida").optional(),
     q: z.string().trim().max(200).optional(),
@@ -207,6 +216,19 @@ export const reportSchema = reportShellSchema.extend({
     findings: z.array(reportFindingSchema).max(MAX_FINDINGS),
     proposals: z.array(reportProposalSchema).max(MAX_PROPOSALS),
 })
+
+const testName = z.string().trim().min(1).max(80)
+/** Leitura da publicação de teste: projeto, publicação e período já estão definidos pela análise e não são parâmetros. */
+export const testReadSchema = z
+    .object({
+        query: z.enum(["operations", "compare"]).describe("operations: medições de cada operação; compare: os lados de uma dimensão comparável, com as demais condições iguais"),
+        operations: z.array(testName).max(20).optional().describe("Ids das operações. Padrão: todas"),
+        dimensions: z.record(testName, z.string().trim().min(1).max(80)).optional().describe('Só as medições com estes valores, ex.: {"gesture": "pan"}'),
+        groupBy: z.array(testName).max(4).optional().describe("Em operations: dimensões em que separar as medições"),
+        compareBy: testName.optional().describe("Em compare: a dimensão comparada. Padrão: todas as comparáveis"),
+    })
+    .strict()
+export type TestReadInput = z.output<typeof testReadSchema>
 
 export const readDeliverySchema = z.object({ code: z.string().trim().min(1).max(40).describe("Código da entrega, ex.: OPE-123") }).strict()
 

@@ -11,9 +11,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { apiErrorMessage } from "@/lib/api"
 import { prognosticRunPath } from "../../constants"
 import { formatDay } from "../../format"
-import type { NewRunState } from "../../hooks/useNewRun"
+import { activeRunMessage, type NewRunState } from "../../hooks/useNewRun"
 import type { DeliveryScopeDto } from "../../types"
 import { EpicPicker } from "../EpicPicker"
+import { OriginField } from "./OriginField"
 
 const ROW = "flex items-start gap-3 px-3 py-2.5"
 
@@ -23,26 +24,32 @@ const publication = ({ publishedAt, lastPublishedAt }: DeliveryScopeDto) => {
     return lastPublishedAt && formatDay(lastPublishedAt) !== formatDay(publishedAt) ? `${first}, atualizada em ${formatDay(lastPublishedAt)}` : first
 }
 
-/** Etapa 1: o épico e as entregas. Marcar uma entrega traz junto as que dependem dela. */
+/** Etapa 1: o épico, a origem dos dados e as entregas (na produção). Marcar uma entrega traz junto as que dependem dela. */
 export function ScopeStep({ state }: { state: NewRunState }) {
-    const { epicId, chooseEpic, query, preview, selection } = state
+    const { epicId, chooseEpic, origin, publicationId, query, preview, selection } = state
     return (
         <div className="space-y-4">
             <Field id="new-run-epic" label="Épico">
                 <EpicPicker id="new-run-epic" value={epicId} onChange={chooseEpic} />
             </Field>
+            {epicId && <OriginField state={state} />}
             {preview?.activeRun && (
                 <p className="text-sm text-muted-foreground">
-                    Já há uma análise deste épico em andamento.{" "}
+                    {activeRunMessage(origin)}.{" "}
                     <Link href={prognosticRunPath(preview.activeRun.id)} className="font-medium text-foreground underline underline-offset-4">
                         Acompanhar a análise
                     </Link>
                 </p>
             )}
-            {!epicId ? null : preview ? (
+            {!epicId || (origin === "test" && !publicationId) ? null : preview ? (
                 <>
                     <AvailabilityNotice reason={preview.blocked} />
-                    {preview.deliveries.length > 0 && <Deliveries state={state} deliveries={preview.deliveries} selected={new Set(selection.ids)} />}
+                    {origin === "test" && preview.deliveries.length > 0 && (
+                        <p className="break-words text-sm text-muted-foreground">
+                            Entregas nesta versão: <span className="font-mono text-xs">{preview.deliveries.map(({ code }) => code).join(", ")}</span>. As medições são analisadas no nível do épico.
+                        </p>
+                    )}
+                    {origin === "production" && preview.deliveries.length > 0 && <Deliveries state={state} deliveries={preview.deliveries} selected={new Set(selection.ids)} />}
                 </>
             ) : query.isError ? (
                 <ErrorState title="Não foi possível carregar o épico" description={apiErrorMessage(query.error, "Tente novamente.")} onRetry={() => void query.refetch()} />

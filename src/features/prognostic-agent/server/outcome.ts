@@ -78,6 +78,11 @@ async function applyProposals(run: IPrognosticRun): Promise<void> {
 
 export async function applyOutcome(run: IPrognosticRun): Promise<void> {
     await refreshCost(run)
+    if (run.origin) {
+        // Ambiente de teste não diz nada sobre a produção: saúde, propostas e acompanhamento ficam como estão.
+        await PrognosticRun.updateOne({ _id: run._id }, { $set: { applied: true } })
+        return
+    }
     await applyHealth(run)
     if (run.status === "completed") await applyProposals(run)
     await settleMonitor(run)

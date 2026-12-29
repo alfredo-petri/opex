@@ -1,13 +1,60 @@
 import type { EpicStatus } from "@/lib/db/models/Epic"
 import type { ColumnIcon } from "@/features/tasks/board"
+import type { CoverageSummary, LossSummary } from "@/features/epics/telemetry/merge"
 import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } from "@/features/observability/constants"
 import type { MetricLayer } from "@/features/observability/metric-types"
 import type { AssociationDto, CoverageDto, SourceId, Verdict } from "@/features/observability/types"
 import type { ComparisonResult, Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, RunTrigger, Severity } from "./constants"
 import type { PrognosticLimits, PrognosticSettings, ProposalBrief, ProposalContent } from "./schemas"
 
-export type FactMetric = "usage" | "error_rate" | "average" | "p50" | "p95" | "occurrences" | "pageviews" | "event"
-export type FactUnit = "medições" | "ms" | "fração" | "ocorrências" | "visitas" | "eventos"
+export type FactMetric = "usage" | "error_rate" | "average" | "p50" | "p95" | "occurrences" | "pageviews" | "event" | "total" | "ratio"
+export type FactUnit = "medições" | "ms" | "fração" | "ocorrências" | "visitas" | "eventos" | "bytes" | "unidades"
+
+/** Publicação de teste analisada, congelada na análise (OPE-293). */
+export interface TestOriginDto {
+    kind: "test"
+    publicationId: string
+    projectId: string
+    projectName: string
+    repo: string
+    sha: string
+    branch: string
+    activatedAt: string
+    /** `null` = estava no ar quando a análise foi pedida. */
+    endedAt: string | null
+}
+
+export interface TestOperationDto {
+    id: string
+    label: string
+    /** Operação que a contém: as duas nunca são somadas. */
+    parent: string | null
+    count: number
+    /** Por que não serve de base; `null` = serve. */
+    gap: string | null
+}
+
+/** Dados da publicação no período: volume, cobertura, perdas e lacunas. */
+export interface TestDataDto {
+    period: { from: string; to: string }
+    batches: number
+    coverage: CoverageSummary
+    losses: LossSummary
+    operations: TestOperationDto[]
+    /** Lacunas da coleta e das comparações. */
+    gaps: string[]
+    /** Ao menos uma operação tem medições suficientes. */
+    ready: boolean
+}
+
+/** Recorte de um fato lido da publicação de teste. */
+export interface TestFactDto {
+    publicationId: string
+    /** Nome da métrica enviada pela aplicação. */
+    metric: string
+    /** Condições da medição, já com os nomes legíveis. */
+    dimensions: { label: string; value: string }[]
+}
 
 /** Consulta que devolveu a medição, no formato dos filtros da observabilidade: abrir de novo mostra o mesmo recorte. */
 export interface FactView {
@@ -65,6 +112,8 @@ export interface FactDraft {
     evidenceId: string
     query: ObservabilityQuery
     view: FactView
+    /** Só nas análises de ambiente de teste: a medição não está na Observabilidade. */
+    test?: TestFactDto | null
 }
 
 export interface FactDto extends FactDraft {
@@ -388,6 +437,8 @@ export interface EpicRefDto {
 export interface RunSummaryDto {
     id: string
     epic: EpicRefDto
+    /** Publicação de teste analisada; `null` = produção. */
+    origin: TestOriginDto | null
     status: RunStatus
     stage: RunStage
     message: string | null
@@ -412,6 +463,7 @@ export interface RunDetailDto extends RunSummaryDto {
     appVersion: string
     scope: { whole: boolean; deliveries: DeliveryScopeDto[]; excluded: { taskId: string; code: string; title: string; reason: string }[] }
     previousFrom: string
+    testData: TestDataDto | null
     config: FrozenConfigDto
     consumption: ConsumptionDto
     stages: StageDto[]
@@ -488,6 +540,8 @@ export interface LinkCandidateDto extends AssociationDto {
 
 export interface PreviewDto {
     epic: EpicRefDto
+    origin: TestOriginDto | null
+    testData: TestDataDto | null
     window: { from: string; to: string; previousFrom: string }
     deliveries: DeliveryScopeDto[]
     /** Entrega → as que dependem dela dentro do épico (P2). */

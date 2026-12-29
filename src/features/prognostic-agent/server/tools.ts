@@ -12,11 +12,12 @@ import { MAX_CODE_LINES, MAX_CODE_READS, MAX_FACTS_PER_READ, MAX_READS, MAX_TOOL
 import { factLine, factsFromCompare, factsFromEvidence, factsFromOperations, factsFromOverview, type FactContext } from "../logic/facts"
 import { isReadablePath } from "../logic/code-paths"
 import { dataBlock } from "../prompt"
-import { readCodeSchema, readDeliverySchema } from "../schemas"
+import { readCodeSchema, readDeliverySchema, testReadSchema, type TestReadInput } from "../schemas"
 import type { DeliveryScopeDto, EvidenceCheckDto, FactDraft } from "../types"
 import type { GrantScope } from "./collect"
 import { addFacts } from "./fact-store"
 import { errorForLog } from "./log"
+import { readTestScope, type TestScope } from "./origin"
 
 /**
  * Leituras oferecidas ao agente, iguais nos dois motores: no Opex entram como ferramentas do turno e no host chegam pelo MCP da
@@ -28,7 +29,7 @@ const log = loggerFor({ feature: "prognostic-agent" })
 export interface ToolContext {
     runId: string
     epicId: string
-    scope: GrantScope
+    scope: GrantScope | TestScope
     deliveries: readonly DeliveryScopeDto[]
     /** Operações confirmadas só para cada entrega: a coleta já decidiu quem é dono do quê. */
     checks: readonly EvidenceCheckDto[]
@@ -46,6 +47,7 @@ export interface ToolResult {
 
 const schemas = { [READ_TOOL_NAME]: observabilityReadSchema, [READ_DELIVERY_TOOL]: readDeliverySchema, [READ_CODE_TOOL]: readCodeSchema } as const
 type ToolName = keyof typeof schemas
+const schemaOf = (name: ToolName, scope: ToolContext["scope"]): z.ZodType => (scope.kind === "test" && name === READ_TOOL_NAME ? testReadSchema : schemas[name])
 
 export const toolNames = (readCode: boolean): string[] => [READ_TOOL_NAME, READ_DELIVERY_TOOL, ...(readCode ? [READ_CODE_TOOL] : [])]
 
@@ -57,13 +59,21 @@ export interface ToolDefinition {
 }
 
 export function toolDefinitions({ readCode, scope }: Pick<ToolContext, "readCode" | "scope">): ToolDefinition[] {
-    const range = `Este acesso cobre: projetos ${scope.projects.join(", ")}; ambiente ${scope.environments.join(", ")}; de ${new Date(scope.from).toISOString()} a ${new Date(scope.to).toISOString()}.`
+    const measures = scope.kind === "test" ? testReadDescription(scope) : productionReadDescription(scope)
     const all: Record<ToolName, Omit<ToolDefinition, "name" | "schema">> = {
-        [READ_TOOL_NAME]: { title: "Ler as medições", description: `${READ_TOOL_DESCRIPTION} ${range} As medições voltam como fatos numerados (F1, F2): cite esses ids no relatório. Para medir uma entrega, filtre com o id dela em \`tasks\`: só assim a leitura fica nas versões em que ela esteve no ar e os fatos são atribuídos a ela.` },
+        [READ_TOOL_NAME]: { title: "Ler as medições", description: measures },
         [READ_DELIVERY_TOOL]: { title: "Ler uma entrega", description: "Devolve a descrição, a especificação e os Pull Requests de uma entrega desta análise." },
         [READ_CODE_TOOL]: { title: "Ler código publicado", description: `Devolve até ${MAX_CODE_LINES} linhas de um arquivo alterado por um Pull Request da entrega, no commit publicado.` },
     }
-    return toolNames(readCode).map((name) => ({ name, ...all[name as ToolName], schema: schemas[name as ToolName] }))
+    return toolNames(readCode).map((name) => ({ name, ...all[name as ToolName], schema: schemaOf(name as ToolName, scope) }))
+}
+
+const testReadDescription = ({ origin, window }: TestScope) =>
+    `Lê as medições que a aplicação enviou da versão ${origin.sha.slice(0, 7)} em ambiente de teste, de ${window.from} a ${window.to}. Publicação e período são fixos. As medições voltam como fatos numerados (F1, F2): cite esses ids no relatório. Use compare para ver os dois lados de uma alternativa nas mesmas condições.`
+
+function productionReadDescription(scope: GrantScope): string {
+    const range = `Este acesso cobre: projetos ${scope.projects.join(", ")}; ambiente ${scope.environments.join(", ")}; de ${new Date(scope.from).toISOString()} a ${new Date(scope.to).toISOString()}.`
+    return `${READ_TOOL_DESCRIPTION} ${range} As medições voltam como fatos numerados (F1, F2): cite esses ids no relatório. Para medir uma entrega, filtre com o id dela em \`tasks\`: só assim a leitura fica nas versões em que ela esteve no ar e os fatos são atribuídos a ela.`
 }
 
 const refused = (message: string) => new DomainError(403, message, "OUT_OF_SCOPE")
@@ -116,11 +126,24 @@ function draftsOf(input: ObservabilityReadInput, envelope: ObservabilityEnvelope
     }
 }
 
-async function readObservability(input: ObservabilityReadInput, context: ToolContext): Promise<string> {
+async function readTestPublication(input: TestReadInput, scope: TestScope, context: ToolContext): Promise<string> {
+    const { facts: drafts, gaps } = await readTestScope(scope, input)
+    await context.onStep(`Leitura do ambiente de teste: ${input.query === "compare" ? "comparação" : "operações"}`, "read")
+    const { facts, omitted } = await addFacts(context.runId, drafts.slice(0, MAX_FACTS_PER_READ))
+    const left = Math.max(0, drafts.length - MAX_FACTS_PER_READ) + omitted
+    return [
+        dataBlock("fatos", clip(facts.map((fact) => factLine(fact, () => null)).join("\n") || "Nenhuma medição neste recorte.")),
+        ...(left > 0 ? [`${left} medições ficaram de fora: filtre por operação para vê-las.`] : []),
+        // As lacunas repetem nomes escritos pela aplicação.
+        ...(gaps.length ? [dataBlock("lacunas", gaps.join("\n"))] : []),
+    ].join("\n")
+}
+
+async function readObservability(input: ObservabilityReadInput, scope: GrantScope, context: ToolContext): Promise<string> {
     const tasks = new Set(context.deliveries.map(({ taskId }) => taskId))
     if (input.tasks?.some((id) => !tasks.has(id))) throw refused("O filtro pede uma tarefa que não faz parte desta análise")
     if (input.epics?.some((id) => id !== context.epicId)) throw refused("O filtro pede um épico que não faz parte desta análise")
-    const envelope = (await runObservabilityRead(input, context.scope)) as ObservabilityEnvelope<unknown>
+    const envelope = (await runObservabilityRead(input, scope)) as ObservabilityEnvelope<unknown>
     const drafts = draftsOf(input, envelope, context)
     const limits = envelope.gaps.map(({ message }) => message)
     await context.onStep(`Leitura das medições: ${input.query}${input.project ? ` de ${input.project}` : ""}`, "read")
@@ -168,28 +191,33 @@ async function readDelivery(code: string, context: ToolContext): Promise<string>
 async function readCode({ code, path, startLine = 1 }: z.output<typeof readCodeSchema>, context: ToolContext): Promise<string> {
     const delivery = deliveryOf(context, code)
     if (!isReadablePath(path)) throw refused("Este arquivo não pode ser lido na análise")
+    const test = context.scope.kind === "test" ? context.scope.origin : null
     for (const { repo, number, mergeSha } of await pullsOf(delivery.taskId)) {
-        if (!mergeSha) continue
+        if (!mergeSha || (test && repo !== test.repo)) continue
+        // Em teste, o que está no ar é o commit da publicação, com as entregas que vieram depois do PR.
+        const ref = test?.sha ?? mergeSha
         const files = await pullFiles(repo, number, context.signal)
         if (!files.some(({ filename, status }) => filename === path && status !== "removed")) continue
-        const file = await githubGetWithPublicFallback<{ type?: string; encoding?: string; content?: string }>(`/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${mergeSha}`, { signal: context.signal })
+        const file = await githubGetWithPublicFallback<{ type?: string; encoding?: string; content?: string }>(`/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${ref}`, { signal: context.signal })
         if (file.type !== "file" || file.encoding !== "base64" || !file.content) throw new DomainError(422, "O arquivo é grande demais ou não é de texto", "UNREADABLE_FILE")
         const lines = Buffer.from(file.content, "base64").toString("utf8").split("\n")
         const part = lines.slice(startLine - 1, startLine - 1 + MAX_CODE_LINES)
         await context.onStep(`Leitura de código: ${path}`, "read")
-        return dataBlock(`${repo}@${mergeSha.slice(0, 7)} ${path}`, clip([`Linhas ${startLine} a ${startLine + part.length - 1} de ${lines.length}`, ...part].join("\n")))
+        return dataBlock(`${repo}@${ref.slice(0, 7)} ${path}`, clip([`Linhas ${startLine} a ${startLine + part.length - 1} de ${lines.length}`, ...part].join("\n")))
     }
     throw refused("O arquivo não foi alterado por um Pull Request desta entrega")
 }
 
 export async function runPrognosticTool(name: string, args: unknown, context: ToolContext): Promise<ToolResult> {
     if (!toolNames(context.readCode).includes(name)) return { text: `Ferramenta desconhecida: ${name}`, isError: true }
-    const parsed = schemas[name as ToolName].safeParse(args ?? {})
+    const parsed = schemaOf(name as ToolName, context.scope).safeParse(args ?? {})
     if (!parsed.success) return { text: `Entrada inválida: ${parsed.error.issues.map(({ path, message }) => `${path.join(".") || "entrada"}: ${message}`).join("; ")}`, isError: true }
     try {
         if ((await context.countRead("read")) > MAX_READS) throw new DomainError(429, "O limite de leituras da análise acabou. Entregue o relatório com o que já tem", "READ_LIMIT")
         if (name === READ_CODE_TOOL && (await context.countRead("code")) > MAX_CODE_READS) throw new DomainError(429, "O limite de leituras de código acabou", "READ_LIMIT")
-        const text = name === READ_TOOL_NAME ? await readObservability(parsed.data as ObservabilityReadInput, context) : name === READ_DELIVERY_TOOL ? await readDelivery((parsed.data as z.output<typeof readDeliverySchema>).code, context) : await readCode(parsed.data as z.output<typeof readCodeSchema>, context)
+        const { scope } = context
+        const readMeasures = () => (scope.kind === "test" ? readTestPublication(parsed.data as TestReadInput, scope, context) : readObservability(parsed.data as ObservabilityReadInput, scope, context))
+        const text = name === READ_TOOL_NAME ? await readMeasures() : name === READ_DELIVERY_TOOL ? await readDelivery((parsed.data as z.output<typeof readDeliverySchema>).code, context) : await readCode(parsed.data as z.output<typeof readCodeSchema>, context)
         return { text, isError: false }
     } catch (error) {
         context.signal?.throwIfAborted()

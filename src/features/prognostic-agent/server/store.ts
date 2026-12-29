@@ -7,6 +7,7 @@ import { closeStages, enterStage } from "../logic/stages"
 import type { PrognosticRunEvent, RunStepDto } from "../types"
 import type { GrantScope } from "./collect"
 import type { UsageDelta } from "./engines/types"
+import { testScopeOf } from "./origin"
 import type { ToolContext } from "./tools"
 
 /**
@@ -112,7 +113,8 @@ export async function finishRun(run: RunRef, { status, message, actorId, staleOn
 }
 
 /** Acesso às medições de uma análise: só os projetos das entregas, em produção, no período e no anterior. */
-export function scopeOfRun({ _id, scope, window }: Pick<IPrognosticRun, "_id" | "scope" | "window">): GrantScope {
+export function scopeOfRun({ _id, origin, scope, window }: Pick<IPrognosticRun, "_id" | "origin" | "scope" | "window">): GrantScope {
+    if (origin) throw new DomainError(409, "Uma análise de ambiente de teste não lê as medições de produção", "TEST_ORIGIN")
     const projects = [...new Set(scope.deliveries.flatMap(({ project }) => project?.id ?? []))]
     return { kind: "grant", id: String(_id), projects, environments: ["production"], from: new Date(window.previousFrom).getTime(), to: new Date(window.to).getTime() }
 }
@@ -121,7 +123,7 @@ export function toolContextOf(run: IPrognosticRun, signal?: AbortSignal): ToolCo
     return {
         runId: String(run._id),
         epicId: run.epicId,
-        scope: scopeOfRun(run),
+        scope: run.origin ? testScopeOf(run, run.origin) : scopeOfRun(run),
         deliveries: run.scope.deliveries,
         checks: run.checks,
         readCode: run.config.settings.readCode,

@@ -1,6 +1,6 @@
 import { dbConnect } from "@/lib/db"
 import { PrognosticHealth, PrognosticProposal, PrognosticRun, type IPrognosticHealth, type IPrognosticProposal, type IPrognosticRun } from "@/lib/db/models/Prognostic"
-import { ACTIVE_STATUSES } from "../constants"
+import { ACTIVE_STATUSES, PRODUCTION_RUNS } from "../constants"
 import { expiredState } from "../format"
 import { currentHealth } from "../logic/health"
 import { lastPublication } from "../logic/lineage"
@@ -65,7 +65,7 @@ export async function getDeliveryHealth(epicId: string, taskId: string, now = Da
     const target = root ? null : taskId
     const all = await getEpicHealth(epicId, now)
     const health = all.find((item) => item.taskId === taskId) ?? null
-    const examined = root ? { epicId } : { epicId, "scope.deliveries.taskId": taskId }
+    const examined = { epicId, ...PRODUCTION_RUNS, ...(root ? {} : { "scope.deliveries.taskId": taskId }) }
     const [source, rows, saved] = await Promise.all([
         // Os achados são os do resultado em vigor, mesmo fora do histórico mostrado; sem ele, os da análise concluída mais recente.
         PrognosticRun.findOne(health?.result ? { _id: health.result.runId, epicId } : { ...examined, status: "completed" })

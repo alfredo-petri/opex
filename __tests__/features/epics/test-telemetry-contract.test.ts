@@ -6,6 +6,8 @@ import { BatchRefused, checkWindow, parseBatch, TELEMETRY_LIMITS } from '@/featu
 
 /** Contrato `opex.test-telemetry` v1 (OPE-293): os exemplos em JSON são os mesmos que o emissor testa. */
 
+// Lotes montados errados de propósito: o tipo do contrato não os aceitaria.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>
 const batch = (change?: (copy: Json) => void): Json => {
   const copy = structuredClone(valid) as Json
