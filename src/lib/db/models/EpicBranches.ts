@@ -93,6 +93,12 @@ export interface IEpicEnvironmentVersion {
     pending: IEpicEnvironmentDelivery[]
     by: string
     at: Date
+    /** Publicação de telemetria desta versão (OPE-293): a credencial dela só vale enquanto a versão estiver em `published`. */
+    telemetry?: string | null
+    /** "Parar de receber": gravado aqui para valer junto com a versão no ar. */
+    telemetryRevokedAt?: Date | null
+    /** Quando passou no teste de saúde. */
+    liveAt?: Date
 }
 
 export interface IEpicEnvironmentVariable {
@@ -114,6 +120,10 @@ export interface IEpicEnvironment {
     published: IEpicEnvironmentVersion | null
     /** O container trocou, mas a versão nova não respondeu: não há versão no ar. */
     offline: boolean
+    /** Última vez em que a versão no ar trocou ou saiu. */
+    airChangedAt: Date | null
+    /** Reserva de quem vai trocar, tirar ou revogar a versão no ar (OPE-293): enquanto vale, nenhum lote de telemetria é gravado. */
+    telemetryHold: { token: string; until: Date } | null
     method: "local" | "github"
     port: number | null
     previewHost: string | null
@@ -137,6 +147,8 @@ export interface IEpicEnvironment {
     databaseKeys: string[]
     noDatabase: boolean
     noProduction: boolean
+    /** Receber telemetria (OPE-293): a última escolha, sugerida na próxima publicação. */
+    telemetry: boolean
     /** Último commit visto na branch do épico. */
     latestSha: string | null
     latestAt: Date | null
@@ -167,6 +179,8 @@ const EpicEnvironmentSchema = new Schema<IEpicEnvironment>(
         target: { type: Schema.Types.Mixed, default: null },
         published: { type: Schema.Types.Mixed, default: null },
         offline: { type: Boolean, default: false },
+        airChangedAt: { type: Date, default: null },
+        telemetryHold: { type: Schema.Types.Mixed, default: null },
         method: { type: String, default: "local" },
         port: { type: Number, default: null },
         previewHost: { type: String, default: null },
@@ -183,6 +197,7 @@ const EpicEnvironmentSchema = new Schema<IEpicEnvironment>(
         databaseKeys: { type: [String], default: [] },
         noDatabase: { type: Boolean, default: false },
         noProduction: { type: Boolean, default: false },
+        telemetry: { type: Boolean, default: false },
         latestSha: { type: String, default: null },
         latestAt: { type: Date, default: null },
         warnings: { type: [String], default: [] },

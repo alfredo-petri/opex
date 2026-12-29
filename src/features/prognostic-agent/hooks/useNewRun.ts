@@ -5,13 +5,17 @@ import { useRouter } from "next/navigation"
 import { useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { randomId } from "@/lib/random-id"
-import { DEFAULT_PERIOD, prognosticRunPath } from "../constants"
+import { DEFAULT_PERIOD, prognosticRunPath, type RunOrigin } from "../constants"
 import { toggleDelivery } from "../logic/branch"
 import { periodInput, selectionOf, type PeriodChoice } from "../logic/selection"
 import { DEFAULT_PROGNOSTIC_SETTINGS, prognosticSettingsSchema, type PrognosticSettings } from "../schemas"
 import { conflictingRunId, useEngineCheck, useRunPreview, useStartRun } from "./usePrognostic"
 
-export const NEW_RUN_STEPS = ["Escopo", "Período", "Vínculos", "Motor"] as const
+/** No ambiente de teste não há vínculo a confirmar: a etapa mostra os dados que chegaram. */
+export const NEW_RUN_STEPS: Record<RunOrigin, readonly string[]> = { production: ["Escopo", "Período", "Vínculos", "Motor"], test: ["Escopo", "Período", "Dados", "Motor"] }
+const DEFAULT_PERIODS = { production: DEFAULT_PERIOD, test: "all" } as const
+
+export const activeRunMessage = (origin: RunOrigin) => (origin === "test" ? "Já há uma análise de ambiente de teste deste épico em andamento" : "Já há uma análise deste épico em andamento")
 
 export interface NewRunOptions {
     /** Entregas já marcadas; ausente = todas as publicadas. */
@@ -26,6 +30,9 @@ export function useNewRun(initialEpicId: string, { taskIds, onStarted }: NewRunO
     /** A mesma chave em todos os cliques deste diálogo: nunca saem duas análises. */
     const [clickKey] = useState(randomId)
     const [epicId, setEpicId] = useState(initialEpicId)
+    const [origin, setOrigin] = useState<RunOrigin>("production")
+    /** Publicação de teste escolhida; vazio na produção. */
+    const [publicationId, setPublicationId] = useState("")
     const [step, setStep] = useState(0)
     const [period, setPeriod] = useState<PeriodChoice>({ kind: DEFAULT_PERIOD })
     const [picked, setPicked] = useState<string[] | null>(taskIds ?? null)
@@ -34,23 +41,26 @@ export function useNewRun(initialEpicId: string, { taskIds, onStarted }: NewRunO
     const values = useWatch({ control: form.control })
 
     const range = periodInput(period)
-    const query = useRunPreview(epicId ? { epicId, ...(range ?? { period: DEFAULT_PERIOD }) } : null)
-    // Ao trocar de épico, os dados do anterior não valem nem por um instante.
-    const preview = query.data?.epic.id === epicId ? query.data : undefined
+    const test = origin === "test"
+    const scope = { epicId, ...(test ? { publicationId } : {}) }
+    const ready = Boolean(epicId && (!test || publicationId))
+    const query = useRunPreview(ready ? { ...scope, ...(range ?? { period: DEFAULT_PERIODS[origin] }) } : null)
+    // Ao trocar de épico ou de publicação, os dados do anterior não valem nem por um instante.
+    const preview = ready && query.data?.epic.id === epicId && (query.data.origin?.publicationId ?? "") === publicationId ? query.data : undefined
     const selection = selectionOf(preview, picked)
 
     const parsed = custom ? prognosticSettingsSchema.safeParse(values) : null
     const settings = parsed ? (parsed.data ?? null) : (preview?.settings.settings ?? null)
     // As instruções não mudam a conferência do motor: fora da chave, digitar não refaz a consulta.
-    const check = useEngineCheck(settings && step === NEW_RUN_STEPS.length - 1 ? { ...settings, instructions: "" } : null)
+    const check = useEngineCheck(settings && step === NEW_RUN_STEPS[origin].length - 1 ? { ...settings, instructions: "" } : null)
     const start = useStartRun()
     /** O estado da mutação só chega na renderização seguinte: segura o segundo clique antes dela. */
     const sending = useRef(false)
 
-    const scopeReason = !epicId ? "Escolha o épico" : !preview ? "Aguarde os dados do épico" : (preview.blocked ?? (selection.ids.length === 0 ? "Escolha ao menos uma entrega" : null))
+    const scopeReason = !epicId ? "Escolha o épico" : !ready ? "Escolha a publicação" : !preview ? "Aguarde os dados do épico" : (preview.blocked ?? (!test && selection.ids.length === 0 ? "Escolha ao menos uma entrega" : null))
     const periodReason = !range ? "Escolha o início e o fim do período" : query.isError ? "O período escolhido não pode ser usado" : null
     const engineReason = !settings ? "Corrija os campos destacados" : check.isError ? "Não foi possível conferir o motor" : check.isPending || check.isPlaceholderData ? "Conferindo o motor" : check.data?.ok ? null : (check.data?.reason ?? "O motor não está disponível")
-    const activeReason = preview?.activeRun ? "Já há uma análise deste épico em andamento" : null
+    const activeReason = preview?.activeRun ? activeRunMessage(origin) : null
     const earlier = periodReason ?? scopeReason
     /** Por que não dá para seguir da etapa atual. */
     const blockedReason = [scopeReason, earlier, earlier, activeReason ?? earlier ?? engineReason][step] ?? null
@@ -61,7 +71,7 @@ export function useNewRun(initialEpicId: string, { taskIds, onStarted }: NewRunO
         if (blockedReason || !range || sending.current) return
         sending.current = true
         start.mutate(
-            { key: clickKey, epicId, taskIds: selection.whole ? [] : selection.ids, ...range, ...(custom && settings ? { settings } : {}) },
+            { key: clickKey, ...scope, taskIds: test || selection.whole ? [] : selection.ids, ...range, ...(custom && settings ? { settings } : {}) },
             {
                 onSuccess: ({ id }) => openRun(id),
                 onError: (error) => {
@@ -76,9 +86,19 @@ export function useNewRun(initialEpicId: string, { taskIds, onStarted }: NewRunO
         epicId,
         chooseEpic: (id: string) => {
             setEpicId(id)
+            setPublicationId("")
             setPicked(null)
             setCustom(false)
         },
+        origin,
+        chooseOrigin: (next: RunOrigin) => {
+            setOrigin(next)
+            setPublicationId("")
+            setPeriod({ kind: DEFAULT_PERIODS[next] })
+        },
+        publicationId,
+        choosePublication: setPublicationId,
+        steps: NEW_RUN_STEPS[origin],
         step,
         setStep,
         period,

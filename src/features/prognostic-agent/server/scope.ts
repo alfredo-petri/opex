@@ -9,7 +9,7 @@ import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic, TaskDependency } from "@/lib/db/models/Epic"
 import { OperationLink } from "@/lib/db/models/Observability"
 import { PrognosticProposal } from "@/lib/db/models/Prognostic"
-import { DAY_MS, HOUR_MS, WINDOW_PERIOD_DAYS, type WindowPeriod } from "../constants"
+import { DAY_MS, DEFAULT_PERIOD, HOUR_MS, WINDOW_PERIOD_DAYS, type TestPeriod, type WindowPeriod } from "../constants"
 import { lineageOf, rootIn, type Lineage } from "../logic/lineage"
 import type { DeliveryScopeDto, EpicRefDto, LinkCandidateDto } from "../types"
 
@@ -25,9 +25,9 @@ export interface AnalysisWindow {
 const floorHour = (at: number) => Math.floor(at / HOUR_MS) * HOUR_MS
 
 /** Período fixado no disparo: começa em hora cheia e nunca passa de agora. */
-export function resolveAnalysisWindow(input: { period?: WindowPeriod; from?: string; to?: string }, now: number): AnalysisWindow {
+export function resolveAnalysisWindow(input: { period?: WindowPeriod | TestPeriod; from?: string; to?: string }, now: number): AnalysisWindow {
     const to = input.to ? Math.min(now, Date.parse(input.to)) : now
-    const from = input.from ? floorHour(Date.parse(input.from)) : floorHour(now) - WINDOW_PERIOD_DAYS[input.period ?? "7d"] * DAY_MS
+    const from = input.from ? floorHour(Date.parse(input.from)) : floorHour(now) - WINDOW_PERIOD_DAYS[(input.period ?? DEFAULT_PERIOD) as WindowPeriod] * DAY_MS
     if (to - from < DAY_MS) throw new DomainError(400, "O período precisa ter ao menos 24 horas já passadas", "INVALID_RANGE")
     return { from, to, previousFrom: floorHour(from - (to - from)) }
 }

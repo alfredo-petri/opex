@@ -2,7 +2,7 @@
 
 import { useMemo } from "react"
 import { AnimatePresence, motion } from "framer-motion"
-import { CircleDot, Cpu, Flag, Stethoscope } from "lucide-react"
+import { CircleDot, Cpu, Flag, FlaskConical, Stethoscope } from "lucide-react"
 import { CadastroMultiSelect } from "@/components/list/CadastroMultiSelect"
 import { CadastroSearchPicker } from "@/components/list/CadastroSearchPicker"
 import { FilterGroup } from "@/components/list/FilterGroup"
@@ -12,7 +12,7 @@ import { fadeUp } from "@/components/motion/presets"
 import { PresetDateRangeFilter } from "@/components/ui/preset-date-range-filter"
 import { useEpicGallery } from "@/features/epics/hooks/useEpicGraph"
 import { useUrlFilters } from "@/hooks/useUrlFilters"
-import { DEFAULT_RUN_FILTERS, ENGINE_OPTIONS, hasRunFilters, RUN_FILTER_SCHEMA, RUN_STATUS_OPTIONS, toRunListParams, type RunFilters } from "../../filters"
+import { DEFAULT_RUN_FILTERS, ENGINE_OPTIONS, hasRunFilters, ORIGIN_OPTIONS, RUN_FILTER_SCHEMA, RUN_STATUS_OPTIONS, toRunListParams, type RunFilters } from "../../filters"
 import { useRunPages } from "../../hooks/usePrognostic"
 import { CyclesCard } from "../cycles/CyclesCard"
 import { HealthCard } from "../HealthList"
@@ -41,6 +41,9 @@ export function RunsTab({ onNew }: { onNew: (epicId: string) => void }) {
                     <>
                         <FilterGroup label="Motor" className="min-w-[160px] flex-1">
                             <CadastroMultiSelect icon={Cpu} searchable aria-label="Motor" placeholder="Todos" options={ENGINE_OPTIONS} selected={filters.motores} onSelect={(values) => change({ motores: values as RunFilters["motores"] })} />
+                        </FilterGroup>
+                        <FilterGroup label="Origem" className="min-w-[160px] flex-1">
+                            <CadastroMultiSelect icon={FlaskConical} searchable aria-label="Origem" placeholder="Todas" options={ORIGIN_OPTIONS} selected={filters.origens} onSelect={(values) => change({ origens: values as RunFilters["origens"] })} />
                         </FilterGroup>
                         <FilterGroup label="Período" className="min-w-[220px] flex-[1.5]">
                             <PresetDateRangeFilter startDate={filters.inicio} endDate={filters.fim} onChange={({ startDate, endDate }) => change({ inicio: startDate, fim: endDate })} />

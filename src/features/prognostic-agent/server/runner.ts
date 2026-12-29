@@ -5,15 +5,17 @@ import { taskKey } from "@/features/epics/keys"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { loggerFor } from "@/lib/logger"
 import { telemetry } from "@/lib/telemetry/server"
-import { HEARTBEAT_MS, HEARTBEAT_STALE_MS, STAGE_LABELS, type RunStage } from "../constants"
+import { HEARTBEAT_MS, HEARTBEAT_STALE_MS, PRODUCTION_RUNS, STAGE_LABELS, type RunStage } from "../constants"
 import { timeLimitMessage, type Spent } from "../logic/budget"
 import { decideHealth } from "../logic/health"
 import { checkReport, isUnusable, type ReportCheck } from "../logic/report"
 import { proposalSignal } from "../logic/signals"
 import { buildInstructions, buildRepair, buildRequest, type DossierInput } from "../prompt"
+import type { HealthDecision, ReportDto, TestOriginDto } from "../types"
 import { collectEvidence } from "./collect"
 import { StopError, type EngineSession } from "./engines/types"
 import { addFacts, listFacts } from "./fact-store"
+import { collectTestEvidence, testScopeOf } from "./origin"
 import { loadEpicScope, loadLineage, loadLinks, splitOwnership } from "./scope"
 import { compareCorrections } from "./comparison"
 import { addStep, addUsage, beat, beginCall, endCall, finishRun, loadRun, patchRun, saveResources, scopeOfRun, startStage, toolContextOf } from "./store"
@@ -45,9 +47,10 @@ async function loadDossier(run: IPrognosticRun): Promise<Omit<DossierInput, "fac
     const taskIds = run.scope.deliveries.map(({ taskId }) => taskId)
     const [root, previous, health, proposals, tasks] = await Promise.all([
         DevTask.findById(run.epicId).select({ code: 1, title: 1 }).lean(),
-        PrognosticRun.findOne({ epicId: run.epicId, status: "completed" }).sort({ createdAt: -1 }).select({ report: 1, finishedAt: 1 }).lean<Pick<IPrognosticRun, "report" | "finishedAt"> | null>(),
-        PrognosticHealth.find({ epicId: run.epicId, taskId: { $in: taskIds } }).lean(),
-        PrognosticProposal.find({ epicId: run.epicId }).sort({ createdAt: -1 }).limit(100).lean(),
+        PrognosticRun.findOne({ epicId: run.epicId, status: "completed", ...(run.origin ? { "origin.publicationId": run.origin.publicationId } : PRODUCTION_RUNS) }).sort({ createdAt: -1 }).select({ report: 1, finishedAt: 1 }).lean<Pick<IPrognosticRun, "report" | "finishedAt"> | null>(),
+        // Saúde e propostas falam da produção.
+        run.origin ? [] : PrognosticHealth.find({ epicId: run.epicId, taskId: { $in: taskIds } }).lean(),
+        run.origin ? [] : PrognosticProposal.find({ epicId: run.epicId }).sort({ createdAt: -1 }).limit(100).lean(),
         DevTask.find({ epicId: run.epicId, archived: { $ne: true }, _id: { $nin: taskIds } }).select({ code: 1, title: 1 }).lean(),
     ])
     const states = await loadNodeStates(tasks.map(({ _id }) => taskKey(String(_id))))
@@ -57,6 +60,7 @@ async function loadDossier(run: IPrognosticRun): Promise<Omit<DossierInput, "fac
         window: { from: new Date(run.window.from).toISOString(), to: new Date(run.window.to).toISOString(), previousFrom: new Date(run.window.previousFrom).toISOString() },
         deliveries: run.scope.deliveries,
         checks: run.checks,
+        test: run.origin && run.testData ? { origin: run.origin, data: run.testData } : null,
         comparisons: run.comparisons ?? [],
         previous: previous?.report
             ? {
@@ -77,24 +81,28 @@ const discardedOf = ({ report }: ReportCheck) => (report ? report.discarded.find
 /** A correção só substitui o primeiro relatório quando não piora. */
 const better = (first: ReportCheck, second: ReportCheck) => (isUnusable(second) && !isUnusable(first) ? first : discardedOf(second) <= discardedOf(first) ? second : first)
 
-async function analyze(initial: IPrognosticRun, controller: AbortController): Promise<void> {
-    const { signal } = controller
-    const stop = (reason: StopError) => {
-        if (!signal.aborted) controller.abort(reason)
-    }
-    const runId = String(initial._id)
-    const step = (stage: RunStage, kind: "info" | "read" | "model" | "warning", label: string) => addStep(initial, stage, kind, label)
-    let current: RunStage = "collecting"
-    const enter = async (stage: RunStage) => {
-        signal.throwIfAborted()
-        const saved = await startStage(initial, stage)
-        if (!saved) throw lost()
-        current = stage
-        await step(stage, "info", STAGE_LABELS[stage])
-        return saved
-    }
+interface Collected {
+    ready: boolean
+    health: (report: ReportDto | null) => HealthDecision[]
+}
 
-    await step("collecting", "info", STAGE_LABELS.collecting)
+type CollectStep = (stage: RunStage, kind: "info" | "read" | "model" | "warning", label: string) => Promise<void>
+
+async function storeFacts(runId: string, facts: Parameters<typeof addFacts>[1], step: CollectStep): Promise<void> {
+    const { omitted } = await addFacts(runId, facts)
+    if (omitted > 0) await step("collecting", "warning", `${omitted} medições passaram do limite da análise`)
+}
+
+/** Publicação de teste: não há saúde de entrega, linha de base nem correção a reavaliar. */
+async function collectTest(initial: IPrognosticRun, origin: TestOriginDto, step: CollectStep): Promise<Collected> {
+    const { data, check, facts } = await collectTestEvidence(testScopeOf(initial, origin))
+    if (!(await patchRun(initial, { testData: data, checks: [check] }))) throw lost()
+    await step("collecting", check.ready ? "read" : "warning", `Ambiente de teste: ${data.batches} ${data.batches === 1 ? "lote" : "lotes"} no período`)
+    await storeFacts(String(initial._id), facts, step)
+    return { ready: check.ready, health: () => [] }
+}
+
+async function collectProduction(initial: IPrognosticRun, signal: AbortSignal, step: CollectStep): Promise<Collected> {
     const { deliveries } = initial.scope
     const window = { from: new Date(initial.window.from).getTime(), to: new Date(initial.window.to).getTime(), previousFrom: new Date(initial.window.previousFrom).getTime() }
     const [epicScope, lineage] = await Promise.all([loadEpicScope(initial.epicId, window), loadLineage()])
@@ -115,16 +123,39 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
         },
         onStep: (label, kind = "read") => step("collecting", kind, label),
     })
-    const { omitted } = await addFacts(runId, collected.facts)
-    if (omitted > 0) await step("collecting", "warning", `${omitted} medições passaram do limite da análise`)
+    await storeFacts(String(initial._id), collected.facts, step)
 
     // Gravadas antes da IA: valem mesmo que ela falhe.
     const comparisons = await telemetry.measure("prognostic.cycle.compare", () => compareCorrections({ run: initial, scope: scopeOfRun(initial), window, epicScope, lineage, minSample, signal }))
     if (!(await patchRun(initial, { baseline: collected.baseline, comparisons }))) throw lost()
     if (comparisons.length > 0) await step("collecting", "read", `${comparisons.length} ${comparisons.length === 1 ? "correção reavaliada" : "correções reavaliadas"}`)
+    return { ready: collected.checks.some(({ ready }) => ready), health: (report) => decideHealth(collected.checks, report, collected.stability, comparisons) }
+}
 
-    if (!collected.checks.some(({ ready }) => ready)) {
-        await finishRun(initial, { status: "no_evidence", message: "Ainda não há dados suficientes para avaliar este recorte. Nenhuma IA foi usada.", fields: { health: decideHealth(collected.checks, null, collected.stability, comparisons) } })
+async function analyze(initial: IPrognosticRun, controller: AbortController): Promise<void> {
+    const { signal } = controller
+    const stop = (reason: StopError) => {
+        if (!signal.aborted) controller.abort(reason)
+    }
+    const runId = String(initial._id)
+    const step = (stage: RunStage, kind: "info" | "read" | "model" | "warning", label: string) => addStep(initial, stage, kind, label)
+    let current: RunStage = "collecting"
+    const enter = async (stage: RunStage) => {
+        signal.throwIfAborted()
+        const saved = await startStage(initial, stage)
+        if (!saved) throw lost()
+        current = stage
+        await step(stage, "info", STAGE_LABELS[stage])
+        return saved
+    }
+
+    await step("collecting", "info", STAGE_LABELS.collecting)
+    const { deliveries } = initial.scope
+    const collected = initial.origin ? await collectTest(initial, initial.origin, step) : await collectProduction(initial, signal, step)
+    signal.throwIfAborted()
+
+    if (!collected.ready) {
+        await finishRun(initial, { status: "no_evidence", message: "Ainda não há dados suficientes para avaliar este recorte. Nenhuma IA foi usada.", fields: { health: collected.health(null) } })
         return
     }
 
@@ -140,7 +171,7 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
             runId,
             code: dossier.epic.code,
             config: analyzing.config,
-            instructions: (toolName) => buildInstructions({ extra: settings.instructions, readCode: settings.readCode, toolName }),
+            instructions: (toolName) => buildInstructions({ extra: settings.instructions, readCode: settings.readCode, test: analyzing.origin?.kind === "test", toolName }),
             context,
             spent,
             onUsage: async (delta) => {
@@ -181,7 +212,7 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
         const { report } = result
         const cited = new Map((await listFacts(runId)).map((fact) => [fact.id, fact]))
         const proposals = result.proposals.map((proposal) => ({ ...proposal, signalKey: proposalSignal(proposal, report.findings, cited) }))
-        await finishRun(initial, { status: "completed", message: null, fields: { report, proposals, health: decideHealth(collected.checks, report, collected.stability, comparisons) } })
+        await finishRun(initial, { status: "completed", message: null, fields: { report, proposals, health: collected.health(report) } })
     } finally {
         await engine?.close()
     }

@@ -5,6 +5,7 @@ import { EpicEnvironment } from "@/lib/db/models/EpicBranches"
 import { BUSY_ENVIRONMENT } from "../../branches/rules"
 import { isolationBlocker } from "../integration/compatibility"
 import { branchHead } from "../integration/github"
+import { reconcilePublications } from "../../telemetry/server/credential"
 import { conductAttempt } from "./attempt"
 import { activeOperations, lease, newHolder, publishEnvironmentUpdated } from "./state"
 import { conductTeardown } from "./teardown"
@@ -17,6 +18,7 @@ const log = loggerFor({ module: "epics-branches" })
 export async function resumeEnvironments(now = new Date()): Promise<number> {
     if (isolationBlocker()) return 0
     await dbConnect()
+    await reconcilePublications().catch((error: unknown) => log.warn({ reason: error instanceof Error ? error.name : "unknown" }, "[epics] Marcação das publicações de teste falhou"))
     const stale = await EpicEnvironment.find({ status: { $in: [...BUSY_ENVIRONMENT] }, $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }] }).lean()
     let resumed = 0
     for (const env of stale) {

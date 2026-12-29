@@ -11,7 +11,7 @@ let seq = 0
 export const fakeId = () => (++seq).toString(16).padStart(24, "0")
 
 function matchValue(actual: unknown, expected: unknown): boolean {
-    if (expected instanceof RegExp) return typeof actual === "string" && expected.test(actual)
+    if (expected instanceof RegExp) return (Array.isArray(actual) ? actual : [actual]).some((value) => typeof value === "string" && expected.test(value))
     if (expected && typeof expected === "object" && !Array.isArray(expected) && !(expected instanceof Date)) {
         const ops = expected as Record<string, unknown>
         // Número e texto que não é data são comparados como estão (`coverage: 0.5`, prefixo de URL).

@@ -1,20 +1,23 @@
 import type { PercentileDto } from "../types"
 
-/**
- * Percentil pelas faixas já somadas: devolve o limite superior da faixa ("até 250 ms"). Percentis prontos de horas ou
- * operações diferentes nunca são combinados.
- */
-export function percentile(buckets: readonly number[] | null, limits: readonly number[] | null, quantile: number, minimum: number): PercentileDto | null {
-    if (!buckets || !limits || buckets.length !== limits.length + 1) return null
+/** Limite superior da faixa em que o quantil cai, na unidade dos limites. `above` = passou da última faixa: o valor é o piso. */
+export function bucketQuantile(buckets: readonly number[] | null, limits: readonly number[] | null, quantile: number, minimum: number): { value: number; above: boolean } | null {
+    if (!buckets || !limits?.length || buckets.length !== limits.length + 1) return null
     const total = buckets.reduce((sum, count) => sum + count, 0)
     // O aumento estimado pode dar 19,98 para 20 medições.
     if (Math.round(total) < minimum) return null
     let reached = 0
-    for (let index = 0; index < buckets.length; index++) {
-        reached += buckets[index]
-        if (reached >= total * quantile - 1e-9) return index < limits.length ? { ms: Math.round(limits[index] * 1000), above: false } : { ms: Math.round(limits[limits.length - 1] * 1000), above: true }
-    }
-    return { ms: Math.round(limits[limits.length - 1] * 1000), above: true }
+    const index = limits.findIndex((_, position) => (reached += buckets[position]) >= total * quantile - 1e-9)
+    return index >= 0 ? { value: limits[index], above: false } : { value: limits[limits.length - 1], above: true }
+}
+
+/**
+ * Percentil pelas faixas já somadas (limites em segundos): devolve o limite superior da faixa ("até 250 ms"). Percentis prontos
+ * de horas ou operações diferentes nunca são combinados.
+ */
+export function percentile(buckets: readonly number[] | null, limits: readonly number[] | null, quantile: number, minimum: number): PercentileDto | null {
+    const found = bucketQuantile(buckets, limits, quantile, minimum)
+    return found && { ms: Math.round(found.value * 1000), above: found.above }
 }
 
 /** Faixas cumulativas do Prometheus (`le`) em contagens por faixa. `null` se faltar alguma faixa esperada. */

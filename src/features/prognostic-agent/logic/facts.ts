@@ -62,7 +62,7 @@ function outweighsMissing(count: number, ratio: number | null, before: number, b
     return count < before ? count / ratio < before : count === before || count > before / beforeRatio
 }
 
-const METRIC_NAMES: Record<FactMetric, string> = { usage: "Uso", error_rate: "Taxa de erro", average: "Tempo médio", p50: "Tempo mediano (p50)", p95: "Tempo no p95", occurrences: "Ocorrências", pageviews: "Visitas", event: "Evento" }
+const METRIC_NAMES: Record<FactMetric, string> = { usage: "Uso", error_rate: "Taxa de erro", average: "Tempo médio", p50: "Tempo mediano (p50)", p95: "Tempo no p95", occurrences: "Ocorrências", pageviews: "Visitas", event: "Evento", total: "Total", ratio: "Razão" }
 
 const keyOf = (parts: readonly (string | null)[]) => parts.map((part) => part ?? "").join("|")
 
@@ -196,7 +196,8 @@ const number = (value: number, digits = 0) => value.toLocaleString("pt-BR", { ma
 export function formatValue(value: number, unit: FactUnit): string {
     if (unit === "fração") return `${number(value * 100, value < 0.1 ? 2 : 1)}%`
     if (unit === "ms") return value >= 1_000 ? `${number(value / 1_000, 2)} s` : `${number(value)} ms`
-    return `${number(value)} ${unit}`
+    if (unit === "bytes") return value >= 1_000_000 ? `${number(value / 1_000_000, 2)} MB` : value >= 1_000 ? `${number(value / 1_000, 1)} KB` : `${number(value)} bytes`
+    return `${number(value, unit === "unidades" ? 2 : 0)} ${unit}`
 }
 
 /** "2,5% de 400 medições". */

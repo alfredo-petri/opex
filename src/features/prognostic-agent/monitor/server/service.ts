@@ -5,7 +5,7 @@ import { PrognosticRun, type IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { PrognosticMonitor, type IPrognosticMonitor } from "@/lib/db/models/PrognosticMonitor"
 import { isPreviewInstance } from "@/lib/instance"
 import type { LocalUser } from "@/lib/local-user"
-import { ACTIVE_STATUSES, isAutomatic } from "../../constants"
+import { ACTIVE_STATUSES, isAutomatic, PRODUCTION_RUNS } from "../../constants"
 import type { PrognosticSettings } from "../../schemas"
 import { engineStatus } from "../../server/consumption"
 import { cancelRun } from "../../server/runs"
@@ -29,7 +29,7 @@ import { checkEvidence, limitsOf, monthSpend, publicationsOf } from "./precheck"
 const iso = (date: Date | string) => new Date(date).toISOString()
 const load = (epicId: string) => PrognosticMonitor.findById(epicId).lean<IPrognosticMonitor | null>()
 type RunRow = Pick<IPrognosticRun, "_id" | "status" | "trigger" | "createdAt" | "window">
-const lastRunOf = (epicId: string, filter: object = {}) => PrognosticRun.findOne({ epicId, ...filter }).sort({ createdAt: -1 }).select({ status: 1, trigger: 1, createdAt: 1, window: 1 }).lean<RunRow | null>()
+const lastRunOf = (epicId: string, filter: object = {}) => PrognosticRun.findOne({ epicId, ...PRODUCTION_RUNS, ...filter }).sort({ createdAt: -1 }).select({ status: 1, trigger: 1, createdAt: 1, window: 1 }).lean<RunRow | null>()
 
 export async function getMonitor(epicId: string, now = Date.now()): Promise<MonitorDto> {
     await dbConnect()

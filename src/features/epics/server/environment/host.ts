@@ -18,7 +18,9 @@ import type { HostRunner } from "@/features/local-docker/server/shell"
 import type { IEpicEnvironment } from "@/lib/db/models/EpicBranches"
 import { checkIsolation, composeEnvs, databasesOf, ENV_FILE_PROBLEM, type IsolationConfig, type IsolationReport, type ProductionContainer } from "../../branches/isolation"
 import { BRANCHES_ERROR, environmentBranch, environmentKey } from "../../branches/rules"
-import { ENV_SECRET, ENV_SECRET_MAX, environmentSecret, fillVariables, parseConfigOutput, reviewConfigCommand, worktreeConfigCommand, type EnvironmentPlan } from "./commands"
+import { ENV_SECRET, ENV_SECRET_MAX, environmentSecret, fillVariables, parseConfigOutput, reviewConfigCommand, withholdTelemetryCommand, worktreeConfigCommand, type EnvironmentPlan } from "./commands"
+import { remoteStateDir } from "./state"
+import { telemetryDelivery, type EnvVariable, type TelemetryDelivery } from "../../telemetry/delivery"
 import { decryptVariables } from "./variables"
 
 /** O que o ambiente de teste do épico lê do Servidor do Opex (OPE-290). Os valores das variáveis nunca saem daqui. */
@@ -173,10 +175,10 @@ const hideValues = (text: string, vars: readonly { value: string }[]) => vars.re
 
 /**
  * Confere o isolamento da configuração que vai subir. Com `sha`, lê o commit numa pasta temporária (revisão); sem ele, usa
- * o worktree já preparado e deixa o `.env` gravado nele.
+ * o worktree já preparado e deixa o `.env` gravado nele. `telemetry` são as variáveis que o Opex acrescenta (OPE-293).
  */
-export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" | "variables" | "databaseKeys" | "noDatabase" | "noProduction">, plan: EnvironmentPlan, context: HostContext, sha: string | null, run: HostRunner): Promise<IsolationReport> {
-    const variables = fillVariables(decryptVariables(env), plan.previewHost, plan.port)
+export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" | "variables" | "databaseKeys" | "noDatabase" | "noProduction">, plan: EnvironmentPlan, context: HostContext, sha: string | null, run: HostRunner, telemetry: readonly EnvVariable[] = []): Promise<IsolationReport & { telemetry?: TelemetryDelivery }> {
+    const variables = [...fillVariables(decryptVariables(env), plan.previewHost, plan.port), ...telemetry]
     const secret = environmentSecret(variables)
     if (secret.length > ENV_SECRET_MAX) return { blockers: ["As variáveis somam mais do que o servidor aceita de uma vez: reduza os valores."], shared: [] }
     const result = await run(sha ? reviewConfigCommand(plan, sha) : worktreeConfigCommand(plan), READ_TIMEOUT_MS, { secretEnv: { [ENV_SECRET]: secret }, quiet: true, redactedAs: "conferir o isolamento do ambiente de teste", maxOutput: CONFIG_OUTPUT_MAX })
@@ -202,5 +204,12 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
         noDatabase: env.noDatabase,
         noProduction: env.noProduction,
     })
-    return { ...report, blockers: [...report.blockers, ...production.blockers] }
+    return { ...report, blockers: [...report.blockers, ...production.blockers], telemetry: telemetryDelivery(read.config, telemetry, remoteStateDir(context.config, plan.composeProject)) }
+}
+
+/** Troca o `.env` da pasta pelo que o build pode ver, sem a credencial da telemetria; o completo espera fora dela. */
+export async function withholdTelemetry(env: Pick<IEpicEnvironment, "variables">, plan: EnvironmentPlan, context: HostContext, attempt: string, run: HostRunner): Promise<void> {
+    const secret = environmentSecret(fillVariables(decryptVariables(env), plan.previewHost, plan.port))
+    const result = await run(withholdTelemetryCommand(plan, remoteStateDir(context.config, plan.composeProject), attempt), READ_TIMEOUT_MS, { secretEnv: { [ENV_SECRET]: secret }, quiet: true, redactedAs: "separar a credencial da telemetria do build" })
+    if (result.exitCode !== 0) throw new DomainError(502, "Não foi possível tirar a credencial da telemetria da pasta do build. Tente de novo.", BRANCHES_ERROR.blocked)
 }

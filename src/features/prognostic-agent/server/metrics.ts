@@ -7,7 +7,7 @@ import { CATEGORY_LABELS, FINDING_CATEGORIES, RUN_STAGES, RUN_STATUS_LABELS, STA
 import { sourceOf } from "../logic/proposals"
 import { monitorMetrics } from "../monitor/server/metrics"
 
-type Row = Pick<IPrognosticRun, "status" | "stage" | "checks" | "report" | "proposals" | "startedAt" | "finishedAt" | "cost" | "comparisons">
+type Row = Pick<IPrognosticRun, "origin" | "status" | "stage" | "checks" | "report" | "proposals" | "startedAt" | "finishedAt" | "cost" | "comparisons">
 
 /** Fins sem resultado, separados: cada um pede uma ação diferente. */
 const UNFINISHED = ["failed", "interrupted", "cancelled"] as const satisfies readonly RunStatus[]
@@ -28,11 +28,12 @@ async function loadDecisions({ from, to }: MetricsContext["range"]): Promise<{ a
 /** Visão geral do Agente Prognóstico: análises encerradas no período. */
 export async function prognosticMetrics(ctx: MetricsContext): Promise<AgentMetricsPart> {
     await dbConnect()
-    const rows = await PrognosticRun.find({ finishedAt: { $gte: ctx.range.from, $lte: ctx.range.to } }).select({ status: 1, stage: 1, "checks.taskId": 1, "checks.ready": 1, "report.findings.category": 1, "proposals.fingerprint": 1, startedAt: 1, finishedAt: 1, "cost.effectiveUsd": 1, "comparisons.result": 1 }).lean<Row[]>()
-    const [decisions, monitor] = await Promise.all([loadDecisions(ctx.range), monitorMetrics(ctx.range, rows)])
+    const rows = await PrognosticRun.find({ finishedAt: { $gte: ctx.range.from, $lte: ctx.range.to } }).select({ "origin.kind": 1, status: 1, stage: 1, "checks.taskId": 1, "checks.ready": 1, "report.findings.category": 1, "proposals.fingerprint": 1, startedAt: 1, finishedAt: 1, "cost.effectiveUsd": 1, "comparisons.result": 1 }).lean<Row[]>()
+    // Ciclos e propostas são só da produção: a análise de teste conta como uso do agente e pelos achados dela (OPE-293).
+    const [decisions, monitor] = await Promise.all([loadDecisions(ctx.range), monitorMetrics(ctx.range, rows.filter(({ origin }) => !origin))])
     const accepted = decisions.filter((decision) => decision.accepted).length
     const count = (...statuses: RunStatus[]) => rows.filter(({ status }) => statuses.includes(status)).length
-    const completed = rows.filter(({ status }) => status === "completed").map(({ report, proposals, finishedAt }) => ({ at: new Date(finishedAt!).getTime(), findings: report?.findings ?? [], proposals: proposals?.length ?? 0 }))
+    const completed = rows.filter(({ status }) => status === "completed").map(({ origin, report, proposals, finishedAt }) => ({ at: new Date(finishedAt!).getTime(), findings: report?.findings ?? [], proposals: origin ? 0 : (proposals?.length ?? 0) }))
     const findings = completed.flatMap((run) => run.findings)
     const proposals = completed.reduce((sum, run) => sum + run.proposals, 0)
     // Entregas conferidas na coleta; a linha do próprio épico não tem tarefa.

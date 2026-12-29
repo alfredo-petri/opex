@@ -24,6 +24,7 @@ export function BranchesSkeleton() {
                     <Skeleton className="h-4 w-28" />
                     <Skeleton className={`h-4 max-w-full ${width}`} />
                     <Skeleton className="h-4 w-48 max-w-full" />
+                    {width === "w-64" && <Skeleton className="h-16 w-full" />}
                     <div className={BRANCHES_ACTIONS}>
                         <Skeleton className="h-8 w-full sm:w-28" />
                         <Skeleton className="h-8 w-full sm:w-32" />

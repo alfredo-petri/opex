@@ -298,6 +298,8 @@ sem pedido explícito.
 - Ambiente de teste do épico (OPE-290): `epic-environment-updated` (`{ epicId, environmentId, status }`) em `private-app` a cada etapa da
   publicação, encerramento ou quando a branch avança; a sincronização da branch usa `epic-updated` (ver `aicontext/modules/epics.md`,
   "Sincronização e ambiente de teste").
+- Telemetria do ambiente de teste (OPE-293): `epic-telemetry-updated` (`{ epicId, environmentId }`) em `private-app` quando a situação da
+  coleta muda e, sem mudança, no máximo uma vez por minuto (ver `aicontext/modules/epic-test-telemetry.md`).
 - Execução de épicos (OPE-274): `epic-execution-updated` (`{ epicId, kind, key? }`) em `private-app` a cada decisão da execução
   (configurar, iniciar, pausar, retomar, encaminhar, abrir, retirar, liberar, falhar, terminar); `released`, `failed` e `completed`
   também viram aviso em qualquer tela (ver `aicontext/modules/epics.md`, "Execução").

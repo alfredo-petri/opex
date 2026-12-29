@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { ENV_KEY_PATTERN } from "@/features/environments/schemas"
+import { TELEMETRY_ENV_PREFIX } from "../telemetry/contract"
 
 /** Entradas da sincronização e do ambiente de teste do épico (mesmo schema na tela e na API). */
 
@@ -27,6 +28,8 @@ export const publishActionSchema = z.discriminatedUnion("action", [
         token,
         /** Aceite dos serviços iguais aos da produção. */
         acceptShared: z.boolean().default(false),
+        /** Repositórios que recebem telemetria nesta versão (OPE-293). */
+        telemetry: z.array(projectId).max(20).default([]),
     }),
 ])
 export type PublishActionInput = z.infer<typeof publishActionSchema>
@@ -37,6 +40,9 @@ export const stopEnvironmentSchema = z.object({
     revision: z.string().min(1).max(200),
 })
 export type StopEnvironmentInput = z.infer<typeof stopEnvironmentSchema>
+
+/** A publicação que a pessoa viu: outra versão no ar pede nova confirmação (OPE-293). */
+export const revokeTelemetrySchema = z.object({ publicationId: z.string().regex(/^[a-f0-9]{24}$/, "Publicação inválida") })
 
 export const ENVIRONMENT_VARIABLES_MAX = 200
 
@@ -61,6 +67,7 @@ export const environmentVariablesSchema = z
     .superRefine((input, ctx) => {
         const seen = new Set<string>()
         input.variables.forEach(({ key }, index) => {
+            if (key.toUpperCase().startsWith(TELEMETRY_ENV_PREFIX)) ctx.addIssue({ code: "custom", path: ["variables", index, "key"], message: "Nome reservado: o Opex preenche estas variáveis quando a telemetria está ligada" })
             if (seen.has(key)) ctx.addIssue({ code: "custom", path: ["variables", index, "key"], message: "Variável repetida" })
             seen.add(key)
         })

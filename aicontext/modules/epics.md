@@ -1,4 +1,4 @@
-# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-289, OPE-290, OPE-291, OPE-292)
+# Módulo: Épicos, dependências, grafo e execução (OPE-272, OPE-273, OPE-274, OPE-278, OPE-279, OPE-289, OPE-290, OPE-291, OPE-292, OPE-293)
 
 Um **épico** é uma tarefa principal que organiza outras. Ele tem coluna própria no quadro, progresso calculado pelas
 tarefas filhas e dependências que **travam o início** até a entrega anterior ser comprovada. O Opex é a fonte de verdade;
@@ -245,6 +245,10 @@ produção" marcado, e o banco dos arquivos continua proibido. As regras:
 - As migrações do projeto rodam só no banco de teste. O Opex não copia dados da produção: o banco começa vazio.
 
 **Na prévia** do Opex, sincronizar, publicar e encerrar são recusados.
+
+**Telemetria da versão** (OPE-293): ao publicar, a pessoa pode ligar "Receber telemetria desta versão". O Opex acrescenta três variáveis
+`OPEX_TELEMETRY_*` ao `.env` do ambiente, a aplicação envia os agregados e a publicação pode ser analisada pelo Agente Prognóstico.
+Esses nomes são reservados na tela de variáveis. Contrato, credencial e situações em `epic-test-telemetry.md`.
 
 ### Entrega final (OPE-291)
 
@@ -719,6 +723,7 @@ Nos contadores, nunca ids de tarefa ou épico nem textos.
 | `GET/POST /api/epics/[id]/branches` | Sincronização e ambiente de cada repositório (só banco local) · `review` ou `publish` do ambiente de teste |
 | `POST /api/epics/[id]/branches/[projectId]` | `compare`, `review`, `start`, `finish` ou `cancel` da sincronização |
 | `DELETE /api/epics/[id]/branches/[projectId]/environment` | Encerra o ambiente (`removeVolumes` opcional) |
+| `GET/DELETE …/environment/telemetry` · `GET /api/epics/[id]/test-publications` | Situação da telemetria de teste · parar de receber · publicações que entraram no ar |
 | `GET …/environment/builds` · `GET …/environment/builds/[buildId]/log` | Builds do ambiente · log ao vivo |
 | `PUT …/variables` · `POST …/variables/reveal` | Grava as variáveis (a resposta só traz nomes) · Visualizar, auditado |
 | `GET /api/epics/[id]/promotions` | Entrega final de cada repositório (só banco local) |
@@ -735,7 +740,7 @@ Nos contadores, nunca ids de tarefa ou épico nem textos.
 `POST /api/tasks` e `PATCH /api/tasks/[id]` aceitam `epicId` e `blockers` (na edição, `transferFrom` confirma a
 troca de épico). São rotas do dono, fora da API pública por token.
 
-**Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`), `epic-environment-updated` (`{ epicId, environmentId, status }`), `task-dependencies-updated` (`{ taskIds }`) e
+**Tempo real** (`private-app`): `epic-updated` (`{ epicId, change }`), `epic-environment-updated` (`{ epicId, environmentId, status }`), `epic-telemetry-updated` (`{ epicId, environmentId }`), `task-dependencies-updated` (`{ taskIds }`) e
 `epic-execution-updated` (`{ epicId, kind, key? }`; `key` só em `released`). Uma
 entrega comprovada também acorda as filas das centrais.
 
@@ -748,7 +753,7 @@ Ver `modules/opex-agent.md`. As ferramentas de execução usam os mesmos comando
 confirmação, e `list_epic_available_tasks` usa a mesma elegibilidade da automação. `get_epic` traz `branches`. `preview_epic_branch` mostra a mudança e devolve o
 `token` que `configure_epic_branch` exige; a confirmação traz repositório, antes e depois, consequências e avisos lidos no servidor, e só a
 pessoa os aceita. `get_epic_promotion` mostra a entrega final e só
-lê: abrir o PR, aprovar, fazer o merge e apagar a branch ficam com o dono. `get_epic_test_status`, `preview_epic_sync` e
+lê: abrir o PR, aprovar, fazer o merge e apagar a branch ficam com o dono. `get_epic_test_status`, `get_epic_test_telemetry`, `preview_epic_sync` e
 `preview_epic_environment` só leem; `sync_epic_branch`, `publish_epic_environment` e `stop_epic_environment` pedem confirmação, e as duas
 primeiras exigem o `token` da prévia; a de encerrar exige a `revision` do ambiente consultado. Serviço igual ao da produção só é aceito pela pessoa, no card. Concluir ou cancelar o PR da
 sincronização e ver ou gravar variáveis ficam na tela. `needsOwner` traz a mesma lista "Precisa de mim" da
@@ -764,4 +769,4 @@ e estado de desenvolvimento) e `epic-cycles-screen`. Da execução: `epic-planni
 simulada, e um caso por gatilho), `epic-metrics`, `epic-execution-screen`, `epic-execution-actions` e `epic-mobile-screen` (a página no celular). Dos modelos: `epic-models` (serviço), `epic-models-tab` e
 `__tests__/features/agentic/epic-model-inheritance` (precedência); os conjuntos de 25, 50 e 100 tarefas vêm de `graph/sample.ts`. Da branch de integração: `epic-integration-rules`, `-service`, `-delivery`,
 `-flow`, `-telemetry` e `-screen`, mais `agentic/git-route` e `agentic/workflow-git-route` (mesa e varredura do PR). Da sincronização e do ambiente de teste: `epic-branches-rules` (com Git de verdade nos conflitos), `epic-sync-service`, `epic-sync-pull`,
-`epic-environment-isolation`, `-publish` (também telemetria e ferramentas) e `-resume`, e `epic-branches-screen`; as portas em `agentic/preview-ports`. Da entrega final: `epic-promotion-rules`, `-flow`, `-cleanup`, `-telemetry` e `-screen`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`; branches, commits e CI em `fake-refs.ts`. Fora desses testes, o `setup.ts` deixa as mesas sem rota.
+`epic-environment-isolation`, `-publish` (também telemetria e ferramentas) e `-resume`, e `epic-branches-screen`; as portas em `agentic/preview-ports`; a telemetria da versão em `test-telemetry-*`. Da entrega final: `epic-promotion-rules`, `-flow`, `-cleanup`, `-telemetry` e `-screen`. O GitHub é simulado com estado em `__tests__/helpers/fake-github.ts`; branches, commits e CI em `fake-refs.ts`. Fora desses testes, o `setup.ts` deixa as mesas sem rota.

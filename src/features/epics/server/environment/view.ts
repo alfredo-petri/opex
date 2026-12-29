@@ -28,6 +28,7 @@ export const toEnvironmentDto = (env: IEpicEnvironment): EpicEnvironmentDto => (
     method: env.method,
     warnings: env.warnings,
     message: env.message,
+    telemetry: !env.offline && Boolean(env.published?.telemetry),
     updatedAt: new Date(env.updatedAt).toISOString(),
 })
 

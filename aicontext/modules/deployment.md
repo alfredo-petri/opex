@@ -211,6 +211,9 @@ O deploy não usa Secrets.
 - Para rollback, no servidor: carregar uma imagem anterior (`docker images opex:<sha-antigo>`) e
   recriar o serviço apontando `OPEX_IMAGE` para ela com o mesmo `docker compose up -d --no-build
   --pull never app`. Rollback da imagem **não** desfaz migrações de banco.
+- **Rollback para antes da OPE-293**: se já houver análises de publicações de teste (`prognostic_runs` com `origin.kind: "test"`), exporte-as e
+  retire-as da coleção antes de reverter, sem nenhuma em andamento. A versão antiga não conhece esse campo e as contaria como produção na
+  saúde, nos ciclos e no acompanhamento.
 - O pipeline **não provisiona** MongoDB, Soketi, redes externas nem o `.env`; isso é preparado uma
   vez no servidor. Requer o runner self-hosted no ar.
 

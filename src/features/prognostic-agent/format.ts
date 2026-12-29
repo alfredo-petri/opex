@@ -1,7 +1,9 @@
 import { EMPTY_METRIC, formatMetricValue } from "@/components/metrics/format"
 import { formatCount, formatMoment, formatMs, formatRate } from "@/features/observability/format"
 import { DAY_MS, EVIDENCE_RETENTION_DAYS, HISTORY_RETENTION_DAYS, observabilityProjectPath } from "@/features/observability/constants"
-import type { ComparedMetric, FactDto, FactUnit, FactView, LevelDto, RunCostDto, RunSummaryDto } from "./types"
+import { TELEMETRY_RETENTION_DAYS } from "@/features/epics/telemetry/contract"
+import { formatValue } from "./logic/facts"
+import type { ComparedMetric, FactDto, FactUnit, FactView, LevelDto, RunCostDto, RunSummaryDto, TestOriginDto } from "./types"
 
 /** Textos das análises. Módulo puro. */
 
@@ -10,10 +12,14 @@ export const formatDay = (iso: string) => DAY.format(new Date(iso))
 export const formatWindow = ({ from, to }: { from: string; to: string }) => `${formatDay(from)} a ${formatDay(to)}`
 export const formatExactWindow = ({ from, to }: { from: string; to: string }) => `${formatMoment(from)} a ${formatMoment(to)}`
 
+/** Quando uma publicação de teste esteve no ar. */
+export const formatOnAir = ({ activatedAt, endedAt }: Pick<TestOriginDto, "activatedAt" | "endedAt">) => (endedAt ? `No ar de ${formatExactWindow({ from: activatedAt, to: endedAt })}` : `No ar desde ${formatMoment(activatedAt)}`)
+
 export function formatFactValue(value: number | null, unit: FactUnit): string {
     if (value === null) return EMPTY_METRIC
     if (unit === "ms") return formatMs(value)
     if (unit === "fração") return formatRate(value)
+    if (unit === "bytes" || unit === "unidades") return formatValue(value, unit)
     return `${formatCount(value)} ${unit}`
 }
 
@@ -56,10 +62,11 @@ export function factPath({ projectId, environment, layer, view }: Pick<FactDto, 
     })
 }
 
-/** A E05 apaga as ocorrências em 30 dias e os resumos em 400, contados pela data de cada medição. Valem os períodos medidos dos dois lados: a janela da consulta
+/** A E05 apaga as ocorrências em 30 dias e os resumos em 400, e a telemetria de teste sai em 60, contados pela data de cada medição. Valem os períodos medidos dos dois lados: a janela da consulta
  * (`view`) pode ir além deles. */
-export function expiredState({ metric, window, reference }: Pick<FactDto, "metric" | "window" | "reference">, now: number): "partial" | "full" | null {
-    const limit = now - (metric === "occurrences" ? EVIDENCE_RETENTION_DAYS : HISTORY_RETENTION_DAYS) * DAY_MS
+export function expiredState({ metric, window, reference, test }: Pick<FactDto, "metric" | "window" | "reference" | "test">, now: number): "partial" | "full" | null {
+    const days = test ? TELEMETRY_RETENTION_DAYS : metric === "occurrences" ? EVIDENCE_RETENTION_DAYS : HISTORY_RETENTION_DAYS
+    const limit = now - days * DAY_MS
     const sides = reference ? [window, reference] : [window]
     if (sides.every(({ from }) => Date.parse(from) >= limit)) return null
     return sides.every(({ to }) => Date.parse(to) <= limit) ? "full" : "partial"

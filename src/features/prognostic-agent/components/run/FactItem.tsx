@@ -13,15 +13,20 @@ const outOf = (denominator: number | null) => (denominator === null ? "" : ` em 
 
 /** Uma medição usada na análise. O link repete a consulta na observabilidade; `expired` = o original já não está inteiro lá. */
 export function FactItem({ fact, code, expired }: { fact: FactDto; code?: string; expired?: "partial" | "full" }) {
-    const { id, label, value, unit, denominator, reference, verdict, window, coverage, sampling, approximate, gaps } = fact
+    const { id, label, value, unit, denominator, reference, verdict, window, coverage, sampling, approximate, gaps, test } = fact
     const withReturn = useWithReturn()
     return (
         <div className="space-y-1 py-2.5 text-sm">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <span className="font-mono text-xs text-muted-foreground">{id}</span>
-                <Link href={withReturn(factPath(fact))} className="min-w-0 break-words font-medium hover:underline">
-                    {label}
-                </Link>
+                {/* A medição de teste não está na observabilidade: não há consulta para abrir. */}
+                {test ? (
+                    <span className="min-w-0 break-words font-medium">{label}</span>
+                ) : (
+                    <Link href={withReturn(factPath(fact))} className="min-w-0 break-words font-medium hover:underline">
+                        {label}
+                    </Link>
+                )}
                 {verdict && <Badge variant="outline">{VERDICT_LABELS[verdict]}</Badge>}
             </div>
             <p className="tabular-nums">

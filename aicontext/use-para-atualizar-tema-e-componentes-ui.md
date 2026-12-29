@@ -135,6 +135,8 @@ fundo do card (`bg-transparent`), sem o `bg-background` do botão `outline`. Hoo
   antigos com `CadastroMultiSelect` migram quando a tela for mexida.
   - `SearchPicker` em seleção múltipla: `selectedKeys` (a opção mostra a marca e `aria-checked`) +
     `closeOnPick={false}`.
+  - Lista paginada no servidor: `virtualized` tira o teto de 100 opções e, acima de 50, monta só as da área visível
+    (`search-picker-virtual.tsx`, TanStack Virtual); as setas rolam até a opção ativa. O botão da página seguinte vai no `footer`.
   - Em árvore: `getParentKey`/`getDepth` (itens em ordem de leitura). Sem busca, recuo por nível
     (`data-depth`); com busca, os ancestrais de cada resultado continuam visíveis e o `renderItem`
     recebe `{ searching }` para mostrar o caminho. No `CadastroSearchPicker`, basta passar `parent`,

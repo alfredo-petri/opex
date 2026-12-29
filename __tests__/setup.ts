@@ -102,6 +102,8 @@ vi.mock('@/lib/db/models/EpicBranches', async () => {
   const { memoryModel } = await import('./helpers/memory-model')
   return { EpicBranchSync: memoryModel(), EpicEnvironment: memoryModel() }
 })
+// Telemetria dos ambientes de teste (OPE-293): coleções em memória, com os padrões e o índice único.
+vi.mock('@/lib/db/models/EpicTelemetry', async () => (await import('./helpers/epic-telemetry')).telemetryModels())
 // Entrega final dos épicos (OPE-291): em memória, com os padrões e o índice único da coleção.
 vi.mock('@/lib/db/models/EpicPromotion', async () => ({ EpicPromotion: (await import('./helpers/epic-promotion')).promotionModel() }))
 // Agente Prognóstico (OPE-278): o grafo e a execução dos épicos consultam as propostas; sem análises por padrão.

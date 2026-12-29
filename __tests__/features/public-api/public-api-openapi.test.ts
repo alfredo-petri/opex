@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { parseOpenApiSpec } from "@nandobfer/integracoes/modules/server/openapi/parser"
 import { findSpecUrlCandidates } from "@nandobfer/integracoes/modules/server/openapi/spec-source"
 import { buildPublicApiSpec, insufficientScopeResponse, PUBLIC_TOKEN_ROUTES, SECURITY_SCHEMES, tokenOperationSecurity } from '@/features/public-api/openapi/spec'
+import { parseBatch, TEST_TELEMETRY_PATH } from '@/features/epics/telemetry/contract'
 import { publicRouteScope } from '@/features/public-api/routes'
 import { whoAmIResponseSchema } from '@/features/public-api/schemas'
 import { renderPublicApiDocsHtml } from '@/features/public-api/openapi/docs-page'
@@ -32,7 +33,7 @@ describe('buildPublicApiSpec', () => {
     expect(spec.openapi).toBe('3.1.0')
     expect(spec.info).toMatchObject({ title: 'API interna do Opex', version: packageJson.version })
     expect(spec.servers).toEqual(['/'])
-    expect(spec.operations.map((op) => op.key)).toEqual(['GET /api/v1/whoami', 'POST /api/v1/routine-agents/{id}/runs'])
+    expect(spec.operations.map((op) => op.key)).toEqual(['GET /api/v1/whoami', 'POST /api/v1/routine-agents/{id}/runs', 'POST /api/v1/test-telemetry/batches'])
   })
 
   it('a versão pode ser sobrescrita', () => {
@@ -87,6 +88,14 @@ describe('buildPublicApiSpec', () => {
     const example = raw.paths['/api/v1/whoami']!.get.responses['200'].content['application/json'].example
     expect(whoAmIResponseSchema.safeParse(example.data).success).toBe(true)
     expect(publicRouteScope('/api/v1/whoami')).toBeNull()
+  })
+
+  it('a telemetria de teste usa a credencial da publicação, não o token de sistema, e o exemplo valida no contrato', () => {
+    const op = (buildPublicApiSpec() as unknown as { paths: Record<string, { post: { security: unknown; requestBody: { content: { 'application/json': { example: unknown } } }; responses: object } }> }).paths[TEST_TELEMETRY_PATH]!.post
+    expect(op.security).toEqual([{ publicationToken: [] }])
+    expect(parseBatch(op.requestBody.content['application/json'].example).measurements).toHaveLength(1)
+    expect(Object.keys(op.responses)).toEqual(['200', '400', '401', '403', '409', '410', '413', '415', '422', '429', '503'])
+    expect(PUBLIC_TOKEN_ROUTES.some((route) => (route.path as string) === TEST_TELEMETRY_PATH)).toBe(false)
   })
 
   it('não documenta rotinas/crons', () => {

@@ -8,7 +8,7 @@ import { checkIsolation } from '@/features/epics/branches/isolation'
 import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
 import { checkoutContainerEnvsCommand, containerEnvsCommand, parseContainerEnvs } from '@/features/environments/commands'
 import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
-import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, reviewConfigCommand, teardownCommands, worktreeConfigCommand, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
+import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, reviewConfigCommand, teardownCommands, withholdTelemetryCommand, worktreeConfigCommand, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
 
 /** Regras e comandos da sincronização e do ambiente de teste do épico (OPE-290). */
 
@@ -222,6 +222,44 @@ describe('comandos com Git de verdade', () => {
       expect(lstatSync(envFile()).isSymbolicLink()).toBe(false)
       expect(readFileSync(envFile(), 'utf8')).toBe('A=teste\n')
       expect(git(own.worktreePath, 'status', '--porcelain')).toBe('')
+    })
+
+    // O docker de mentira faz o que um `COPY . .` faria: leva a pasta inteira, com o que o Git ignora.
+    it.each([['0', 'A=teste\nOPEX_TELEMETRY_TOKEN=segredo\n'], ['1', null]])('a credencial da telemetria fica fora da imagem e só chega ao subir (build com saída %s)', (exit, running) => {
+      const [image, up, secretDir] = [join(root, 'imagem'), join(root, 'subiu.env'), join(root, 'estado')]
+      writeFileSync(join(root, 'bin', 'docker'), `#!/bin/sh\ncase " $* " in *" build "*) cp -r . '${image}'; exit ${exit};; *" up "*) cp .env '${up}';; *) echo '{"services":{}}';; esac\n`)
+      const sha = commit('epic/x', '.gitignore', '.env\n')
+      sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
+      const exec = (command: string, file: string) => spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from(file).toString('base64') } }).status
+      expect(exec(worktreeConfigCommand(own), 'A=teste\nOPEX_TELEMETRY_TOKEN=segredo\n')).toBe(0)
+      expect(exec(withholdTelemetryCommand(own, secretDir, 'a1'), 'A=teste\n')).toBe(0)
+      expect(exec(localBuildCommand(own, { secretDir, attempt: 'a1' }).run, '')).toBe(Number(exit))
+      expect(readFileSync(join(image, '.env'), 'utf8')).toBe('A=teste\n')
+      expect(spawnSync('grep', ['-r', 'segredo', image]).status).toBe(1)
+      expect(existsSync(up) ? readFileSync(up, 'utf8') : null).toBe(running)
+      expect(statSync(join(secretDir, 'env-a1')).mode & 0o777).toBe(0o600)
+    })
+
+    const composeAvailable = spawnSync('docker', ['compose', 'version']).status === 0
+    it.skipIf(!composeAvailable)('Compose que exige a credencial ao subir: o build resolve com valores de enfeite, e só o serviço recebe a real', () => {
+      const [built, up, secretDir] = [join(root, 'build.json'), join(root, 'up.json'), join(root, 'estado')]
+      const real = execFileSync('bash', ['-c', 'command -v docker'], { encoding: 'utf8' }).trim()
+      // O Compose de verdade resolve a configuração de cada passo, sem construir nem subir nada.
+      writeFileSync(join(root, 'bin', 'docker'), `#!/bin/sh\ncase " $* " in *" build "*) out='${built}';; *" up "*) out='${up}';; *) exec '${real}' "$@";; esac\nexec '${real}' compose config --format json > "$out"\n`)
+      commit('epic/x', 'docker-compose.yml', ['services:', '  app:', '    build: .', '    environment:', ...['URL', 'TOKEN', 'VERSION'].map((name) => `      OPEX_TELEMETRY_${name}: \${OPEX_TELEMETRY_${name}:?obrigatória}`), ''].join('\n'))
+      const sha = commit('epic/x', '.gitignore', '.env\n')
+      own = { ...own, composeFile: 'docker-compose.yml' }
+      sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
+      const full = 'A=teste\nOPEX_TELEMETRY_URL=https://opex.exemplo\nOPEX_TELEMETRY_TOKEN=segredo\nOPEX_TELEMETRY_VERSION=1\n'
+      const exec = (command: string, file: string) => spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from(file).toString('base64') } })
+      expect(exec(worktreeConfigCommand(own), full).status).toBe(0)
+      expect(exec(withholdTelemetryCommand(own, secretDir, 'a1'), 'A=teste\n').status).toBe(0)
+      const result = exec(localBuildCommand(own, { secretDir, attempt: 'a1' }).run, '')
+      expect([result.status, result.stderr]).toEqual([0, ''])
+      const environmentOf = (file: string) => (JSON.parse(readFileSync(file, 'utf8')) as { services: { app: { environment: Record<string, string> } } }).services.app.environment
+      expect(readFileSync(built, 'utf8')).not.toContain('segredo')
+      expect(Object.keys(environmentOf(built)).sort()).toEqual(['OPEX_TELEMETRY_TOKEN', 'OPEX_TELEMETRY_URL', 'OPEX_TELEMETRY_VERSION'])
+      expect(environmentOf(up)).toEqual({ OPEX_TELEMETRY_URL: 'https://opex.exemplo', OPEX_TELEMETRY_TOKEN: 'segredo', OPEX_TELEMETRY_VERSION: '1' })
     })
   })
 

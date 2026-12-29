@@ -1,14 +1,17 @@
 "use client"
 
-import { useId, useMemo, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react"
+import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react"
 import Fuse, { type FuseOptionKey } from "fuse.js"
 import { AnimatePresence, motion } from "framer-motion"
 import { Check, Loader2, Plus, Search } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { VirtualOptions } from "@/components/ui/search-picker-virtual"
 import { cn } from "@/lib/utils"
 
 const MAX_VISIBLE = 100
+/** Com `virtualized`, a partir daqui só as opções da área visível são montadas. */
+const VIRTUALIZE_AFTER = 50
 
 export interface SearchPickerProps<T> {
     /** Elemento que abre a busca (botão ou campo); recebe o estado aberto/fechado do popover. */
@@ -63,6 +66,8 @@ export interface SearchPickerProps<T> {
     align?: "start" | "center" | "end"
     /** Popover na largura do gatilho (campo de largura total) em vez de largura fixa. */
     matchTriggerWidth?: boolean
+    /** Sem o teto de 100 opções: a lista inteira fica ao alcance e, acima de 50, é virtualizada (ex.: paginada no servidor). */
+    virtualized?: boolean
     /** Conteúdo fixo abaixo da lista (ex.: link "Ver todas"). */
     footer?: ReactNode
     /** Classe do popover (largura). */
@@ -148,6 +153,7 @@ export function SearchPicker<T>({
     loadingText = "Carregando…",
     align = "start",
     matchTriggerWidth,
+    virtualized = false,
     footer,
     contentClassName,
     selectedKeys,
@@ -161,14 +167,18 @@ export function SearchPicker<T>({
     const [open, setOpen] = useState(defaultOpen)
     const [term, setTerm] = useState("")
     const [active, setActive] = useState(-1)
+    const [list, setList] = useState<HTMLElement | null>(null)
+    const scrollTo = useRef<((index: number) => void) | null>(null)
     const ordered = useMemo(() => (orderItems ? orderItems(items) : items), [items, orderItems])
     const fuse = useMemo(() => (searchKeys ? new Fuse([...ordered], { keys: searchKeys, threshold: 0.35, ignoreLocation: true }) : null), [ordered, searchKeys])
     const query = term.trim()
     const visible = useMemo(() => {
         const found = filterItems ? filterItems(ordered, query) : fuse && query ? fuse.search(query).map((result) => result.item) : [...ordered]
         const shaped = getParentKey && query ? withAncestors(ordered, found, getKey, getParentKey) : found
-        return (pinFirst ? pinItemsFirst(shaped, pinFirst) : shaped).slice(0, MAX_VISIBLE)
-    }, [filterItems, fuse, ordered, query, pinFirst, getParentKey, getKey])
+        const pinned = pinFirst ? pinItemsFirst(shaped, pinFirst) : shaped
+        return virtualized ? pinned : pinned.slice(0, MAX_VISIBLE)
+    }, [filterItems, fuse, ordered, query, pinFirst, getParentKey, getKey, virtualized])
+    const virtual = virtualized && visible.length > VIRTUALIZE_AFTER
     const selectedSet = useMemo(() => (selectedKeys ? new Set(selectedKeys) : null), [selectedKeys])
     const showCreate = Boolean(createOption && query && (createOption.visible?.(query) ?? true))
     const createIndex = visible.length
@@ -201,7 +211,9 @@ export function SearchPicker<T>({
             event.preventDefault()
             if (optionCount === 0) return
             const step = event.key === "ArrowDown" ? 1 : -1
-            setActive((current) => (current + step + optionCount) % optionCount)
+            const next = (active + step + optionCount) % optionCount
+            setActive(next)
+            scrollTo.current?.(next)
         } else if (event.key === "Enter") {
             event.preventDefault()
             if (showCreate && active === createIndex) return create()
@@ -212,6 +224,54 @@ export function SearchPicker<T>({
         }
     }
     const optionDomId = (index: number) => `${listId}-opt-${index}`
+    // Rolar pelo teclado passa as opções por baixo do mouse parado: na lista virtualizada, só o movimento dele muda a ativa.
+    const hover = (index: number) => ({ [virtual ? "onMouseMove" : "onMouseEnter"]: () => setActive(index) })
+    const optionOf = (item: T, index: number) => {
+        const reason = disabledReason?.(item) || undefined
+        const action = renderItemAction?.(item)
+        const checked = selectedSet ? selectedSet.has(getKey(item)) : undefined
+        const depth = getDepth ? getDepth(item) : 0
+        const option = (
+            <button
+                type="button"
+                id={optionDomId(index)}
+                role="option"
+                aria-selected={index === active}
+                aria-checked={checked}
+                data-depth={getDepth ? depth : undefined}
+                aria-disabled={reason ? true : undefined}
+                disabled={Boolean(reason)}
+                title={reason}
+                {...(virtual ? { "aria-posinset": index + 1, "aria-setsize": optionCount } : undefined)}
+                {...(action ? undefined : hover(index))}
+                onClick={() => pick(item)}
+                className={cn(
+                    "flex w-full items-center gap-3 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-muted",
+                    index === active && "bg-muted",
+                    reason && "cursor-not-allowed opacity-50 hover:bg-transparent",
+                    action && "pr-10",
+                )}
+                style={depth ? { paddingLeft: `${0.5 + depth * 1}rem` } : undefined}
+            >
+                {selectedSet && (
+                    <span className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border border-primary/60", checked && "bg-primary text-primary-foreground")} aria-hidden>
+                        {checked && <Check className="h-3 w-3" />}
+                    </span>
+                )}
+                {renderItem(item, { searching: Boolean(query), selected: Boolean(checked) })}
+            </button>
+        )
+        return { option, action }
+    }
+    const row = (item: T, index: number) => {
+        const { option, action } = optionOf(item, index)
+        return (
+            <div className={action ? "relative" : undefined} {...(action ? hover(index) : undefined)}>
+                {option}
+                {action && <div className="absolute top-1/2 right-1 -translate-y-1/2">{action}</div>}
+            </div>
+        )
+    }
 
     return (
         <Popover open={open} onOpenChange={changeOpen}>
@@ -234,59 +294,31 @@ export function SearchPicker<T>({
                     />
                     {fetching && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-hidden />}
                 </div>
-                <ul id={listId} className="max-h-72 overflow-y-auto p-1" role="listbox" aria-label={listLabel}>
-                    <AnimatePresence initial={false}>
-                        {visible.map((item, index) => {
-                            const reason = disabledReason?.(item) || undefined
-                            const action = renderItemAction?.(item)
-                            const checked = selectedSet ? selectedSet.has(getKey(item)) : undefined
-                            const depth = getDepth ? getDepth(item) : 0
-                            const option = (
-                                <button
-                                    type="button"
-                                    id={optionDomId(index)}
-                                    role="option"
-                                    aria-selected={index === active}
-                                    aria-checked={checked}
-                                    data-depth={getDepth ? depth : undefined}
-                                    aria-disabled={reason ? true : undefined}
-                                    disabled={Boolean(reason)}
-                                    title={reason}
-                                    onMouseEnter={action ? undefined : () => setActive(index)}
-                                    onClick={() => pick(item)}
-                                    className={cn(
-                                        "flex w-full items-center gap-3 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-muted",
-                                        index === active && "bg-muted",
-                                        reason && "cursor-not-allowed opacity-50 hover:bg-transparent",
-                                        action && "pr-10",
-                                    )}
-                                    style={depth ? { paddingLeft: `${0.5 + depth * 1}rem` } : undefined}
-                                >
-                                    {selectedSet && (
-                                        <span className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border border-primary/60", checked && "bg-primary text-primary-foreground")} aria-hidden>
-                                            {checked && <Check className="h-3 w-3" />}
-                                        </span>
-                                    )}
-                                    {renderItem(item, { searching: Boolean(query), selected: Boolean(checked) })}
-                                </button>
-                            )
-                            return (
-                                <motion.li
-                                    key={getKey(item)}
-                                    layout="position"
-                                    initial={{ opacity: 0 }}
-                                    animate={{ opacity: 1 }}
-                                    exit={{ opacity: 0 }}
-                                    transition={{ duration: 0.12 }}
-                                    className={action ? "relative" : undefined}
-                                    onMouseEnter={action ? () => setActive(index) : undefined}
-                                >
-                                    {option}
-                                    {action && <div className="absolute top-1/2 right-1 -translate-y-1/2">{action}</div>}
-                                </motion.li>
-                            )
-                        })}
-                    </AnimatePresence>
+                <ul ref={setList} id={listId} className="max-h-72 overflow-y-auto p-1" role="listbox" aria-label={listLabel}>
+                    {virtual ? (
+                        <VirtualOptions list={list} count={visible.length} getKey={(index) => getKey(visible[index]!)} active={active} scrollTo={scrollTo} renderItem={(index) => row(visible[index]!, index)} />
+                    ) : (
+                        <AnimatePresence initial={false}>
+                            {visible.map((item, index) => {
+                                const { option, action } = optionOf(item, index)
+                                return (
+                                    <motion.li
+                                        key={getKey(item)}
+                                        layout="position"
+                                        initial={{ opacity: 0 }}
+                                        animate={{ opacity: 1 }}
+                                        exit={{ opacity: 0 }}
+                                        transition={{ duration: 0.12 }}
+                                        className={action ? "relative" : undefined}
+                                        onMouseEnter={action ? () => setActive(index) : undefined}
+                                    >
+                                        {option}
+                                        {action && <div className="absolute top-1/2 right-1 -translate-y-1/2">{action}</div>}
+                                    </motion.li>
+                                )
+                            })}
+                        </AnimatePresence>
+                    )}
                     {showCreate && createOption && (
                         <motion.li key="__create" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.12 }}>
                             <button

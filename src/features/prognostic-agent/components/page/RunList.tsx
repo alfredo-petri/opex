@@ -8,7 +8,7 @@ import { formatCount, formatMoment } from "@/features/observability/format"
 import { ENGINE_LABELS, prognosticRunPath } from "../../constants"
 import { formatRunCost, formatWindow } from "../../format"
 import type { RunSummaryDto } from "../../types"
-import { RunStatusBadge } from "../badges"
+import { OriginBadge, RunStatusBadge } from "../badges"
 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`
 
@@ -35,6 +35,7 @@ export function RunList({ items, currentId }: { items: readonly RunSummaryDto[];
                         {runOutcome(run) && <p className="break-words text-muted-foreground">{runOutcome(run)}</p>}
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                             <EpicBadge epic={run.epic} />
+                            {run.origin && <OriginBadge origin={run.origin} />}
                             <span>{formatWindow(run.window)}</span>
                             <span>{plural(run.deliveries, "entrega", "entregas")}</span>
                             <span className="break-all">{[ENGINE_LABELS[run.engine], run.model].filter(Boolean).join(" · ")}</span>

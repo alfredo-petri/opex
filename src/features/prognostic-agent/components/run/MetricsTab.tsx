@@ -11,7 +11,7 @@ import { FactItem } from "./FactItem"
 /** Todas as medições lidas pela análise, inclusive as que não viraram achado. */
 export function MetricsTab({ run }: { run: RunDetailDto }) {
     const scrollRef = useRef<HTMLDivElement>(null)
-    if (run.facts.length === 0) return <EmptyState icon={ChartNoAxesColumn} title="Nenhuma medição" description={isActiveStatus(run.status) ? "As medições aparecem conforme são lidas." : "Não havia medições no período para as entregas escolhidas."} />
+    if (run.facts.length === 0) return <EmptyState icon={ChartNoAxesColumn} title="Nenhuma medição" description={isActiveStatus(run.status) ? "As medições aparecem conforme são lidas." : run.origin ? "A publicação não enviou medições no período." : "Não havia medições no período para as entregas escolhidas."} />
     const codes = new Map(run.scope.deliveries.map(({ taskId, code }) => [taskId, code]))
     return (
         <div ref={scrollRef} className="max-h-[70vh] overflow-y-auto rounded-xl border bg-card px-4 sm:px-5">

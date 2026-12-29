@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { handleMcpBody, JSON_RPC_ERRORS, MCP_UNAUTHORIZED_CODE, mcpTextResult, type McpToolDescriptor } from "@/features/maddox-agent/mcp-protocol"
-import { scopeOfAuthorization } from "@/features/observability/server/grants"
+import { scopeOfAuthorization, testGrantOfAuthorization } from "@/features/observability/server/grants"
 import type { IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { loadRun, toolContextOf } from "./store"
 import { runPrognosticTool, toolDefinitions } from "./tools"
@@ -14,10 +14,10 @@ const rpcError = (status: number, code: number, message: string) => Response.jso
 
 async function authorizedRun(runId: string, authorization: string | null): Promise<IPrognosticRun | null> {
     if (!/^[a-f0-9]{24}$/.test(runId)) return null
-    const grant = await scopeOfAuthorization(authorization)
-    if (!grant) return null
     const run = await loadRun(runId)
-    if (!run || run.resources.grantId !== grant.id) return null
+    if (!run) return null
+    const grant = run.origin ? await testGrantOfAuthorization(authorization) : await scopeOfAuthorization(authorization)
+    if (!grant || run.resources.grantId !== grant.id) return null
     return run.status === "analyzing" || run.status === "validating" ? run : null
 }
 
