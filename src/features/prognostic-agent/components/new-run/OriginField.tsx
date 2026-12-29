@@ -83,7 +83,7 @@ function PublicationField({ epicId, value, current, onChange }: PublicationField
                 listLabel="Publicações"
                 emptyText="Nenhuma publicação"
                 emptySearchText={error ? apiErrorMessage(error, "Não foi possível buscar as publicações.") : "Nenhuma publicação encontrada"}
-                maxVisible={Number.POSITIVE_INFINITY}
+                virtualized
                 footer={
                     hasNextPage && !isPlaceholderData ? (
                         <Button type="button" variant="ghost" size="sm" className="w-full" disabled={isFetching} onClick={() => void fetchNextPage()}>

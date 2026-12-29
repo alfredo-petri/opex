@@ -233,7 +233,7 @@ minuto.
 |---|---|
 | `GET /api/epics/[id]/branches/[projectId]/environment/telemetry` | Situação da versão no ar |
 | `DELETE` na mesma rota | Para de receber (`publicationId` que a pessoa viu) |
-| `GET /api/epics/[id]/test-publications` | Publicações que entraram no ar, inclusive as encerradas: 50 por página, da mais nova para a mais antiga, com `next` (cursor de data e id) para pedir a seguinte em `after`; `q` busca em todas por projeto, commit, branch ou entrega |
+| `GET /api/epics/[id]/test-publications` | Publicações que entraram no ar, inclusive as encerradas: 50 por página, da mais nova para a mais antiga, com `next` (cursor de data e id) para pedir a seguinte em `after` (a lista do seletor é virtualizada acima de 50); `q` busca em todas por projeto, commit, branch ou entrega |
 
 No Agente Opex, `get_epic_test_telemetry` só lê. `publish_epic_environment` aceita `telemetry` (projetos que recebem) e, sem ele, segue a
 última escolha.
@@ -243,7 +243,8 @@ No Agente Opex, `get_epic_test_telemetry` só lê. `publish_epic_environment` ac
 - `server/read.ts` lê **uma** publicação já resolvida pelo servidor. Quem lê não escolhe projeto, ambiente nem outra publicação.
 - **Período**: só entram os lotes com a janela inteira nele. A hora que ele corta é somada de novo, lote a lote, e os lotes que cruzam uma
   borda ficam de fora e aparecem como lacuna antes do disparo. Vale também quando ele começa na entrada no ar ou termina no encerramento: o
-  que a versão mediu antes de passar no teste de saúde não entra na análise. Os lotes de antes só servem para saber que nada se perdeu.
+  que a versão mediu antes de passar no teste de saúde não entra na análise. Os lotes de antes só dizem até onde a
+  sequência já tinha chegado: o que se perdeu na preparação não conta como perda do período.
 - **Perdas** somam o que a aplicação descartou e os lotes que faltam na sequência. **Cobertura** é a parte do tempo no ar coberta por janelas
   recebidas. A perda dos últimos lotes não deixa salto na sequência: aparece só como queda de cobertura.
 - **Percentis** saem das faixas somadas: p50 a partir de 20 medições e p95 a partir de 100. Acima da última faixa, só se conhece o mínimo.

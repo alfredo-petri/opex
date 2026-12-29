@@ -253,6 +253,24 @@ describe("motor Opex", () => {
         expect(mocks.openOpex).not.toHaveBeenCalled()
     })
 
+    it.each([
+        ["na preparação não é do período", "15:00", [1, 3, 4, 5], 2, 0],
+        ["logo antes da entrada no ar não é do período", "15:00", [1, 2, 4, 5], 2, 0],
+        ["nenhum: a versão entrou no ar no meio de um lote", "12:00", [1, 2, 3, 4, 5], 2, 0],
+        ["depois da entrada no ar é do período", "15:00", [1, 2, 3, 4, 6], 2, 1],
+    ])("lote perdido %s", async (_label, start, sequences, batches, missing) => {
+        await activate(new Date(at(start)))
+        vi.setSystemTime(new Date(at("30:00")))
+        for (const sequence of sequences) await send(sequence, "rust", 7, 5)
+        // Passada a tolerância, um reenvio já não completa o salto.
+        vi.setSystemTime(new Date(at("45:00")))
+        const { id } = await startRun(request({ period: undefined, from: at(start), to: at("30:00") }), owner)
+        await settled(id)
+        const { testData } = await getRun(id)
+        expect(testData).toMatchObject({ batches, losses: { missingBatches: missing } })
+        expect(JSON.stringify(testData!.gaps).includes("1 lote não chegou")).toBe(missing === 1)
+    })
+
     it("a ferramenta recusa outra publicação e outro projeto", async () => {
         await send(1, "rust", 7)
         await send(2, "ts", 14)

@@ -77,6 +77,17 @@ describe('perdas', () => {
   it('numa leitura parcial, o começo da sequência não é perda', () => {
     expect(lossesOf([receipt(40), receipt(41)], NOW, false).missingBatches).toBe(0)
   })
+
+  it.each([
+    ['inteiro antes da leitura', [1, 3, 5, 6], 5, 0],
+    ['fechado pelo primeiro lote da leitura', [1, 5, 6], 5, 0],
+    ['dentro da leitura', [1, 2, 3, 5], 3, 1],
+    ['antes e dentro: só conta o de dentro', [1, 3, 4, 6], 4, 1],
+  ])('salto %s', (_label, sequences, first, missing) => {
+    const seen = sequences.map((sequence) => receipt(sequence))
+    const since = Number(receipt(first).from)
+    expect(lossesOf(seen.filter(({ from }) => Number(from) >= since), NOW, true, seen, since).missingBatches).toBe(missing)
+  })
 })
 
 describe('cobertura', () => {

@@ -131,29 +131,35 @@ export interface LossSummary {
     sampling: number | null
 }
 
-/** Lotes que faltam entre os recebidos. Um salto recente ainda pode se completar com um reenvio. */
-function missingBatches(batches: readonly BatchReceipt[], now: number, fromStart: boolean): number {
+/**
+ * Lotes que faltam entre os recebidos. Um salto recente ainda pode se completar com um reenvio. O salto que termina num lote iniciado
+ * até `since` aconteceu antes da leitura: só diz até onde a sequência já tinha chegado.
+ */
+function missingBatches(batches: readonly BatchReceipt[], now: number, fromStart: boolean, since: number): number {
     const emitters = new Map<string, BatchReceipt[]>()
     for (const item of batches) emitters.set(item.emitter, [...(emitters.get(item.emitter) ?? []), item])
     let missing = 0
     for (const list of emitters.values()) {
         const sorted = list.sort((a, b) => a.sequence - b.sequence)
         let previous = fromStart ? 0 : sorted[0]!.sequence - 1
-        for (const { sequence, at } of sorted) {
-            if (sequence > previous + 1 && now - Number(at) > TELEMETRY_LIMITS.reorderMs) missing += sequence - previous - 1
+        for (const { sequence, from, at } of sorted) {
+            if (sequence > previous + 1 && Number(from) > since && now - Number(at) > TELEMETRY_LIMITS.reorderMs) missing += sequence - previous - 1
             previous = Math.max(previous, sequence)
         }
     }
     return missing
 }
 
-/** `fromStart`: a leitura começa com a publicação, e a sequência de cada emissor, em 1. `seen` inclui os lotes que chegaram e ficaram fora da leitura. */
-export function lossesOf(batches: readonly BatchReceipt[], now: number, fromStart = true, seen = batches): LossSummary {
+/**
+ * `fromStart`: a leitura começa com a publicação, e a sequência de cada emissor, em 1. `seen` inclui os lotes que chegaram e ficaram fora
+ * da leitura, que começa em `since`.
+ */
+export function lossesOf(batches: readonly BatchReceipt[], now: number, fromStart = true, seen = batches, since = Number.NEGATIVE_INFINITY): LossSummary {
     const total = (pick: (item: BatchReceipt) => number) => batches.reduce((sum, item) => sum + pick(item), 0)
     return {
         received: total((item) => item.received),
         discarded: { invalid: total((item) => item.discarded.invalid), limit: total((item) => item.discarded.limit), expired: total((item) => item.discarded.expired), transport: total((item) => item.discarded.transport) },
-        missingBatches: missingBatches(seen, now, fromStart),
+        missingBatches: missingBatches(seen, now, fromStart, since),
         sampling: batches.length ? Math.min(...batches.map((item) => item.sampling)) : null,
     }
 }
