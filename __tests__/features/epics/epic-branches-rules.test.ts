@@ -239,6 +239,28 @@ describe('comandos com Git de verdade', () => {
       expect(existsSync(up) ? readFileSync(up, 'utf8') : null).toBe(running)
       expect(statSync(join(secretDir, 'env-a1')).mode & 0o777).toBe(0o600)
     })
+
+    const composeAvailable = spawnSync('docker', ['compose', 'version']).status === 0
+    it.skipIf(!composeAvailable)('Compose que exige a credencial ao subir: o build resolve com valores de enfeite, e só o serviço recebe a real', () => {
+      const [built, up, secretDir] = [join(root, 'build.json'), join(root, 'up.json'), join(root, 'estado')]
+      const real = execFileSync('bash', ['-c', 'command -v docker'], { encoding: 'utf8' }).trim()
+      // O Compose de verdade resolve a configuração de cada passo, sem construir nem subir nada.
+      writeFileSync(join(root, 'bin', 'docker'), `#!/bin/sh\ncase " $* " in *" build "*) out='${built}';; *" up "*) out='${up}';; *) exec '${real}' "$@";; esac\nexec '${real}' compose config --format json > "$out"\n`)
+      commit('epic/x', 'docker-compose.yml', ['services:', '  app:', '    build: .', '    environment:', ...['URL', 'TOKEN', 'VERSION'].map((name) => `      OPEX_TELEMETRY_${name}: \${OPEX_TELEMETRY_${name}:?obrigatória}`), ''].join('\n'))
+      const sha = commit('epic/x', '.gitignore', '.env\n')
+      own = { ...own, composeFile: 'docker-compose.yml' }
+      sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
+      const full = 'A=teste\nOPEX_TELEMETRY_URL=https://opex.exemplo\nOPEX_TELEMETRY_TOKEN=segredo\nOPEX_TELEMETRY_VERSION=1\n'
+      const exec = (command: string, file: string) => spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from(file).toString('base64') } })
+      expect(exec(worktreeConfigCommand(own), full).status).toBe(0)
+      expect(exec(withholdTelemetryCommand(own, secretDir, 'a1'), 'A=teste\n').status).toBe(0)
+      const result = exec(localBuildCommand(own, { secretDir, attempt: 'a1' }).run, '')
+      expect([result.status, result.stderr]).toEqual([0, ''])
+      const environmentOf = (file: string) => (JSON.parse(readFileSync(file, 'utf8')) as { services: { app: { environment: Record<string, string> } } }).services.app.environment
+      expect(readFileSync(built, 'utf8')).not.toContain('segredo')
+      expect(Object.keys(environmentOf(built)).sort()).toEqual(['OPEX_TELEMETRY_TOKEN', 'OPEX_TELEMETRY_URL', 'OPEX_TELEMETRY_VERSION'])
+      expect(environmentOf(up)).toEqual({ OPEX_TELEMETRY_URL: 'https://opex.exemplo', OPEX_TELEMETRY_TOKEN: 'segredo', OPEX_TELEMETRY_VERSION: '1' })
+    })
   })
 
   it.each(['bash', 'zsh'].filter((shell) => spawnSync(shell, ['-c', 'true']).status === 0))('lê os arquivos de secrets do commit e do worktree, só os de dentro (%s)', (shell) => {

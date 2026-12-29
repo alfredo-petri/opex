@@ -63,6 +63,8 @@ export interface SearchPickerProps<T> {
     align?: "start" | "center" | "end"
     /** Popover na largura do gatilho (campo de largura total) em vez de largura fixa. */
     matchTriggerWidth?: boolean
+    /** Opções mostradas de uma vez (padrão: 100). Lista paginada no servidor já vem limitada. */
+    maxVisible?: number
     /** Conteúdo fixo abaixo da lista (ex.: link "Ver todas"). */
     footer?: ReactNode
     /** Classe do popover (largura). */
@@ -148,6 +150,7 @@ export function SearchPicker<T>({
     loadingText = "Carregando…",
     align = "start",
     matchTriggerWidth,
+    maxVisible = MAX_VISIBLE,
     footer,
     contentClassName,
     selectedKeys,
@@ -167,8 +170,8 @@ export function SearchPicker<T>({
     const visible = useMemo(() => {
         const found = filterItems ? filterItems(ordered, query) : fuse && query ? fuse.search(query).map((result) => result.item) : [...ordered]
         const shaped = getParentKey && query ? withAncestors(ordered, found, getKey, getParentKey) : found
-        return (pinFirst ? pinItemsFirst(shaped, pinFirst) : shaped).slice(0, MAX_VISIBLE)
-    }, [filterItems, fuse, ordered, query, pinFirst, getParentKey, getKey])
+        return (pinFirst ? pinItemsFirst(shaped, pinFirst) : shaped).slice(0, maxVisible)
+    }, [filterItems, fuse, ordered, query, pinFirst, getParentKey, getKey, maxVisible])
     const selectedSet = useMemo(() => (selectedKeys ? new Set(selectedKeys) : null), [selectedKeys])
     const showCreate = Boolean(createOption && query && (createOption.visible?.(query) ?? true))
     const createIndex = visible.length

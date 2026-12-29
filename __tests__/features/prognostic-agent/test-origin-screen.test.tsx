@@ -94,9 +94,10 @@ beforeEach(() => {
     publications = [publication]
     older = []
     data = testData()
-    mocks.get.mockImplementation(async (path: string, options?: { params?: { q?: string } }) => {
-        const q = options?.params?.q
-        return reply(path === `/epics/${EPIC}/test-publications` ? { publications: q ? [...publications, ...older].filter(({ sha }) => sha.startsWith(q)) : publications, truncated: !q && older.length > 0 } : [])
+    mocks.get.mockImplementation(async (path: string, options?: { params?: { q?: string; after?: string } }) => {
+        const { q, after } = options?.params ?? {}
+        if (after) return reply({ publications: older, next: null })
+        return reply(path === `/epics/${EPIC}/test-publications` ? { publications: q ? [...publications, ...older].filter(({ sha }) => sha.startsWith(q)) : publications, next: !q && older.length > 0 ? "pagina-2" : null } : [])
     })
     mocks.post.mockImplementation(async (path: string, body: { publicationId?: string }) => {
         if (path.endsWith("/preview")) return reply(body.publicationId ? preview({ origin, testData: data }) : preview())
@@ -133,13 +134,25 @@ describe("nova análise do ambiente de teste", () => {
         older = [{ ...publication, id: OLD, sha: "9876fed".padEnd(40, "0") }]
         await openTest()
         await screen.findByTestId(`escolher-${PUBLICATION}`)
-        expect(screen.getByText(/Há mais publicações/)).toBeTruthy()
         const search = screen.getByLabelText("Buscar em Publicações")
         fireEvent.change(search, { target: { value: "9876fed" } })
         fireEvent.click(await screen.findByTestId(`escolher-${OLD}`))
         fireEvent.change(search, { target: { value: "" } })
         await waitFor(() => expect(screen.queryByTestId(`escolher-${OLD}`)).toBeNull())
         expect(document.getElementById("new-run-publication")?.textContent).toContain("9876fed")
+        await waitFor(() => expect(sent("/preview").at(-1)).toMatchObject({ publicationId: OLD }))
+    })
+
+    it("carrega as mais antigas, mesmo quando a busca não separa uma da outra", async () => {
+        const OLD = "d".repeat(24)
+        // Republicação do mesmo commit: tudo que se busca é igual.
+        older = [{ ...publication, id: OLD }]
+        await openTest()
+        await screen.findByTestId(`escolher-${PUBLICATION}`)
+        fireEvent.click(screen.getByRole("button", { name: "Mostrar mais antigas" }))
+        fireEvent.click(await screen.findByTestId(`escolher-${OLD}`))
+        expect(screen.getByTestId(`escolher-${PUBLICATION}`)).toBeTruthy()
+        expect(screen.queryByRole("button", { name: "Mostrar mais antigas" })).toBeNull()
         await waitFor(() => expect(sent("/preview").at(-1)).toMatchObject({ publicationId: OLD }))
     })
 

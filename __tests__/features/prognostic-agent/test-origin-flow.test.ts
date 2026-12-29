@@ -208,6 +208,51 @@ describe("motor Opex", () => {
         expect(mocks.openOpex).not.toHaveBeenCalled()
     })
 
+    /** A versão criada às 18h só passou no teste de saúde em `at`. */
+    const activate = async (at: Date) => {
+        const env = memory(EpicEnvironment).docs[0] as unknown as IEpicEnvironment
+        Object.assign(env.published!, { liveAt: at })
+        Object.assign(memory(EpicTestPublication).docs[0]!, { activatedAt: null })
+        await settlePublications(String(env._id))
+    }
+    const at = (time: string) => `2026-12-29T18:${time}Z`
+
+    it.each<[string, Partial<StartRunData>]>([
+        ["desde a entrada no ar", { period: undefined, from: at("12:00"), to: at("20:00") }],
+        ["de toda a publicação", {}],
+    ])("período %s não conta o que chegou antes dela", async (_label, period) => {
+        await activate(new Date(at("12:00")))
+        vi.setSystemTime(new Date(at("20:00")))
+        // Só o último lote cabe no período, com menos medições do que o mínimo.
+        for (const [sequence, count] of [[1, 120], [2, 120], [3, 120], [4, 5]] as const) await send(sequence, "rust", 7, count)
+        const { id } = await startRun(request(period), owner)
+        await settled(id)
+        const run = await getRun(id)
+        expect(run).toMatchObject({ status: "no_evidence", report: null, usage: { totalTokens: 0 }, testData: { ready: false, batches: 1, period: { from: new Date(at("12:00")).toISOString() } } })
+        // Os lotes de antes chegaram: não são perda.
+        expect(run.testData!.losses.missingBatches).toBe(0)
+        expect(mocks.openOpex).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, Partial<StartRunData>]>([
+        ["até o encerramento", { period: undefined, from: at("05:00"), to: at("14:45") }],
+        ["de toda a publicação", {}],
+    ])("período %s não conta o lote que passa dele", async (_label, period) => {
+        await activate(new Date(at("05:00")))
+        vi.setSystemTime(new Date(at("14:30")))
+        for (const [sequence, count] of [[1, 120], [2, 5], [3, 120]] as const) await send(sequence, "rust", 7, count)
+        const env = memory(EpicEnvironment).docs[0] as unknown as IEpicEnvironment
+        Object.assign(env, { status: "stopping", airChangedAt: new Date(at("14:45")) })
+        await settlePublications(String(env._id))
+        vi.setSystemTime(new Date(at("30:00")))
+        const { id } = await startRun(request(period), owner)
+        await settled(id)
+        const run = await getRun(id)
+        expect(run).toMatchObject({ status: "no_evidence", testData: { ready: false, batches: 1 }, usage: { totalTokens: 0 } })
+        expect(JSON.stringify(run.testData)).toMatch(/1 lote cruza/)
+        expect(mocks.openOpex).not.toHaveBeenCalled()
+    })
+
     it("a ferramenta recusa outra publicação e outro projeto", async () => {
         await send(1, "rust", 7)
         await send(2, "ts", 14)

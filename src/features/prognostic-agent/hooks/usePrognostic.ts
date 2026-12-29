@@ -57,7 +57,15 @@ export const useRunPreview = (input: PreviewRunInput | null) => useQuery({ query
 
 /** Publicações de teste do épico que podem ser analisadas, no ar ou encerradas (OPE-293). */
 export const useTestPublications = (epicId: string, q: string) =>
-    useQuery({ queryKey: [...key("test-publications", epicId), q], queryFn: async () => unwrapApi((await api.get<ApiResponse<TestPublicationListDto>>(`/epics/${epicId}/test-publications`, { params: q ? { q } : {} })).data), enabled: Boolean(epicId), placeholderData: keepPreviousData, staleTime: 15_000 })
+    useInfiniteQuery({
+        queryKey: [...key("test-publications", epicId), q],
+        queryFn: async ({ pageParam }) => unwrapApi((await api.get<ApiResponse<TestPublicationListDto>>(`/epics/${epicId}/test-publications`, { params: { ...(q ? { q } : {}), ...(pageParam ? { after: pageParam } : {}) } })).data),
+        initialPageParam: "",
+        getNextPageParam: ({ next }) => next ?? undefined,
+        enabled: Boolean(epicId),
+        placeholderData: keepPreviousData,
+        staleTime: 15_000,
+    })
 
 /** A configuração pode rodar agora? */
 export const useEngineCheck = (settings: PrognosticSettings | null) => useQuery({ queryKey: [...CHECK, settings], queryFn: () => post<EngineStatusDto>("/check", settings), enabled: settings !== null, placeholderData: keepPreviousData, staleTime: 15_000 })

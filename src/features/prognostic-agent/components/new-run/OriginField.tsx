@@ -51,8 +51,8 @@ function PublicationField({ epicId, value, current, onChange }: PublicationField
     const [search, setSearch] = useState("")
     const [, type] = useDebouncedSearch(search, setSearch, 300)
     const [picked, setPicked] = useState<TestPublicationDto | null>(null)
-    const { data, error, isLoading, isFetching, isPlaceholderData, refetch } = useTestPublications(epicId, search.trim())
-    const items = data?.publications ?? []
+    const { data, error, isLoading, isFetching, isPlaceholderData, refetch, hasNextPage, fetchNextPage } = useTestPublications(epicId, search.trim())
+    const items = data?.pages.flatMap(({ publications }) => publications) ?? []
     const chosen = value ? (items.find(({ id }) => id === value) ?? (picked?.id === value ? picked : current)) : null
     if (error && !data)
         return (
@@ -63,7 +63,7 @@ function PublicationField({ epicId, value, current, onChange }: PublicationField
                 </Button>
             </div>
         )
-    if (data?.publications.length === 0 && !search && !isPlaceholderData) return <p className="text-sm text-muted-foreground">Este épico ainda não tem publicação com telemetria. Ao publicar o ambiente de teste, ligue &quot;Receber telemetria desta versão&quot;.</p>
+    if (data && items.length === 0 && !search && !isPlaceholderData) return <p className="text-sm text-muted-foreground">Este épico ainda não tem publicação com telemetria. Ao publicar o ambiente de teste, ligue &quot;Receber telemetria desta versão&quot;.</p>
     return (
         <Field id="new-run-publication" label="Publicação">
             <SearchPicker
@@ -83,7 +83,14 @@ function PublicationField({ epicId, value, current, onChange }: PublicationField
                 listLabel="Publicações"
                 emptyText="Nenhuma publicação"
                 emptySearchText={error ? apiErrorMessage(error, "Não foi possível buscar as publicações.") : "Nenhuma publicação encontrada"}
-                footer={data?.truncated ? <p className="px-2 py-1.5 text-xs text-muted-foreground">Há mais publicações. Digite o projeto, o commit ou a branch para encontrar.</p> : undefined}
+                maxVisible={Number.POSITIVE_INFINITY}
+                footer={
+                    hasNextPage && !isPlaceholderData ? (
+                        <Button type="button" variant="ghost" size="sm" className="w-full" disabled={isFetching} onClick={() => void fetchNextPage()}>
+                            {error ? "Não carregou. Tentar de novo" : "Mostrar mais antigas"}
+                        </Button>
+                    ) : undefined
+                }
                 renderItem={(item) => (
                     <span className="min-w-0 flex-1">
                         <span className="block truncate">{nameOf(item)}</span>

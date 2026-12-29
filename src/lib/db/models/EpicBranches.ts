@@ -95,6 +95,8 @@ export interface IEpicEnvironmentVersion {
     at: Date
     /** Publicação de telemetria desta versão (OPE-293): a credencial dela só vale enquanto a versão estiver em `published`. */
     telemetry?: string | null
+    /** "Parar de receber": gravado aqui para valer junto com a versão no ar. */
+    telemetryRevokedAt?: Date | null
     /** Quando passou no teste de saúde. */
     liveAt?: Date
 }
@@ -120,6 +122,8 @@ export interface IEpicEnvironment {
     offline: boolean
     /** Última vez em que a versão no ar trocou ou saiu. */
     airChangedAt: Date | null
+    /** Reserva de quem vai trocar, tirar ou revogar a versão no ar (OPE-293): enquanto vale, nenhum lote de telemetria é gravado. */
+    telemetryHold: { token: string; until: Date } | null
     method: "local" | "github"
     port: number | null
     previewHost: string | null
@@ -176,6 +180,7 @@ const EpicEnvironmentSchema = new Schema<IEpicEnvironment>(
         published: { type: Schema.Types.Mixed, default: null },
         offline: { type: Boolean, default: false },
         airChangedAt: { type: Date, default: null },
+        telemetryHold: { type: Schema.Types.Mixed, default: null },
         method: { type: String, default: "local" },
         port: { type: Number, default: null },
         previewHost: { type: String, default: null },

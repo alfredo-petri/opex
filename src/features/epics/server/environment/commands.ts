@@ -1,6 +1,7 @@
 import { shellQuote } from "@/features/agentic/preview-backup"
 import { envFileContent } from "@/features/environments/commands"
 import { previewMarkerEnv } from "@/lib/preview-marker"
+import { BUILD_PLACEHOLDERS } from "../../telemetry/delivery"
 import type { ENV_FILE_PROBLEM, IsolationConfig, WorktreeLinks } from "../../branches/isolation"
 
 /** Comandos (puros) do ambiente de teste do épico (OPE-290) no Servidor do Opex. */
@@ -224,15 +225,17 @@ export function parseConfigOutput(output: string): ConfigRead {
 
 /**
  * Constrói tudo antes de trocar o container: a falha do build deixa a versão no ar como está. Com `withheld`, o build vê o `.env` sem
- * a credencial da telemetria, e o completo só volta para subir o serviço.
+ * a credencial da telemetria, e o completo só volta para subir o serviço. Os valores de enfeite vão no ambiente do comando, só no
+ * build: ali o Compose resolve as variáveis, e nada deles fica na pasta.
  */
 export function localBuildCommand(plan: EnvironmentPlan, withheld: { secretDir: string; attempt: string } | null = null): { command: string; run: string } {
     const builder = plan.dockerBuilder ? `BUILDX_BUILDER=${shellQuote(plan.dockerBuilder)} ` : ""
     const build = `${builder}${compose(plan, `build${servicesArg(plan)}`)}`
     const up = compose(plan, `up -d --no-build${servicesArg(plan)}`)
     const copies = withheld && envCopies(withheld.secretDir, withheld.attempt)
+    const placeholders = withheld ? BUILD_PLACEHOLDERS.map(({ key, value }) => `${key}=${shellQuote(value)} `).join("") : ""
     const place = (copy: string | undefined) => (copy ? `cp -fT -- ${copy} .env && ` : "")
-    return { command: `${build} && ${up}`, run: `cd ${shellQuote(plan.worktreePath)} && ${place(copies?.build)}BUILDKIT_PROGRESS=plain ${build} && ${place(copies?.full)}${up}` }
+    return { command: `${build} && ${up}`, run: `cd ${shellQuote(plan.worktreePath)} && ${place(copies?.build)}BUILDKIT_PROGRESS=plain ${placeholders}${build} && ${place(copies?.full)}${up}` }
 }
 
 /** O job destacado do SSH não passa pelo perfil da conta, onde o Node costuma entrar no PATH (nvm). */

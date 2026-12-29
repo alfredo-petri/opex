@@ -36,10 +36,11 @@ export async function getEnvironmentTelemetry(epicId: string, projectId: string,
     const publication = id ? await EpicTestPublication.findById(id).lean() : null
     if (!publication) return OFF
     const reading = await readPublication({ ...publication, catalog: EMPTY_CATALOG }, { from: new Date(Number(now) - DAY), to: now }, now, { series: false })
-    const live = publicationState(publication, env) === "live"
+    const state = publicationState(publication, env)
+    const [live, revoked] = [state === "live", state === "revoked" || publication.revokedAt !== null]
     const { status, hint } = telemetryStatus(
         {
-            revoked: publication.revokedAt !== null,
+            revoked,
             ended: publication.endedAt !== null,
             expired: new Date(publication.credentialExpiresAt) <= now,
             live,
@@ -55,7 +56,7 @@ export async function getEnvironmentTelemetry(epicId: string, projectId: string,
         publicationId: String(publication._id),
         status,
         hint,
-        revocable: live && !publication.revokedAt,
+        revocable: live && !revoked,
         delivered: publication.delivered,
         lastReceivedAt: publication.lastReceivedAt && new Date(publication.lastReceivedAt).toISOString(),
         period: reading.period,
@@ -90,11 +91,21 @@ async function withNames(publications: IEpicTestPublication[]): Promise<TestPubl
 
 const PAGE = 50
 
+const CURSOR = /^(\d{1,15})_([a-f0-9]{24})$/
+
+/** As que vêm depois do cursor. O id desempata publicações do mesmo instante. */
+function olderThan(cursor: string): object {
+    const [, at, id] = CURSOR.exec(cursor) ?? []
+    if (!at || !id) throw new DomainError(400, "Página inválida. Abra a lista de novo.", "INVALID_CURSOR")
+    const activatedAt = new Date(Number(at))
+    return { $or: [{ activatedAt: { $lt: activatedAt } }, { activatedAt, _id: { $lt: id } }] }
+}
+
 /**
- * Publicações do épico que entraram no ar, da mais nova para a mais antiga. A busca vale para todas as guardadas, não só para as
- * desta página: cada palavra precisa estar no projeto, no commit, na branch ou no código de uma entrega.
+ * Publicações do épico que entraram no ar, da mais nova para a mais antiga, em páginas. A busca vale para todas as guardadas, não só
+ * para as desta página: cada palavra precisa estar no projeto, no commit, na branch ou no código de uma entrega.
  */
-export async function listTestPublications(epicId: string, { q = "", projectId }: { q?: string; projectId?: string } = {}): Promise<TestPublicationListDto> {
+export async function listTestPublications(epicId: string, { q = "", projectId, after }: { q?: string; projectId?: string; after?: string } = {}): Promise<TestPublicationListDto> {
     await dbConnect()
     const scope = { epicId, activatedAt: { $ne: null }, ...(projectId ? { projectId } : {}) }
     const words = q.trim().slice(0, 200).split(/[\s·]+/).filter(Boolean)
@@ -103,11 +114,14 @@ export async function listTestPublications(epicId: string, { q = "", projectId }
         const pattern = new RegExp(escapeRegex(word), "i")
         return { $or: [{ sha: pattern }, { branch: pattern }, { repo: pattern }, { "deliveries.code": pattern }, { projectId: { $in: projects.filter(({ name }) => pattern.test(name)).map(({ _id }) => String(_id)) } }] }
     })
-    const found = await EpicTestPublication.find({ ...scope, ...(matching.length ? { $and: matching } : {}) })
-        .sort({ activatedAt: -1 })
+    const conditions = [...matching, ...(after ? [olderThan(after)] : [])]
+    const found = await EpicTestPublication.find({ ...scope, ...(conditions.length ? { $and: conditions } : {}) })
+        .sort({ activatedAt: -1, _id: -1 })
         .limit(PAGE + 1)
         .lean()
-    return { publications: await withNames(found.slice(0, PAGE)), truncated: found.length > PAGE }
+    const page = found.slice(0, PAGE)
+    const last = found.length > PAGE ? page.at(-1)! : null
+    return { publications: await withNames(page), next: last && `${Number(last.activatedAt)}_${last._id}` }
 }
 
 /** Uma publicação deste épico; `null` = não existe mais, é de outro épico ou nunca entrou no ar. */

@@ -1,10 +1,17 @@
 import { composeEnvs, type IsolationConfig } from "../branches/isolation"
-import { TELEMETRY_ENV, TELEMETRY_ENV_PREFIX } from "./contract"
+import { TELEMETRY_ENV, TELEMETRY_ENV_PREFIX, TEST_TELEMETRY_VERSION } from "./contract"
 
 export interface EnvVariable {
     key: string
     value: string
 }
+
+/** O que o Compose lê durante o build, no lugar da configuração: um campo que exige a variável (`${X:?}`) precisa de algum valor. */
+export const BUILD_PLACEHOLDERS: readonly EnvVariable[] = [
+    { key: TELEMETRY_ENV.url, value: "https://telemetria.invalid" },
+    { key: TELEMETRY_ENV.token, value: "indisponivel-no-build" },
+    { key: TELEMETRY_ENV.version, value: String(TEST_TELEMETRY_VERSION) },
+]
 
 export interface TelemetryDelivery {
     /** Algum serviço recebe a credencial ao rodar. */

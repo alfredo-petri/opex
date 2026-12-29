@@ -6,7 +6,7 @@ import { EpicEnvironment } from "@/lib/db/models/EpicBranches"
 import { EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour, type IEpicTestPublication, type IEpicTestTelemetryHour } from "@/lib/db/models/EpicTelemetry"
 import { BatchRefused, checkWindow, hourOf, parseBatch, TELEMETRY_LIMITS, TELEMETRY_RETENTION_MS, type TelemetryBatch } from "../contract"
 import { extendCatalog, mergeSeries, type BatchReceipt } from "../merge"
-import { isCredentialValid, publicationOf, publicationState, settlePublications } from "./credential"
+import { isCredentialValid, publicationOf, publicationState, RELEASE_HOLD, settlePublications } from "./credential"
 import { notifyReception } from "./events"
 
 /** Recepção dos lotes de telemetria de teste (OPE-293). Só responde sucesso depois de gravar. */
@@ -104,15 +104,23 @@ async function openHour(publicationId: string, hour: Date): Promise<IEpicTestTel
 async function assertReceiving(id: IEpicTestPublication["_id"], now: Date): Promise<void> {
     const publication = await EpicTestPublication.findOne({ _id: id }).lean()
     if (!publication || !isCredentialValid(publication, now)) throw new BatchRefused("UNAUTHENTICATED")
-    const state = publicationState(publication, await EpicEnvironment.findById(publication.environmentId).lean())
+    const env = await EpicEnvironment.findById(publication.environmentId).lean()
+    const state = publicationState(publication, env)
+    if (state === "revoked") throw new BatchRefused("UNAUTHENTICATED")
     if (state === "ended") throw new BatchRefused("PUBLICATION_ENDED")
     if (state === "pending") throw new BatchRefused("PUBLICATION_PENDING")
+    const hold = env?.telemetryHold
+    if (!hold) return
+    if (hold.until > now) throw new BatchRefused("STORAGE_UNAVAILABLE")
+    // Quem reservou parou antes de gravar. Desfeita a reserva, a mudança dele não entra mais, e a leitura é refeita.
+    await EpicEnvironment.updateOne({ _id: env._id, "telemetryHold.token": hold.token }, { $set: RELEASE_HOLD })
+    return assertReceiving(id, now)
 }
 
 /**
  * Soma o lote na hora dele. A soma e o registro do lote são uma gravação só, condicionada à revisão lida. A vigência é conferida
- * depois de ler a revisão, e quem encerra ou revoga muda a revisão depois de gravar o fim (`fenceWrites`): um lote que ficou no
- * meio do caminho perde a gravação e, na nova volta, é recusado.
+ * depois de ler a revisão, e quem troca, encerra ou revoga reserva o ambiente e muda a revisão antes de gravar (`changeAir`): um lote
+ * que ficou no meio do caminho perde a gravação e, na nova volta, é recusado.
  */
 async function store(publication: IEpicTestPublication, batch: TelemetryBatch, hour: Date, receipt: BatchReceipt): Promise<{ status: AcceptedBatch["status"]; at: Date }> {
     const publicationId = String(publication._id)

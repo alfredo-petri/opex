@@ -12,7 +12,7 @@ import { detachedCancelCommand } from "@/features/local-docker/detached-commands
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { EPIC_AUDIT_ENTITY } from "../../constants"
 import { BRANCHES_ERROR, environmentRevision } from "../../branches/rules"
-import { settlePublications } from "../../telemetry/server/credential"
+import { changeAir, RELEASE_HOLD, settlePublications } from "../../telemetry/server/credential"
 import { assertIsolationSupported } from "../integration/compatibility"
 import { branchHead, deleteBranch, isNotFound } from "../integration/github"
 import { teardownCommands } from "./commands"
@@ -104,8 +104,11 @@ export async function stopEnvironment(epicId: string, projectId: string, options
     const changed = () => new DomainError(409, "O ambiente mudou depois que você abriu o encerramento. Confira a versão e confirme de novo.", BRANCHES_ERROR.changed)
     if (environmentRevision(env) !== options.revision) throw changed()
     const holder = newHolder()
-    const saved = await EpicEnvironment.updateOne({ _id: env._id, status: env.status, attempt: env.attempt }, { $set: { status: "stopping", airChangedAt: new Date(), removeVolumes: options.removeVolumes, message: null, ...lease(holder) } })
-    if (!saved.matchedCount) throw changed()
+    const saved = await changeAir(String(env._id), async (held) => {
+        const stopping = { status: "stopping", airChangedAt: new Date(), removeVolumes: options.removeVolumes, message: null, ...lease(holder), ...RELEASE_HOLD }
+        return (await EpicEnvironment.updateOne({ ...held, status: env.status, attempt: env.attempt }, { $set: stopping })).matchedCount > 0
+    })
+    if (!saved) throw changed()
     await recordAudit({ userId: actorId, entidade: EPIC_AUDIT_ENTITY, entidadeId: epicId, acao: AcaoAuditoria.ATUALIZAR, antes: { ambienteTeste: { repositorio: env.repo, commit: env.published?.sha.slice(0, 7) ?? null } }, depois: { ambienteTeste: { repositorio: env.repo, encerrado: true, volumesApagados: options.removeVolumes } } })
     await publishEnvironmentUpdated({ ...env, status: "stopping" })
     // O ambiente em encerramento não recebe mais nada, mesmo se a parada no servidor falhar depois.

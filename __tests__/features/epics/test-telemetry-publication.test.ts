@@ -92,6 +92,7 @@ process.env.INTEGRATIONS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
 
 const environments = EpicEnvironment as unknown as MemoryModel
 const publications = EpicTestPublication as unknown as MemoryModel
+const hours = EpicTestTelemetryHour as unknown as MemoryModel
 const stores = [Epic, EpicLock, TaskDelivery, TaskDependency, EpicBranchSync, EpicEnvironment, EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour] as unknown as MemoryModel[]
 const scene = integrationScene(mocks, Epic)
 withBranchDefaults(EpicBranchSync, EpicEnvironment)
@@ -130,7 +131,7 @@ const duringBuild = () => envFiles((command) => command.includes('mv -fT -- .env
 let serial = 0
 async function send(from: Record<string, string>) {
   serial += 1
-  const window = { from: new Date(Date.now() - 1).toISOString(), to: new Date().toISOString() }
+  const window = { from: new Date().toISOString(), to: new Date(Date.now() + 1).toISOString() }
   const body = { ...valid, batch: `00000000-0000-4000-8000-${String(serial).padStart(12, '0')}`, sequence: serial, window }
   const response = await POST(new Request(from.OPEX_TELEMETRY_URL!, { method: 'POST', headers: { authorization: `Bearer ${from.OPEX_TELEMETRY_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }) as never, { params: Promise.resolve({}) } as never)
   await settle()
@@ -315,6 +316,53 @@ describe('publicação com telemetria', () => {
     })
   })
 
+  describe('lote conferido antes da mudança e gravado logo depois dela', () => {
+    /** Segura a soma do lote e, com ela parada, faz `change`; o processo para assim que a mudança é gravada. */
+    const caught = async (change: () => Promise<unknown>, happened: () => boolean) => {
+      await publish()
+      await settle()
+      const given = delivered()
+      const [write, find] = [hours.updateOne, publications.find]
+      vi.spyOn(hours, 'updateOne').mockImplementationOnce(async (...args) => {
+        const crash = vi.spyOn(publications, 'find').mockImplementation((filter) => {
+          if (happened()) throw new Error('processo encerrado')
+          return find(filter)
+        })
+        await change()
+        await settle()
+        crash.mockRestore()
+        expect(happened()).toBe(true)
+        // Quem mudou não chegou a marcar a publicação.
+        expect(publications.docs[0]).toMatchObject({ endedAt: null, revokedAt: null })
+        return write(...args)
+      })
+      const answer = await send(given)
+      expect(hours.docs.flatMap((doc) => doc.batches as unknown[])).toEqual([])
+      return answer
+    }
+
+    it('versão nova no ar', async () => {
+      const change = async () => {
+        mocks.refs.commit(REPO, BRANCH, X2)
+        await publish()
+      }
+      expect(await caught(change, () => env().status === 'running' && env().published?.sha === X2)).toBe('PUBLICATION_ENDED')
+    })
+
+    it('ambiente encerrado', async () => {
+      const change = async () => stopEnvironment(epicId, projectId, { removeVolumes: false, revision: (await view()).environment!.revision }, 'dono').catch(() => undefined)
+      expect(await caught(change, () => env().status === 'stopping')).toBe('PUBLICATION_ENDED')
+    })
+
+    it('parar de receber', async () => {
+      const change = () => revokeTelemetry(epicId, projectId, String(publications.docs[0]!._id), 'dono').catch(() => undefined)
+      expect(await caught(change, () => Boolean(env().published?.telemetryRevokedAt))).toBe('UNAUTHENTICATED')
+      // A rotina termina a marcação.
+      await resumeEnvironments()
+      expect(publications.docs[0]).toMatchObject({ revokedAt: env().published!.telemetryRevokedAt, endedAt: null })
+    })
+  })
+
   describe('parar de receber', () => {
     const revoke = () => revokeTelemetry(epicId, projectId, String(publications.docs[0]!._id), 'dono')
 
@@ -325,17 +373,29 @@ describe('publicação com telemetria', () => {
       expect(env().telemetry).toBe(false)
     })
 
-    it('a publicação confirmada no meio da revogação mantém a escolha dela', async () => {
+    // 1 = ao reservar o ambiente; 2 = ao gravar a revogação.
+    it.each([1, 2])('a publicação confirmada no meio da revogação mantém a escolha dela (gravação %s)', async (moment) => {
       await publish()
       await settle()
       const first = delivered()
       mocks.refs.commit(REPO, BRANCH, X2)
-      const write = publications.updateOne
-      vi.spyOn(publications, 'updateOne').mockImplementationOnce(async (...args) => {
-        await publish()
+      let finish!: () => void
+      const held = new Promise<void>((resolve) => (finish = resolve))
+      mocks.build.mockImplementationOnce(async ({ beforeStart }: { beforeStart?: () => Promise<void> }) => {
+        await beforeStart?.()
+        await held
+        return { exitCode: 0, outcomeUnknown: false }
+      })
+      const write = environments.updateOne
+      let writes = 0
+      const race = vi.spyOn(environments, 'updateOne').mockImplementation(async (...args) => {
+        writes += 1
+        if (writes === moment) await publish()
         return write(...args)
       })
       await revoke()
+      race.mockRestore()
+      finish()
       await settle()
       expect(env()).toMatchObject({ status: 'running', telemetry: true, published: { sha: X2 } })
       expect([await send(first), await send(delivered())]).toEqual(['UNAUTHENTICATED', 'accepted'])
@@ -384,7 +444,7 @@ describe('sem telemetria', () => {
     await settle()
     expect(Object.keys(delivered()).some((key) => key.startsWith('OPEX_TELEMETRY'))).toBe(false)
     expect((await view()).environment!.telemetry).toBe(false)
-    expect(await listTestPublications(epicId)).toEqual({ publications: [], truncated: false })
+    expect(await listTestPublications(epicId)).toEqual({ publications: [], next: null })
   })
 
   it.each(['', 'http://localhost:3100'])('endereço do Opex "%s": bloqueada, e publicar sem ela continua possível', async (url) => {
@@ -421,16 +481,14 @@ describe('sem telemetria', () => {
 })
 
 describe('seletor de publicações', () => {
-  const list = async (q = '', epic = epicId) => {
-    const response = await GET(new NextRequest(`https://opex.exemplo/api/epics/${epic}/test-publications?${new URLSearchParams(q ? { q } : {})}`), { params: Promise.resolve({ id: epic }) } as never)
-    return ((await response.json()) as { data: TestPublicationListDto }).data
-  }
+  const request = (params: Record<string, string>, epic = epicId) => GET(new NextRequest(`https://opex.exemplo/api/epics/${epic}/test-publications?${new URLSearchParams(params)}`), { params: Promise.resolve({ id: epic }) } as never)
+  const list = async (q = '', epic = epicId, after = '') => ((await (await request({ ...(q ? { q } : {}), ...(after ? { after } : {}) }, epic)).json()) as { data: TestPublicationListDto }).data
+  const store = (fields: Record<string, unknown>) => publications.create({ epicId, projectId, repo: REPO, branch: BRANCH, attempt: 'a', deliveries: [], ...fields })
 
-  it('mostra as mais novas, avisa que há outras e a busca acha qualquer uma guardada', async () => {
-    const base = { epicId, projectId, repo: REPO, branch: BRANCH, attempt: 'a', deliveries: [] }
-    for (let index = 0; index < 120; index++) await publications.create({ ...base, sha: `c${String(index).padStart(3, '0')}`.padEnd(40, 'f'), activatedAt: new Date(Date.UTC(2026, 11, 1, 0, index)), ...(index === 3 ? { deliveries: [{ taskId: 't', code: 'OPE-77' }] } : {}) })
+  it('mostra as mais novas, diz de onde continuar e a busca acha qualquer uma guardada', async () => {
+    for (let index = 0; index < 120; index++) await store({ sha: `c${String(index).padStart(3, '0')}`.padEnd(40, 'f'), activatedAt: new Date(Date.UTC(2026, 11, 1, 0, index)), ...(index === 3 ? { deliveries: [{ taskId: 't', code: 'OPE-77' }] } : {}) })
     const first = await list()
-    expect([first.publications.length, first.truncated, first.publications[0]!.sha.slice(0, 4)]).toEqual([50, true, 'c119'])
+    expect([first.publications.length, first.next === null, first.publications[0]!.sha.slice(0, 4)]).toEqual([50, false, 'c119'])
     const name = first.publications[0]!.projectName
     const commits = async (q: string) => (await list(q)).publications.map((item) => item.sha.slice(0, 4))
     expect(await commits('c003fff')).toEqual(['c003'])
@@ -439,5 +497,23 @@ describe('seletor de publicações', () => {
     expect(await commits('ope-77')).toEqual(['c003'])
     expect(await commits('.*')).toEqual([])
     expect((await list('c003', 'f'.repeat(24))).publications).toEqual([])
+  })
+
+  it.each(['', 'aaaa'])('republicações do mesmo commit aparecem todas, uma vez, página a página (busca "%s")', async (q) => {
+    // Várias no mesmo instante, inclusive na virada da página: só o id separa.
+    for (let index = 0; index < 120; index++) await store({ sha: 'a'.repeat(40), activatedAt: new Date(Date.UTC(2026, 11, 1, 0, Math.floor(index / 40))) })
+    const pages: string[][] = []
+    for (let after: string | null = ''; after !== null && pages.length < 5; ) {
+      const page = await list(q, epicId, after)
+      pages.push(page.publications.map(({ id }) => id))
+      after = page.next
+    }
+    expect(pages.map(({ length }) => length)).toEqual([50, 50, 20])
+    expect(new Set(pages.flat()).size).toBe(120)
+    expect(pages.at(-1)!.at(-1)).toBe(String(publications.docs[0]!._id))
+  })
+
+  it('cursor que a lista não emitiu é recusado', async () => {
+    expect((await request({ after: '{"$ne":1}' })).status).toBe(400)
   })
 })

@@ -147,13 +147,13 @@ function missingBatches(batches: readonly BatchReceipt[], now: number, fromStart
     return missing
 }
 
-/** `fromStart`: a leitura cobre a publicação inteira, e a sequência de cada emissor começa em 1. */
-export function lossesOf(batches: readonly BatchReceipt[], now: number, fromStart = true): LossSummary {
+/** `fromStart`: a leitura começa com a publicação, e a sequência de cada emissor, em 1. `seen` inclui os lotes que chegaram e ficaram fora da leitura. */
+export function lossesOf(batches: readonly BatchReceipt[], now: number, fromStart = true, seen = batches): LossSummary {
     const total = (pick: (item: BatchReceipt) => number) => batches.reduce((sum, item) => sum + pick(item), 0)
     return {
         received: total((item) => item.received),
         discarded: { invalid: total((item) => item.discarded.invalid), limit: total((item) => item.discarded.limit), expired: total((item) => item.discarded.expired), transport: total((item) => item.discarded.transport) },
-        missingBatches: missingBatches(batches, now, fromStart),
+        missingBatches: missingBatches(seen, now, fromStart),
         sampling: batches.length ? Math.min(...batches.map((item) => item.sampling)) : null,
     }
 }

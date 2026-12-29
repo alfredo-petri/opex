@@ -23,8 +23,8 @@ export interface EnvironmentTelemetryDto {
 
 export interface TestPublicationListDto {
     publications: TestPublicationDto[]
-    /** Há outras além destas: a busca as encontra. */
-    truncated: boolean
+    /** De onde a próxima página continua; `null` = não há mais. */
+    next: string | null
 }
 
 /** Uma publicação que recebeu telemetria, no ar ou já encerrada. */

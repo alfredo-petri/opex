@@ -173,12 +173,17 @@ Mudança incompatível cria a versão 2, e a 1 continua aceita durante a transi�
   aqui é o `_id` desse registro, um por tentativa.
 - A credencial só vale enquanto `EpicEnvironment.published.telemetry` apontar para o registro. A gravação que põe a versão no ar é a
   mesma que troca a credencial: uma publicação que falha nunca desvia os dados da versão que continua no ar.
-- `publicationState` decide: no ar (aceita), em publicação (`PUBLICATION_PENDING`) ou fora (`PUBLICATION_ENDED`). `settlePublications` só
-  leva esse estado para os registros (início, fim e expiração) e pode rodar de novo a qualquer momento. Os horários vêm da própria troca
+- **Toda mudança que tira a versão do ar ou para a coleta passa por `changeAir`** (troca, queda, encerramento e "Parar de receber"): reserva
+  o ambiente (`telemetryHold`), invalida os lotes já conferidos e só então grava, exigindo a reserva no filtro. Depois da mudança gravada,
+  nenhum lote da versão anterior entra, mesmo que o processo pare ali. Lote que chega durante a reserva recebe 503 e é reenviado; reserva
+  abandonada vence em 15 s. A revogação vale por `published.telemetryRevokedAt`, na mesma gravação.
+- `publicationState` decide: no ar (aceita), revogada, em publicação (`PUBLICATION_PENDING`) ou fora (`PUBLICATION_ENDED`). `settlePublications` só
+  leva esse estado para os registros (início, fim, revogação e expiração) e pode rodar de novo a qualquer momento. Os horários vêm da própria troca
   (`published.liveAt` e `airChangedAt`, na gravação que põe a versão no ar ou a tira): a rotina de retomada, a publicação seguinte e o
   encerramento refazem o que uma queda deixou sem marcar, sem depender de um lote novo.
 - **A credencial fica fora do build local**: antes dele, o `.env` completo sai da pasta para o diretório de estado (`env-<tentativa>`, só
-  leitura do dono), e o build vê um `.env` sem as variáveis da telemetria. O completo só volta para subir o serviço, e as cópias são
+  leitura do dono), e o build vê um `.env` sem as variáveis da telemetria. Para um Compose que as exige (`${OPEX_TELEMETRY_TOKEN:?}`), o
+  comando de build leva valores de enfeite no próprio ambiente (`BUILD_PLACEHOLDERS`). O completo só volta para subir o serviço, e as cópias são
   apagadas no fim. Um `COPY . .` não leva a credencial para a imagem. Build cujo contexto alcança o diretório de estado é recusado. Na
   publicação pelo GitHub a imagem é feita lá, a partir do commit.
 - Retomada antes do build: tentativa e credencial novas. Depois do build: mantém a que já foi para a imagem ou para o container.
@@ -194,8 +199,8 @@ válida não grava nada. A rota não aceita token de sistema, nem o de escopo `a
   condicionada à revisão do documento: dois envios simultâneos não perdem nem repetem medição, sem transação.
 - `epic_test_telemetry_batches` reserva o identificador do lote na publicação inteira (índice único), com as medições dele. O mesmo
   identificador em duas horas ao mesmo tempo não entra duas vezes. O lote só conta quando está registrado na hora.
-- A vigência é conferida de novo depois de ler a revisão, e revogar, substituir ou encerrar muda a revisão das horas depois de gravar o
-  fim. Um lote que ficou no meio do caminho perde a gravação e é recusado.
+- A vigência é conferida de novo depois de ler a revisão, e revogar, substituir ou encerrar muda a revisão das horas **antes** de gravar
+  (`changeAir`). Um lote que ficou no meio do caminho perde a gravação e é recusado.
 - Erro do banco responde 503, e o emissor reenvia o mesmo lote.
 - Os contadores de lotes aceitos, repetidos e recusados ficam na publicação. A última recusa guarda código, caminho e mensagem,
   nunca o valor recebido.
@@ -228,7 +233,7 @@ minuto.
 |---|---|
 | `GET /api/epics/[id]/branches/[projectId]/environment/telemetry` | Situação da versão no ar |
 | `DELETE` na mesma rota | Para de receber (`publicationId` que a pessoa viu) |
-| `GET /api/epics/[id]/test-publications` | Publicações que entraram no ar, inclusive as encerradas: as 50 mais novas, com `truncated`; `q` busca em todas por projeto, commit, branch ou entrega |
+| `GET /api/epics/[id]/test-publications` | Publicações que entraram no ar, inclusive as encerradas: 50 por página, da mais nova para a mais antiga, com `next` (cursor de data e id) para pedir a seguinte em `after`; `q` busca em todas por projeto, commit, branch ou entrega |
 
 No Agente Opex, `get_epic_test_telemetry` só lê. `publish_epic_environment` aceita `telemetry` (projetos que recebem) e, sem ele, segue a
 última escolha.
@@ -237,8 +242,8 @@ No Agente Opex, `get_epic_test_telemetry` só lê. `publish_epic_environment` ac
 
 - `server/read.ts` lê **uma** publicação já resolvida pelo servidor. Quem lê não escolhe projeto, ambiente nem outra publicação.
 - **Período**: só entram os lotes com a janela inteira nele. A hora que ele corta é somada de novo, lote a lote, e os lotes que cruzam uma
-  borda ficam de fora e aparecem como lacuna antes do disparo. Um período que começa com a versão inclui o que ela mediu antes de passar no
-  teste de saúde; um que vai até o fim dela inclui o último envio.
+  borda ficam de fora e aparecem como lacuna antes do disparo. Vale também quando ele começa na entrada no ar ou termina no encerramento: o
+  que a versão mediu antes de passar no teste de saúde não entra na análise. Os lotes de antes só servem para saber que nada se perdeu.
 - **Perdas** somam o que a aplicação descartou e os lotes que faltam na sequência. **Cobertura** é a parte do tempo no ar coberta por janelas
   recebidas. A perda dos últimos lotes não deixa salto na sequência: aparece só como queda de cobertura.
 - **Percentis** saem das faixas somadas: p50 a partir de 20 medições e p95 a partir de 100. Acima da última faixa, só se conhece o mínimo.

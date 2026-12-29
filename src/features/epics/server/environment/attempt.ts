@@ -14,7 +14,7 @@ import { remotePreviewTimeoutMinutes, remoteReservation } from "@/features/agent
 import { shellQuote } from "@/features/agentic/preview-backup"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { BRANCHES_ERROR, ENVIRONMENT_STEPS, failedAttempt } from "../../branches/rules"
-import { issueCredential, settlePublications } from "../../telemetry/server/credential"
+import { changeAir, issueCredential, RELEASE_HOLD, settlePublications } from "../../telemetry/server/credential"
 import { loadEpic } from "../children"
 import { branchHead, containsCommit, deleteBranch, isNotFound } from "../integration/github"
 import { containersCreatedCommand, containersSwapped, dropEnvCopiesCommand, fetchBranchCommand, localBuildCommand, prepareWorktreeCommand, remoteBuildCommand, retireWorktreeCommand, type EnvironmentPlan } from "./commands"
@@ -49,10 +49,19 @@ interface Attempt {
     run: HostRunner
 }
 
-async function advance({ id, attempt, own }: Pick<Attempt, "id" | "attempt" | "own">, fields: Partial<IEpicEnvironment>): Promise<void> {
+type Conducted = Pick<Attempt, "id" | "attempt" | "own">
+
+async function save({ id, attempt, own }: Conducted, fields: Partial<IEpicEnvironment>, held: object = {}): Promise<boolean> {
     if (own.signal.aborted) throw new LostOperation()
-    const saved = await EpicEnvironment.updateOne({ ...ownedBy(attempt, own), _id: id }, { $set: { ...fields, ...("holder" in fields ? {} : lease(own.holder)) } })
-    if (!saved.matchedCount) throw new LostOperation()
+    const saved = await EpicEnvironment.updateOne({ ...ownedBy(attempt, own), _id: id, ...held }, { $set: { ...fields, ...("holder" in fields ? {} : lease(own.holder)) } })
+    return saved.matchedCount > 0
+}
+
+/** `leavesAir`: a versão no ar sai nesta gravação, e a telemetria dela para junto. */
+async function advance(run: Conducted, fields: Partial<IEpicEnvironment>, leavesAir = false): Promise<void> {
+    const { id } = run
+    const saved = leavesAir ? await changeAir(id, (held) => save(run, { ...fields, ...RELEASE_HOLD }, held)) : await save(run, fields)
+    if (!saved) throw new LostOperation()
     const env = await EpicEnvironment.findById(id).lean()
     if (env) await publishEnvironmentUpdated(env)
 }
@@ -165,7 +174,7 @@ async function settleFailure(id: string, attempt: string, own: Ownership, error:
     const gone = env.buildSent && (!ready || (await swapped(ready.plan, new Date(env.target!.at), ready.host.run)))
     const state = failedAttempt(env, gone)
     const kept = state.status === "running" ? " A versão anterior continua no ar." : ""
-    await advance({ id, attempt, own }, { ...state, target: null, message: `${messageOf(error)}${kept}`, ...(gone ? { airChangedAt: new Date() } : {}), ...(env.candidatePath ? movePaths(env, gone) : {}), ...NO_LEASE })
+    await advance({ id, attempt, own }, { ...state, target: null, message: `${messageOf(error)}${kept}`, ...(gone ? { airChangedAt: new Date() } : {}), ...(env.candidatePath ? movePaths(env, gone) : {}), ...NO_LEASE }, gone)
     await settlePublications(id)
 }
 
@@ -211,7 +220,7 @@ async function drive(id: string, attempt: string, own: Ownership): Promise<void>
         await holdBuildJob(id, buildJobId(attempt), host.destination)
         // Os horários da troca vão na mesma gravação: a marcação das publicações pode ser refeita depois de uma queda.
         const liveAt = new Date()
-        await advance(run, { status: "running", published: { ...target!, liveAt }, airChangedAt: liveAt, target: null, offline: false, message: null, latestSha: latest, latestAt: new Date(), ...movePaths({ ...env, candidatePath: plan.worktreePath }, true), ...NO_LEASE })
+        await advance(run, { status: "running", published: { ...target!, liveAt }, airChangedAt: liveAt, target: null, offline: false, message: null, latestSha: latest, latestAt: new Date(), ...movePaths({ ...env, candidatePath: plan.worktreePath }, true), ...NO_LEASE }, true)
         interaction.ok()
         await settleBuild(id, "succeeded")
         await settlePublications(id)

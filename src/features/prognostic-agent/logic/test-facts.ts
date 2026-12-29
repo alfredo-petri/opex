@@ -23,7 +23,7 @@ const UNITS: Record<Measurement["unit"], FactUnit> = { ms: "ms", bytes: "bytes",
 const earlier = (a: string, b: string) => (Date.parse(a) < Date.parse(b) ? a : b)
 const percent = (value: number) => `${Math.floor(value * 100)}%`
 
-/** O que foi de fato lido, sem passar do fim pedido. Começa antes de a versão entrar no ar quando o primeiro lote dela começa. */
+/** O que foi de fato lido, sem passar do fim pedido. */
 const measuredWindow = ({ period }: TestReading, { window }: TestFactContext) => ({ from: period.from, to: earlier(period.to, window.to) })
 
 export function coverageDto({ ratio }: CoverageSummary): CoverageDto {

@@ -19,7 +19,7 @@ import { POST } from '@/app/api/v1/test-telemetry/batches/route'
 import { EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from '@/lib/db/models/EpicBranches'
 import { EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour, type IEpicTestPublication, type IEpicTestTelemetryHour } from '@/lib/db/models/EpicTelemetry'
 import { TELEMETRY_LIMITS, TEST_TELEMETRY_PATH } from '@/features/epics/telemetry/contract'
-import { issueCredential, revokeTelemetry, settlePublications } from '@/features/epics/telemetry/server/credential'
+import { changeAir, issueCredential, RELEASE_HOLD, revokeTelemetry, settlePublications } from '@/features/epics/telemetry/server/credential'
 import { readPublication } from '@/features/epics/telemetry/server/read'
 import { getEnvironmentTelemetry } from '@/features/epics/telemetry/server/view'
 
@@ -68,7 +68,9 @@ async function issue(attempt: string, live = true): Promise<string> {
   const version = { publicationId: 'pub', sha: attempt.padEnd(40, '0'), branch: 'epic/x', deliveries: [], pending: [], by: 'dono', at: new Date() } as IEpicEnvironmentVersion
   const issued = await issueCredential(env(), attempt, version)
   const target = { ...version, telemetry: issued.id }
-  Object.assign(env(), { attempt }, live ? { status: 'running', published: target, target: null } : { status: 'building', target })
+  const fields = { attempt, ...(live ? { status: 'running', published: target, target: null } : { status: 'building', target }) }
+  if (live) await changeAir(String(env()._id), async (held) => (await environments!.updateOne(held, { $set: { ...fields, ...RELEASE_HOLD } })).matchedCount > 0)
+  else Object.assign(env(), fields)
   if (live) await settlePublications(String(env()._id))
   return issued.variables.find(({ key }) => key === 'OPEX_TELEMETRY_TOKEN')!.value
 }
@@ -218,7 +220,8 @@ describe('vigência durante o envio', () => {
         controller.enqueue(text)
         controller.close()
       },
-    })
+      // Sem fila: o corpo só começa a chegar quando a rota lê.
+    }, { highWaterMark: 0 })
   }
   const sendSlow = async (meanwhile: () => Promise<unknown>) => {
     const req = new Request(`https://opex.exemplo${TEST_TELEMETRY_PATH}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: slow(meanwhile), duplex: 'half' } as RequestInit)
@@ -253,6 +256,44 @@ describe('vigência durante o envio', () => {
     expect((await answer(valid))[1]).toBe(code)
     expect(stored()).toEqual([])
     expect(publication()).toMatchObject({ accepted: 0, lastReceivedAt: null })
+  })
+})
+
+describe('reserva de quem muda a versão no ar', () => {
+  const held = () => env().telemetryHold
+  const change = (meanwhile: () => Promise<unknown>) =>
+    changeAir(String(env()._id), async (filter) => {
+      await meanwhile()
+      return (await environments!.updateOne(filter, { $set: { status: 'stopping', ...RELEASE_HOLD } })).matchedCount > 0
+    })
+
+  it('lote que chega durante a mudança espera, e depois dela é recusado', async () => {
+    const during: unknown[] = []
+    expect(await change(async () => void during.push(await answer(valid)))).toBe(true)
+    expect(during).toEqual([[503, 'STORAGE_UNAVAILABLE']])
+    expect(await answer(valid)).toEqual([410, 'PUBLICATION_ENDED'])
+    expect([held(), hours!.docs]).toEqual([null, []])
+  })
+
+  it('mudança que não acontece devolve a recepção', async () => {
+    expect(await changeAir(String(env()._id), async () => false)).toBe(false)
+    await expect(changeAir(String(env()._id), async () => Promise.reject(new Error('banco')))).rejects.toThrow('banco')
+    expect(held()).toBeNull()
+    expect(await answer(valid)).toEqual([200, 'accepted'])
+  })
+
+  it('reserva abandonada não prende a recepção, e a mudança atrasada só entra com uma reserva nova', async () => {
+    const seen: unknown[] = []
+    const late = async () => {
+      if (seen.length) return
+      vi.setSystemTime(new Date(Date.now() + 20_000))
+      seen.push(await answer(valid))
+    }
+    expect(await change(late)).toBe(true)
+    // O lote entrou antes da mudança, com a versão ainda no ar.
+    expect(seen).toEqual([[200, 'accepted']])
+    expect(env().status).toBe('stopping')
+    expect(await answer(another())).toEqual([410, 'PUBLICATION_ENDED'])
   })
 })
 
