@@ -258,6 +258,7 @@ describe("motor Opex", () => {
         ["logo antes da entrada no ar não é do período", "15:00", [1, 2, 4, 5], 2, 0],
         ["nenhum: a versão entrou no ar no meio de um lote", "12:00", [1, 2, 3, 4, 5], 2, 0],
         ["depois da entrada no ar é do período", "15:00", [1, 2, 3, 4, 6], 2, 1],
+        ["logo depois do lote que cruza a entrada no ar é do período", "12:00", [1, 2, 3, 5, 6], 2, 1],
     ])("lote perdido %s", async (_label, start, sequences, batches, missing) => {
         await activate(new Date(at(start)))
         vi.setSystemTime(new Date(at("30:00")))
