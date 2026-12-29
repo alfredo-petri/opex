@@ -17,6 +17,9 @@ export const BRANCHES_ERROR = {
 /** Evento Pusher (`private-app`) do ambiente de teste. Payload: `{ epicId, environmentId, status }`. */
 export const EPIC_ENVIRONMENT_UPDATED_EVENT = "epic-environment-updated"
 
+/** Telemetria de teste recebida, recusada ou desligada (OPE-293). Payload: `{ epicId, environmentId }`. */
+export const EPIC_TELEMETRY_UPDATED_EVENT = "epic-telemetry-updated"
+
 export const SYNC_STATUS_LABELS: Record<EpicSyncStatus, string> = {
     running: "Sincronizando",
     pull_open: "Aguardando o PR",

@@ -98,6 +98,8 @@ export interface EpicEnvironmentDto {
     warnings: string[]
     message: string | null
     updatedAt: string
+    /** A versão no ar foi publicada com a telemetria ligada (OPE-293). */
+    telemetry: boolean
 }
 
 export interface EnvironmentVariablesDto {
@@ -146,6 +148,17 @@ export interface PublishReviewRepoDto {
     blockers: string[]
     /** Nomes de variáveis iguais às da produção. */
     sharedVariables: string[]
+    telemetry: PublishTelemetryDto
+}
+
+/** A opção "Receber telemetria desta versão" (OPE-293). */
+export interface PublishTelemetryDto {
+    /** Última escolha neste ambiente. */
+    enabled: boolean
+    /** Por que não dá para ligar. */
+    blocked: string | null
+    /** O Compose entrega a configuração a algum serviço; `null` = não foi possível conferir. */
+    delivered: boolean | null
 }
 
 export interface PublishReviewDto {

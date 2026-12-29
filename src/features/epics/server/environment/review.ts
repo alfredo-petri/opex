@@ -6,7 +6,6 @@ import { DomainError } from "@/lib/api/route"
 import { loggerFor } from "@/lib/logger"
 import { toGithubDomainError } from "@/features/github/server/errors"
 import { isEnvironmentBusy } from "../../branches/rules"
-import type { IsolationReport } from "../../branches/isolation"
 import type { PublishReviewDto, PublishReviewRepoDto } from "../../branches/types"
 import { activeIntegration } from "../../integration/rules"
 import { taskKey } from "../../keys"
@@ -15,11 +14,14 @@ import { isolationBlocker } from "../integration/compatibility"
 import { branchHead, containsCommit } from "../integration/github"
 import { getEpicIntegrations, loadRepo } from "../integration/service"
 import { fetchBranchCommand } from "./commands"
+import { reviewVariables, telemetryBlocker } from "../../telemetry/server/credential"
 import { hostBlocker, hostContext, inspectIsolation, openHost, planOf } from "./host"
 
 /** Revisão da publicação do ambiente de teste (OPE-290): fixa os commits e confere o isolamento, sem gravar nada. */
 
 const NO_VARIABLES = { variables: [], databaseKeys: [], noDatabase: false, noProduction: false } as const
+
+export const TELEMETRY_EXPOSED = "O Compose leva a credencial da telemetria para a imagem (build.args) ou para o navegador (NEXT_PUBLIC_). Entregue OPEX_TELEMETRY_* só ao serviço que roda no servidor, como em env_file."
 
 const log = loggerFor({ module: "epics-branches" })
 
@@ -54,20 +56,20 @@ export interface ReviewedRepo extends PublishReviewRepoDto {
     env: IEpicEnvironment | null
 }
 
-async function reviewIsolation(env: IEpicEnvironment | null, epicCode: string, projectId: string, branch: string, sha: string): Promise<IsolationReport> {
+async function reviewIsolation(env: IEpicEnvironment | null, epicCode: string, projectId: string, branch: string, sha: string): Promise<Awaited<ReturnType<typeof inspectIsolation>>> {
     const { run } = await openHost(env?.destination ?? null)
     const context = await hostContext(projectId, run)
     if (!context.config.environment.previewHost) return { blockers: ["A central não tem o endereço da prévia configurado."], shared: [] }
     const plan = planOf(context, epicCode, projectId, env?.port ?? context.ports.max, sha, env)
     const fetched = await run(fetchBranchCommand(plan.directory, branch, sha), 120_000)
     if (fetched.exitCode !== 0) return { blockers: ["O servidor não conseguiu buscar a branch do épico no GitHub."], shared: [] }
-    return inspectIsolation({ ...NO_VARIABLES, variables: [], databaseKeys: [], ...(env ?? {}), projectId }, plan, context, sha, run)
+    return inspectIsolation({ ...NO_VARIABLES, variables: [], databaseKeys: [], ...(env ?? {}), projectId }, plan, context, sha, run, telemetryBlocker() ? [] : reviewVariables())
 }
 
 async function reviewRepo(epicId: string, epicCode: string, projectId: string, known: { projectName: string; repo: string } | undefined): Promise<ReviewedRepo | { projectId: string; projectName: string; reason: string }> {
     const failures: string[] = []
     const loaded = await readPart(failures, "Não foi possível ler este repositório.", () => loadRepo(epicId, projectId))
-    if (!loaded) return { projectId, projectName: known?.projectName ?? "Repositório desconhecido", repo: known?.repo ?? "", branch: null, sha: null, current: null, deliveries: [], pending: [], blockers: failures, sharedVariables: [], env: null }
+    if (!loaded) return { projectId, projectName: known?.projectName ?? "Repositório desconhecido", repo: known?.repo ?? "", branch: null, sha: null, current: null, deliveries: [], pending: [], blockers: failures, sharedVariables: [], telemetry: { enabled: false, blocked: null, delivered: null }, env: null }
     const { epic, projectName, repo } = loaded
     const integration = activeIntegration(epic.integrations, projectId)
     if (!integration) return { projectId, projectName, reason: "Sem branch do épico neste repositório" }
@@ -80,13 +82,13 @@ async function reviewRepo(epicId: string, epicCode: string, projectId: string, k
     blockers.push(...(isolation?.blockers ?? []))
     const { deliveries, pending } = (sha ? await readPart(blockers, "Não foi possível conferir as entregas no GitHub.", () => deliveriesAt(epicId, projectId, repo, sha).catch(toGithubDomainError)) : null) ?? { deliveries: [], pending: [] }
     const current = env?.published && !env.offline ? { sha: env.published.sha, at: new Date(env.published.at).toISOString() } : null
-    return { projectId, projectName, repo, branch, sha, current, deliveries, pending, blockers, sharedVariables: isolation?.shared ?? [], env }
+    return { projectId, projectName, repo, branch, sha, current, deliveries, pending, blockers, sharedVariables: isolation?.shared ?? [], telemetry: { enabled: env?.telemetry ?? false, blocked: telemetryBlocker() ?? (isolation?.telemetry?.exposed ? TELEMETRY_EXPOSED : null), delivered: isolation?.telemetry?.delivered ?? null }, env }
 }
 
 /** Muda com qualquer coisa que a pessoa viu na revisão: commits, versão no ar, variáveis, impedimentos e avisos. */
 const tokenOf = (epicId: string, repos: readonly ReviewedRepo[]) =>
     createHash("sha256")
-        .update(JSON.stringify([epicId, repos.map((item) => [item.projectId, item.repo, item.branch, item.sha, item.current?.sha ?? null, item.env?.variablesRevision ?? null, item.blockers, item.sharedVariables])]))
+        .update(JSON.stringify([epicId, repos.map((item) => [item.projectId, item.repo, item.branch, item.sha, item.current?.sha ?? null, item.env?.variablesRevision ?? null, item.blockers, item.sharedVariables, item.telemetry.blocked, item.telemetry.delivered])]))
         .digest("hex")
         .slice(0, 32)
 

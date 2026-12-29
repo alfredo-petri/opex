@@ -81,6 +81,10 @@ async function seenEnvironment({ epic, projectId, revision }: { epic: string; pr
 const stopSummary = ({ epic, removeVolumes }: { epic: string; removeVolumes?: boolean }, { projectName, environment }: Awaited<ReturnType<typeof seenEnvironment>>) =>
     `Encerrar o ambiente de teste do épico ${epic} em ${projectName}${removeVolumes ? " e apagar os volumes de teste dele" : ""}. ${stopTargets(environment, formatDateTime).join(". ")}.`
 
+/** Quem recebe telemetria: o pedido ou, sem ele, a última escolha de cada ambiente. */
+const receivingOf = (review: PublishReviewDto, requested?: readonly string[]) =>
+    requested ?? review.repos.filter((repo) => repo.telemetry.enabled && !repo.telemetry.blocked).map((repo) => repo.projectId)
+
 const sharedOf = (review: PublishReviewDto) => [...new Set(review.repos.flatMap((repo) => repo.sharedVariables))]
 
 const syncSummary = ({ comparison, conflicts }: SyncReviewDto) =>
@@ -90,11 +94,14 @@ const syncSummary = ({ comparison, conflicts }: SyncReviewDto) =>
         ...(conflicts?.length ? [`Há ${conflicts.length} arquivo(s) em conflito: o Opex abre um PR para resolvê-los.`] : []),
     ].join(" ")
 
-const publishSummary = (epic: string, review: PublishReviewDto) => {
+const publishSummary = (epic: string, review: PublishReviewDto, telemetry?: readonly string[]) => {
     const shared = sharedOf(review)
+    const receiving = new Set(receivingOf(review, telemetry))
+    const names = review.repos.filter((repo) => receiving.has(repo.projectId)).map((repo) => repo.projectName)
     return [
         `Publicar o ambiente de teste do épico ${epic}.`,
         ...review.repos.map((repo) => `${repo.projectName}: commit ${short(repo.sha)}${repo.current ? `, no lugar de ${short(repo.current.sha)}` : ""}.`),
+        ...(names.length ? [`Recebe a telemetria de ${names.join(", ")}.`] : []),
         ...(shared.length ? [`Ao confirmar, você aceita usar serviços da produção (${shared.join(", ")}): o teste pode gravar arquivos, enviar e-mails e disparar eventos de verdade.`] : []),
     ].join(" ")
 }
@@ -108,6 +115,20 @@ export const epicBranchReadTools = [
         description: "Por repositório do épico: última sincronização da branch do épico com o destino final e o ambiente de teste (situação, endereço, commit no ar, entregas incluídas e se está desatualizado). Só o que o Opex já sabe, sem consultar o GitHub.",
         input: z.object({ epic: epicRef }),
         execute: async ({ epic }) => statusOf(await epicIdOf(epic)),
+    }),
+    defineTool({
+        name: "get_epic_test_telemetry",
+        group: "epics",
+        label: "Telemetria do ambiente de teste do épico",
+        risk: "read",
+        description: "Situação da telemetria da versão no ar no ambiente de teste do épico: se está recebendo, último envio, volume, cobertura, perdas e última recusa. Também lista as publicações que receberam dados e podem ser analisadas pelo Agente Prognóstico.",
+        input: z.object({ epic: epicRef, projectId: projectRef }),
+        execute: async ({ epic, projectId }) => {
+            const { getEnvironmentTelemetry, listTestPublications } = await import("@/features/epics/telemetry/server/view")
+            const epicId = await epicIdOf(epic)
+            const [{ publicationId: _id, ...current }, publications] = await Promise.all([getEnvironmentTelemetry(epicId, projectId), listTestPublications(epicId)])
+            return { current, publications: publications.filter((item) => item.projectId === projectId).map(({ id, sha, activatedAt, endedAt, batches }) => ({ id, commit: short(sha), activatedAt, endedAt, batches })) }
+        },
     }),
     defineTool({
         name: "preview_epic_sync",
@@ -136,7 +157,7 @@ export const epicBranchReadTools = [
             const { token, repos, excluded } = await reviewPublish(await epicIdOf(epic), projectIds)
             return {
                 token,
-                repos: repos.map((repo) => ({ projectId: repo.projectId, project: repo.projectName, branch: repo.branch, commit: short(repo.sha), ...(repo.current ? { replaces: short(repo.current.sha) } : {}), included: codes(repo.deliveries), notIncluded: codes(repo.pending), blockers: repo.blockers, sharedWithProduction: repo.sharedVariables })),
+                repos: repos.map((repo) => ({ projectId: repo.projectId, project: repo.projectName, branch: repo.branch, commit: short(repo.sha), ...(repo.current ? { replaces: short(repo.current.sha) } : {}), included: codes(repo.deliveries), notIncluded: codes(repo.pending), blockers: repo.blockers, sharedWithProduction: repo.sharedVariables, telemetry: repo.telemetry })),
                 excluded: excluded.map(({ projectName, reason }) => ({ project: projectName, reason })),
             }
         },
@@ -164,15 +185,15 @@ export const epicBranchConfirmedTools = [
         label: "Publicar ambiente de teste do épico",
         risk: "destructive",
         description: "Publica ou atualiza o ambiente de teste do épico no estado atual da branch dele. Rode antes preview_epic_environment com os mesmos projectIds e mande o token em preview. Continua em segundo plano: acompanhe por get_epic_test_status. Não publica em produção.",
-        input: z.object({ epic: epicRef, projectIds: projectRefs, preview: reviewToken.describe("token devolvido por preview_epic_environment") }),
-        describeConfirmation: async (input) => publishSummary(input.epic, (await reviewedPublish(input)).review),
+        input: z.object({ epic: epicRef, projectIds: projectRefs, preview: reviewToken.describe("token devolvido por preview_epic_environment"), telemetry: z.array(projectRef).max(20).optional().describe("projectIds que recebem telemetria de uso nesta versão. Omitido = a última escolha de cada ambiente") }),
+        describeConfirmation: async (input) => publishSummary(input.epic, (await reviewedPublish(input)).review, input.telemetry),
         execute: async (input, context) => {
             const { epicId, review } = await reviewedPublish(input)
             const shared = sharedOf(review)
             // O aviso está no card; sem card, ninguém o aceitou.
             if (shared.length && !context.confirmed) throw new OpexToolError(`Só o dono aceita usar serviços da produção no teste, na confirmação ou na tela do épico: ${shared.join(", ")}.`)
             const { publishEnvironments } = await import("@/features/epics/server/environment/publish")
-            await publishEnvironments(epicId, { projectIds: input.projectIds, token: input.preview, acceptShared: shared.length > 0 }, context.actorId)
+            await publishEnvironments(epicId, { projectIds: input.projectIds, token: input.preview, acceptShared: shared.length > 0, telemetry: receivingOf(review, input.telemetry) }, context.actorId)
             return statusOf(epicId)
         },
     }),

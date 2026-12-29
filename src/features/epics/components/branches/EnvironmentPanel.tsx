@@ -14,6 +14,7 @@ import type { EpicBranchRepoDto, EpicEnvironmentDto } from "../../branches/types
 import { OutsideLink } from "../promotion/OutsideLink"
 import { BRANCHES_ACTIONS, BRANCHES_BLOCK } from "./branches-layout"
 import { EnvironmentLogDialog } from "./EnvironmentLogDialog"
+import { EnvironmentTelemetry } from "./EnvironmentTelemetry"
 import { DeliveryCodes } from "./PublishDialog"
 import { StopEnvironmentDialog } from "./StopEnvironmentDialog"
 import { VariablesDialog } from "./VariablesDialog"
@@ -106,6 +107,7 @@ export function EnvironmentPanel({ epicId, repo, locked, stopLocked, onPublish }
                 {environment?.outdated && <Badge variant="outline">Desatualizado</Badge>}
             </div>
             {environment ? <Details environment={environment} /> : <p className="text-xs text-muted-foreground">Reúne as entregas da branch do épico em um endereço só, com um banco de teste.</p>}
+            {environment?.published && status !== "stopping" && <EnvironmentTelemetry epicId={epicId} projectId={repo.projectId} projectName={projectName} enabled={environment.telemetry} />}
             {excluded && <p className="text-xs text-muted-foreground">{excluded}</p>}
             <div className={BRANCHES_ACTIONS}>
                 {!excluded && (

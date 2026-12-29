@@ -93,6 +93,8 @@ export interface IEpicEnvironmentVersion {
     pending: IEpicEnvironmentDelivery[]
     by: string
     at: Date
+    /** Publicação de telemetria desta versão (OPE-293): a credencial dela só vale enquanto a versão estiver em `published`. */
+    telemetry?: string | null
 }
 
 export interface IEpicEnvironmentVariable {
@@ -137,6 +139,8 @@ export interface IEpicEnvironment {
     databaseKeys: string[]
     noDatabase: boolean
     noProduction: boolean
+    /** Receber telemetria (OPE-293): a última escolha, sugerida na próxima publicação. */
+    telemetry: boolean
     /** Último commit visto na branch do épico. */
     latestSha: string | null
     latestAt: Date | null
@@ -183,6 +187,7 @@ const EpicEnvironmentSchema = new Schema<IEpicEnvironment>(
         databaseKeys: { type: [String], default: [] },
         noDatabase: { type: Boolean, default: false },
         noProduction: { type: Boolean, default: false },
+        telemetry: { type: Boolean, default: false },
         latestSha: { type: String, default: null },
         latestAt: { type: Date, default: null },
         warnings: { type: [String], default: [] },

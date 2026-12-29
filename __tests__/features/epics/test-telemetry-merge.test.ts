@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest'
+import type { DistributionMeasurement, Measurement } from '@/features/epics/telemetry/contract'
+import { addMeasurement, collapse, coverageOf, EMPTY_CATALOG, extendCatalog, lossesOf, mergeSeries, statsOfMeasurement, type BatchReceipt } from '@/features/epics/telemetry/merge'
+import { SILENT_AFTER_MS, telemetryStatus, type TelemetryFacts } from '@/features/epics/telemetry/status'
+
+/** Soma, perdas, cobertura e situação da telemetria de teste (OPE-293). */
+
+const distribution = (fields: Partial<DistributionMeasurement> = {}): DistributionMeasurement => ({
+  operation: 'mesa', metric: 'duration', kind: 'distribution', unit: 'ms', dimensions: { engine: 'rust' }, count: 4, sum: 40, min: 2, max: 20, limits: [8, 16], buckets: [2, 1, 1], ...fields,
+})
+const NOW = Date.parse('2026-12-29T18:00:00Z')
+const MINUTE = 60_000
+const at = (minutes: number) => new Date(NOW + minutes * MINUTE)
+const NONE = { invalid: 0, limit: 0, expired: 0, transport: 0 }
+const receipt = (sequence: number, fields: Partial<BatchReceipt> = {}): BatchReceipt => ({ id: `b${sequence}`, hash: '', emitter: 'e1', sequence, from: at(-60 + sequence), to: at(-59 + sequence), at: at(-30), received: 10, discarded: NONE, sampling: 1, ...fields })
+
+describe('soma', () => {
+  it('distribuições somam contagem e faixas e guardam os extremos', () => {
+    expect(addMeasurement(distribution(), distribution({ count: 2, sum: 60, min: 1, max: 50, buckets: [0, 0, 2] }))).toMatchObject({ count: 6, sum: 100, min: 1, max: 50, buckets: [2, 1, 3] })
+  })
+
+  it('resultado informado só em parte das medições não dá taxa', () => {
+    const known = distribution({ outcomes: { ok: 3, error: 1, cancelled: 0 } })
+    expect(statsOfMeasurement(addMeasurement(known, known)).errorRate).toBe(0.25)
+    expect(statsOfMeasurement(addMeasurement(known, distribution())).errorRate).toBeNull()
+  })
+
+  it('outras faixas, dimensões ou operações nunca se somam', () => {
+    const series = mergeSeries([distribution()], [distribution({ limits: [8, 32] }), distribution({ dimensions: { engine: 'ts' } }), distribution({ operation: 'luz' })])
+    expect(series).toHaveLength(4)
+  })
+
+  it('a razão sai do numerador e do denominador somados, não da média das razões', () => {
+    const ratio = (numerator: number, denominator: number): Measurement => ({ operation: 'mesa', metric: 'reuso', kind: 'ratio', unit: 'ratio', dimensions: {}, numerator, denominator })
+    expect(statsOfMeasurement(addMeasurement(ratio(1, 1), ratio(0, 9))).value).toBe(0.1)
+    expect(statsOfMeasurement(ratio(0, 0)).value).toBeNull()
+  })
+
+  it('percentis só com amostra: p50 com 20 e p95 com 100', () => {
+    const of = (count: number) => statsOfMeasurement(distribution({ count, buckets: [count - 10, 0, 10] }))
+    expect([of(19).p50, of(20).p50, of(99).p95, of(100).p95]).toEqual([null, { value: 8, above: false }, null, { value: 16, above: true }])
+  })
+
+  it('recolhe as dimensões que a leitura não pediu', () => {
+    const series = [distribution(), distribution({ dimensions: { engine: 'ts' } })]
+    expect(collapse(series)).toMatchObject([{ dimensions: {}, count: 8 }])
+    expect(collapse(series, (id) => id === 'engine')).toHaveLength(2)
+  })
+})
+
+describe('nomes da publicação', () => {
+  const names = (value: string) => ({ operations: [{ id: 'mesa', feature: 'campanhas', label: 'Mesa', parent: null }], dimensions: [{ id: 'engine', label: 'Motor', comparable: true }], measurements: [distribution({ dimensions: { engine: value } })] })
+
+  it('a primeira definição vale até o fim, e nada novo não gera gravação', () => {
+    const catalog = extendCatalog(EMPTY_CATALOG, names('rust'))!
+    expect(catalog.dimensions[0]!.values).toEqual(['rust'])
+    expect(extendCatalog(catalog, { ...names('rust'), dimensions: [{ id: 'engine', label: 'Outro nome', comparable: false }] })).toBeNull()
+  })
+
+  it('o 21º valor de uma dimensão é recusado', () => {
+    let catalog = EMPTY_CATALOG
+    for (let index = 0; index < 20; index++) catalog = extendCatalog(catalog, names(`v${index}`))!
+    expect(() => extendCatalog(catalog, names('v20'))).toThrow(expect.objectContaining({ code: 'CARDINALITY_EXCEEDED' }))
+  })
+})
+
+describe('perdas', () => {
+  it('conta os lotes que faltam por emissor, desde o primeiro', () => {
+    const losses = lossesOf([receipt(2), receipt(5), receipt(1, { emitter: 'e2', discarded: { ...NONE, transport: 3 }, sampling: 0.5 })], NOW)
+    expect(losses).toMatchObject({ missingBatches: 3, received: 30, discarded: { transport: 3 }, sampling: 0.5 })
+  })
+
+  it('um salto recente ainda pode se completar', () => {
+    expect(lossesOf([receipt(1), receipt(3, { at: at(-5) })], NOW).missingBatches).toBe(0)
+  })
+
+  it('numa leitura parcial, o começo da sequência não é perda', () => {
+    expect(lossesOf([receipt(40), receipt(41)], NOW, false).missingBatches).toBe(0)
+  })
+})
+
+describe('cobertura', () => {
+  it('une as janelas, sem contar duas vezes a sobreposição, e aponta as lacunas', () => {
+    const windows = [{ from: at(0), to: at(5) }, { from: at(3), to: at(8) }, { from: at(18), to: at(20) }]
+    expect(coverageOf(windows, NOW, NOW + 20 * MINUTE)).toEqual({ ratio: 0.5, holes: [{ from: at(8).toISOString(), to: at(18).toISOString() }] })
+  })
+
+  it('período ainda curto não dá um percentual', () => {
+    expect(coverageOf([], NOW, NOW).ratio).toBeNull()
+  })
+})
+
+describe('situação', () => {
+  const facts = (fields: Partial<TelemetryFacts> = {}): TelemetryFacts => ({ revoked: false, ended: false, expired: false, live: true, lastReceivedAt: NOW - MINUTE, lastRefusedAt: null, losses: lossesOf([], NOW), coverage: { ratio: 1, holes: [] }, ...fields })
+
+  it.each<[string, TelemetryFacts | null]>([
+    ['off', null],
+    ['off', facts({ revoked: true })],
+    ['waiting', facts({ lastReceivedAt: null })],
+    ['receiving', facts()],
+    ['partial', facts({ coverage: { ratio: 0.4, holes: [] } })],
+    ['partial', facts({ losses: { ...lossesOf([], NOW), missingBatches: 1 } })],
+    ['silent', facts({ lastReceivedAt: NOW - SILENT_AFTER_MS - 1 })],
+    ['silent', facts({ expired: true })],
+    ['refused', facts({ lastRefusedAt: NOW })],
+    ['receiving', facts({ lastRefusedAt: NOW - 2 * MINUTE })],
+  ])('%s', (status, input) => {
+    expect(telemetryStatus(input, NOW).status).toBe(status)
+  })
+})

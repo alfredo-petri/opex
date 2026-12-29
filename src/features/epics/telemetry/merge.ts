@@ -1,0 +1,192 @@
+import { MIN_SAMPLE_P50, MIN_SAMPLE_P95 } from "@/features/observability/constants"
+import { bucketQuantile } from "@/features/observability/logic/percentiles"
+import { BatchRefused, seriesKey, TELEMETRY_LIMITS, type DistributionMeasurement, type Measurement, type TelemetryBatch } from "./contract"
+
+/** Soma dos agregados de teste (OPE-293). Contagens e faixas se somam; percentis e razões saem só do total somado. */
+
+export interface CatalogDimension {
+    id: string
+    label: string
+    comparable: boolean
+    values: string[]
+}
+
+export interface TelemetryCatalog {
+    operations: TelemetryBatch["operations"]
+    dimensions: CatalogDimension[]
+}
+
+export const EMPTY_CATALOG: TelemetryCatalog = { operations: [], dimensions: [] }
+
+/** Nomes da publicação depois deste lote; a primeira definição de cada um vale até o fim dela. `null` = nada novo. */
+export function extendCatalog(catalog: TelemetryCatalog, batch: Pick<TelemetryBatch, "operations" | "dimensions" | "measurements">): TelemetryCatalog | null {
+    const known = new Set(catalog.operations.map(({ id }) => id))
+    const operations = [...catalog.operations, ...batch.operations.filter(({ id }) => !known.has(id))]
+    if (operations.length > TELEMETRY_LIMITS.operations) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: "operations", message: `Máximo de ${TELEMETRY_LIMITS.operations} operações por publicação` }])
+    const dimensions = new Map(catalog.dimensions.map((item) => [item.id, item]))
+    for (const { id, label, comparable } of batch.dimensions) if (!dimensions.has(id)) dimensions.set(id, { id, label, comparable, values: [] })
+    if (dimensions.size > TELEMETRY_LIMITS.dimensions) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: "dimensions", message: `Máximo de ${TELEMETRY_LIMITS.dimensions} dimensões por publicação` }])
+    let changed = operations.length > catalog.operations.length || dimensions.size > catalog.dimensions.length
+    for (const [index, measurement] of batch.measurements.entries()) {
+        for (const [id, value] of Object.entries(measurement.dimensions)) {
+            const dimension = dimensions.get(id)
+            if (!dimension || dimension.values.includes(value)) continue
+            if (dimension.values.length >= TELEMETRY_LIMITS.valuesPerDimension) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: `measurements.${index}.dimensions.${id}`, message: `Máximo de ${TELEMETRY_LIMITS.valuesPerDimension} valores por dimensão` }])
+            dimensions.set(id, { ...dimension, values: [...dimension.values, value] })
+            changed = true
+        }
+    }
+    return changed ? { operations, dimensions: [...dimensions.values()] } : null
+}
+
+function addDistribution(a: DistributionMeasurement, b: DistributionMeasurement): DistributionMeasurement {
+    const { outcomes: first, ...rest } = a
+    const { outcomes: second } = b
+    return {
+        ...rest,
+        count: a.count + b.count,
+        sum: a.sum + b.sum,
+        min: Math.min(a.min, b.min),
+        max: Math.max(a.max, b.max),
+        buckets: a.buckets.map((value, index) => value + (b.buckets[index] ?? 0)),
+        // Resultado informado só em parte das medições não dá uma taxa.
+        ...(first && second ? { outcomes: { ok: first.ok + second.ok, error: first.error + second.error, cancelled: first.cancelled + second.cancelled } } : {}),
+    }
+}
+
+/** Soma duas medições da mesma série (mesmo tipo, unidade e faixas). */
+export function addMeasurement(a: Measurement, b: Measurement): Measurement {
+    if (a.kind === "distribution" && b.kind === "distribution") return addDistribution(a, b)
+    if (a.kind === "total" && b.kind === "total") return { ...a, total: a.total + b.total }
+    if (a.kind === "ratio" && b.kind === "ratio") return { ...a, numerator: a.numerator + b.numerator, denominator: a.denominator + b.denominator }
+    throw new Error("Séries de tipos diferentes não se somam")
+}
+
+export function mergeSeries(...groups: readonly (readonly Measurement[])[]): Measurement[] {
+    const series = new Map<string, Measurement>()
+    for (const item of groups.flat()) {
+        const key = seriesKey(item)
+        const current = series.get(key)
+        series.set(key, current ? addMeasurement(current, item) : item)
+    }
+    return [...series.values()]
+}
+
+/** Soma por cima das dimensões que `keep` não mantém. */
+export const collapse = (series: readonly Measurement[], keep: (dimension: string) => boolean = () => false): Measurement[] =>
+    mergeSeries(series.map((item) => ({ ...item, dimensions: Object.fromEntries(Object.entries(item.dimensions).filter(([id]) => keep(id))) })))
+
+export interface MeasureStats {
+    /** Medições que sustentam o valor; `null` = o tipo não informa quantas foram. */
+    count: number | null
+    /** Média, total ou razão; `null` = razão sem denominador. */
+    value: number | null
+    min: number | null
+    max: number | null
+    p50: { value: number; above: boolean } | null
+    p95: { value: number; above: boolean } | null
+    /** Falhas sobre concluídas + falhas; `null` sem resultado informado. */
+    errorRate: number | null
+    attempts: number
+}
+
+export function statsOfMeasurement(item: Measurement): MeasureStats {
+    const none = { count: null, min: null, max: null, p50: null, p95: null, errorRate: null, attempts: 0 }
+    if (item.kind === "total") return { ...none, value: item.total }
+    if (item.kind === "ratio") return { ...none, value: item.denominator > 0 ? item.numerator / item.denominator : null }
+    const attempts = item.outcomes ? item.outcomes.ok + item.outcomes.error : 0
+    return {
+        count: item.count,
+        value: item.sum / item.count,
+        min: item.min,
+        max: item.max,
+        p50: bucketQuantile(item.buckets, item.limits, 0.5, MIN_SAMPLE_P50),
+        p95: bucketQuantile(item.buckets, item.limits, 0.95, MIN_SAMPLE_P95),
+        errorRate: attempts > 0 ? item.outcomes!.error / attempts : null,
+        attempts,
+    }
+}
+
+/** Um lote aceito, sem as medições: é o que comprova a coleta e identifica o reenvio. */
+export interface BatchReceipt {
+    id: string
+    hash: string
+    emitter: string
+    sequence: number
+    from: Date
+    to: Date
+    at: Date
+    received: number
+    discarded: TelemetryBatch["collection"]["discarded"]
+    sampling: number
+}
+
+export interface LossSummary {
+    /** Medições que a aplicação recebeu. */
+    received: number
+    discarded: TelemetryBatch["collection"]["discarded"]
+    /** Lotes que faltam na sequência dos emissores. */
+    missingBatches: number
+    /** Menor fração medida; `null` sem lotes. */
+    sampling: number | null
+}
+
+/** Lotes que faltam entre os recebidos. Um salto recente ainda pode se completar com um reenvio. */
+function missingBatches(batches: readonly BatchReceipt[], now: number, fromStart: boolean): number {
+    const emitters = new Map<string, BatchReceipt[]>()
+    for (const item of batches) emitters.set(item.emitter, [...(emitters.get(item.emitter) ?? []), item])
+    let missing = 0
+    for (const list of emitters.values()) {
+        const sorted = list.sort((a, b) => a.sequence - b.sequence)
+        let previous = fromStart ? 0 : sorted[0]!.sequence - 1
+        for (const { sequence, at } of sorted) {
+            if (sequence > previous + 1 && now - Number(at) > TELEMETRY_LIMITS.reorderMs) missing += sequence - previous - 1
+            previous = Math.max(previous, sequence)
+        }
+    }
+    return missing
+}
+
+/** `fromStart`: a leitura cobre a publicação inteira, e a sequência de cada emissor começa em 1. */
+export function lossesOf(batches: readonly BatchReceipt[], now: number, fromStart = true): LossSummary {
+    const total = (pick: (item: BatchReceipt) => number) => batches.reduce((sum, item) => sum + pick(item), 0)
+    return {
+        received: total((item) => item.received),
+        discarded: { invalid: total((item) => item.discarded.invalid), limit: total((item) => item.discarded.limit), expired: total((item) => item.discarded.expired), transport: total((item) => item.discarded.transport) },
+        missingBatches: missingBatches(batches, now, fromStart),
+        sampling: batches.length ? Math.min(...batches.map((item) => item.sampling)) : null,
+    }
+}
+
+export const discardedCount = ({ discarded }: Pick<LossSummary, "discarded">) => discarded.invalid + discarded.limit + discarded.expired + discarded.transport
+export const hasLosses = (losses: LossSummary) => losses.missingBatches > 0 || discardedCount(losses) > 0
+
+export interface CoverageSummary {
+    /** 0 a 1; `null` = o período ainda é curto demais para medir. */
+    ratio: number | null
+    /** Trechos sem coleta com mais de uma janela, em ordem. */
+    holes: { from: string; to: string }[]
+}
+
+/** Quanto do período teve coleta, com ou sem uso: a união das janelas recebidas. */
+export function coverageOf(windows: readonly { from: Date; to: Date }[], from: number, to: number): CoverageSummary {
+    if (to <= from) return { ratio: null, holes: [] }
+    const holes: { from: string; to: string }[] = []
+    let covered = 0
+    let cursor = from
+    const hole = (until: number) => {
+        if (until - cursor > TELEMETRY_LIMITS.windowMs) holes.push({ from: new Date(cursor).toISOString(), to: new Date(until).toISOString() })
+    }
+    for (const window of [...windows].sort((a, b) => Number(a.from) - Number(b.from))) {
+        const [start, end] = [Math.max(from, Number(window.from)), Math.min(to, Number(window.to))]
+        if (end <= cursor) continue
+        if (start > cursor) hole(start)
+        covered += end - Math.max(start, cursor)
+        cursor = end
+    }
+    hole(to)
+    return { ratio: covered / (to - from), holes }
+}
+
+/** Último instante em que já era possível ter recebido dados: o envio em curso ainda não conta como falta. */
+export const collectionEnd = (windows: readonly { to: Date }[], until: number, graceMs: number): number => Math.max(until - graceMs, Math.min(until, windows.reduce((last, item) => Math.max(last, Number(item.to)), 0)))

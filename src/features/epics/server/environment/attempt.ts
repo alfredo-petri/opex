@@ -1,7 +1,8 @@
 import { DomainError } from "@/lib/api/route"
 import { loggerFor } from "@/lib/logger"
 import { telemetry } from "@/lib/telemetry/server"
-import { EpicEnvironment, type IEpicEnvironment } from "@/lib/db/models/EpicBranches"
+import { EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from "@/lib/db/models/EpicBranches"
+import { EpicTestPublication } from "@/lib/db/models/EpicTelemetry"
 import { buildExitLine, terminalBuildFailure } from "@/features/agentic/build-log"
 import { appendBuildOutput, beginBuildSection, restartBuildSection, resumeBuild, setBuildRun, settleBuild, startBuild } from "@/features/agentic/server/build-logs"
 import { holdBuildJob, releaseBuildJob } from "@/features/agentic/server/build-job-cleanup"
@@ -13,10 +14,12 @@ import { remotePreviewTimeoutMinutes, remoteReservation } from "@/features/agent
 import { shellQuote } from "@/features/agentic/preview-backup"
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { BRANCHES_ERROR, ENVIRONMENT_STEPS, failedAttempt } from "../../branches/rules"
+import { issueCredential, settlePublications } from "../../telemetry/server/credential"
 import { loadEpic } from "../children"
 import { branchHead, containsCommit, deleteBranch, isNotFound } from "../integration/github"
 import { containersCreatedCommand, containersSwapped, fetchBranchCommand, localBuildCommand, prepareWorktreeCommand, remoteBuildCommand, retireWorktreeCommand, type EnvironmentPlan } from "./commands"
 import { hostContext, inspectIsolation, openHost, planOf, type HostContext, type OpexHost } from "./host"
+import { TELEMETRY_EXPOSED } from "./review"
 import { buildJobId, conduct, lease, LostOperation, NO_LEASE, ownedHost, publishEnvironmentUpdated, remoteStateDir, type Ownership } from "./state"
 
 /**
@@ -54,18 +57,26 @@ async function advance({ id, attempt, own }: Pick<Attempt, "id" | "attempt" | "o
     if (env) await publishEnvironmentUpdated(env)
 }
 
-async function prepare(run: Attempt): Promise<void> {
+/** Prepara a pasta e devolve a versão com a publicação de telemetria dela, se estiver ligada. */
+async function prepare(run: Attempt): Promise<IEpicEnvironmentVersion> {
     const { env, plan, context, host } = run
     const { sha, branch } = env.target!
     await advance(run, { status: "preparing", destination: host.destination, directory: plan.directory, candidatePath: plan.worktreePath, helperBranch: plan.helperBranch, composeProject: plan.composeProject, composeFile: plan.composeFile, previewHost: plan.previewHost, port: plan.port })
     const others = [...(env.worktreePath ? [env.worktreePath] : []), ...env.retiredPaths]
     const prepared = await run.run(`${fetchBranchCommand(plan.directory, branch, sha)} && ${prepareWorktreeCommand(plan, sha, others)}`, 180_000)
     if (prepared.exitCode !== 0) fail("O servidor não conseguiu preparar a pasta do ambiente com o commit escolhido.")
-    await advance(run, { status: "checking" })
-    const report = await inspectIsolation(env, plan, context, null, run.run)
+    // A credencial nasce com a tentativa e só passa a valer quando esta versão for a publicada.
+    const telemetry = env.telemetry ? await issueCredential(env, run.attempt, env.target!) : null
+    const target = { ...env.target!, telemetry: telemetry?.id ?? null }
+    await advance(run, { status: "checking", target })
+    if (telemetry) await settlePublications(run.id)
+    const report = await inspectIsolation(env, plan, context, null, run.run, telemetry?.variables)
     if (report.blockers.length) fail(report.blockers.join(" "))
     const added = report.shared.filter((name) => !env.warnings.includes(name))
     if (added.length) fail(`Apareceram serviços iguais aos da produção que não estavam na revisão: ${added.join(", ")}. Revise e confirme de novo.`)
+    if (telemetry && report.telemetry?.exposed) fail(TELEMETRY_EXPOSED)
+    if (telemetry && !report.telemetry?.delivered) await EpicTestPublication.updateOne({ _id: telemetry.id }, { $set: { delivered: false } })
+    return target
 }
 
 /** Reserva o script da prévia nesta tentativa. A branch auxiliar é só do Opex: a que não avança em linha reta sai antes. */
@@ -150,6 +161,7 @@ async function settleFailure(id: string, attempt: string, own: Ownership, error:
     const state = failedAttempt(env, gone)
     const kept = state.status === "running" ? " A versão anterior continua no ar." : ""
     await advance({ id, attempt, own }, { ...state, target: null, message: `${messageOf(error)}${kept}`, ...(env.candidatePath ? movePaths(env, gone) : {}), ...NO_LEASE })
+    await settlePublications(id)
 }
 
 /** Pastas depois da tentativa: a nova passa a ser a do ambiente só se os containers trocaram. */
@@ -173,7 +185,7 @@ async function cleanUp({ id, attempt, env, plan, context, host }: Pick<Attempt, 
 async function drive(id: string, attempt: string, own: Ownership): Promise<void> {
     const env = await EpicEnvironment.findOne({ ...ownedBy(attempt, own), _id: id }).lean()
     if (!env?.target) return
-    const { target } = env
+    let { target } = env
     const resumed = env.buildSent
     const { signal } = own
     let ready: Attempt | null = null
@@ -183,17 +195,18 @@ async function drive(id: string, attempt: string, own: Ownership): Promise<void>
         interaction = telemetry.start("epics.environment.publish")
         const run = ready!
         const { plan, context, host } = run
-        if (!resumed) await prepare(run)
+        if (!resumed) target = await prepare(run)
         await build(run, resumed)
         await advance(run, { status: "starting" })
         const url = `http://${plan.previewHost}:${plan.port}`
         if (!(await Promise.race([waitForPreview(`${url}${context.config.environment.healthPath || "/"}`), aborted(signal)]))) fail(`A versão nova subiu, mas ${url} não respondeu.`)
-        const latest = await branchHead(env.repo, target.branch).catch(() => target.sha)
+        const latest = await branchHead(env.repo, run.env.target!.branch).catch(() => run.env.target!.sha)
         await own.confirm()
         await holdBuildJob(id, buildJobId(attempt), host.destination)
         await advance(run, { status: "running", published: target, target: null, offline: false, message: null, latestSha: latest, latestAt: new Date(), ...movePaths({ ...env, candidatePath: plan.worktreePath }, true), ...NO_LEASE })
         interaction.ok()
         await settleBuild(id, "succeeded")
+        await settlePublications(id)
     }
 
     try {

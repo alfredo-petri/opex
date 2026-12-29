@@ -5,6 +5,9 @@
  *
  * REGRA (AGENTS.md): criar, alterar ou remover uma rota pública exige atualizar esta lista e a
  * especificação (`openapi/spec.ts`) no mesmo commit.
+ *
+ * O envio de telemetria de teste (`/api/v1/test-telemetry/batches`, OPE-293) não entra aqui: usa a credencial da publicação, e
+ * nenhum token de sistema o abre. Fica em `openapi/test-telemetry.ts`.
  */
 export interface PublicTokenRoute {
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Switch } from "@/components/ui/switch"
 import { apiErrorMessage } from "@/lib/api"
 import type { EnvironmentDeliveryDto, EpicBranchRepoDto, PublishReviewRepoDto } from "../../branches/types"
 import { usePublishMutations } from "../../hooks/useEpicBranches"
@@ -17,7 +18,27 @@ export function DeliveryCodes({ label, items }: { label: string; items: readonly
     )
 }
 
-function RepoReview({ repo }: { repo: PublishReviewRepoDto }) {
+interface TelemetryOptionProps {
+    repo: PublishReviewRepoDto
+    checked: boolean
+    disabled: boolean
+    onChange: (on: boolean) => void
+}
+
+function TelemetryOption({ repo: { projectName, telemetry }, checked, disabled, onChange }: TelemetryOptionProps) {
+    return (
+        <div className="space-y-1 rounded-md border p-3">
+            <label className="flex items-center justify-between gap-3 text-sm">
+                <span className="min-w-0 break-words">Receber telemetria desta versão</span>
+                <Switch aria-label={`Receber telemetria desta versão de ${projectName}`} checked={checked} disabled={disabled || telemetry.blocked !== null} onCheckedChange={onChange} />
+            </label>
+            <p className="break-words text-xs text-muted-foreground">{telemetry.blocked ?? "A aplicação envia agregados de uso para análise, sem dados de quem usou."}</p>
+            {checked && telemetry.delivered === false && <p className="break-words text-xs text-warning">O Compose não entrega OPEX_TELEMETRY_* a nenhum serviço: nada vai chegar. Acrescente env_file ou as variáveis ao serviço do servidor.</p>}
+        </div>
+    )
+}
+
+function RepoReview({ repo, telemetry }: { repo: PublishReviewRepoDto; telemetry: Omit<TelemetryOptionProps, "repo"> }) {
     const { projectName, sha, current, deliveries, pending, blockers, sharedVariables } = repo
     return (
         <li aria-label={projectName} className="space-y-1">
@@ -38,6 +59,7 @@ function RepoReview({ repo }: { repo: PublishReviewRepoDto }) {
                 </ul>
             )}
             {sharedVariables.length > 0 && <p className="break-words text-xs text-warning">Iguais às da produção: {sharedVariables.join(", ")}</p>}
+            {sha && !blockers.length && <TelemetryOption repo={repo} {...telemetry} />}
         </li>
     )
 }
@@ -55,6 +77,9 @@ export function PublishDialog({ epicId, repos, initial, onClose }: PublishDialog
     const { review, publish } = usePublishMutations(epicId)
     const [chosen, setChosen] = useState<readonly string[]>(initial)
     const [accepted, setAccepted] = useState(false)
+    /** Só o que a pessoa mudou; o resto segue a última escolha de cada ambiente. */
+    const [telemetry, setTelemetry] = useState<Readonly<Record<string, boolean>>>({})
+    const receives = ({ projectId, telemetry: { enabled, blocked: reason } }: PublishReviewRepoDto) => reason === null && (telemetry[projectId] ?? enabled)
     const { mutate: read } = review
     const refresh = (projectIds: readonly string[]) => {
         setAccepted(false)
@@ -86,7 +111,7 @@ export function PublishDialog({ epicId, repos, initial, onClose }: PublishDialog
             pending={publish.isPending}
             canConfirm={Boolean(data?.repos.length && !blocked && !publish.isError && (!shared || accepted))}
             onReview={() => refresh(chosen)}
-            onConfirm={() => data && publish.mutate({ projectIds: chosen, token: data.token, acceptShared: accepted }, { onSuccess: onClose })}
+            onConfirm={() => data && publish.mutate({ projectIds: chosen, token: data.token, acceptShared: accepted, telemetry: data.repos.filter(receives).map((repo) => repo.projectId) }, { onSuccess: onClose })}
             onClose={onClose}
         >
             {repos.length > 1 && (
@@ -105,7 +130,7 @@ export function PublishDialog({ epicId, repos, initial, onClose }: PublishDialog
                 <>
                     <ul aria-label="O que será publicado" className="space-y-3">
                         {data.repos.map((repo) => (
-                            <RepoReview key={repo.projectId} repo={repo} />
+                            <RepoReview key={repo.projectId} repo={repo} telemetry={{ checked: receives(repo), disabled: publish.isPending, onChange: (on) => setTelemetry((current) => ({ ...current, [repo.projectId]: on })) }} />
                         ))}
                     </ul>
                     {data.excluded.length > 0 && (

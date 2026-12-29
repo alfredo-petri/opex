@@ -12,6 +12,7 @@ import { detachedCancelCommand } from "@/features/local-docker/detached-commands
 import type { HostRunner } from "@/features/local-docker/server/shell"
 import { EPIC_AUDIT_ENTITY } from "../../constants"
 import { BRANCHES_ERROR, environmentRevision } from "../../branches/rules"
+import { settlePublications } from "../../telemetry/server/credential"
 import { assertIsolationSupported } from "../integration/compatibility"
 import { branchHead, deleteBranch, isNotFound } from "../integration/github"
 import { teardownCommands } from "./commands"
@@ -105,6 +106,8 @@ export async function stopEnvironment(epicId: string, projectId: string, options
     if (!saved.matchedCount) throw changed()
     await recordAudit({ userId: actorId, entidade: EPIC_AUDIT_ENTITY, entidadeId: epicId, acao: AcaoAuditoria.ATUALIZAR, antes: { ambienteTeste: { repositorio: env.repo, commit: env.published?.sha.slice(0, 7) ?? null } }, depois: { ambienteTeste: { repositorio: env.repo, encerrado: true, volumesApagados: options.removeVolumes } } })
     await publishEnvironmentUpdated({ ...env, status: "stopping" })
+    // O ambiente em encerramento não recebe mais nada, mesmo se a parada no servidor falhar depois.
+    await settlePublications(String(env._id))
     activeOperations.get(String(env._id))?.controller.abort()
     runAfterResponse("epic-environment-stop", () => conductTeardown(String(env._id), holder))
 }

@@ -21,7 +21,7 @@ const [OLD, NEW] = ['a'.repeat(40), 'b'.repeat(40)]
 const delivery = (code: string) => ({ taskId: code, code, title: `Tarefa ${code}` })
 const version = (sha: string): EnvironmentVersionDto => ({ publicationId: 'pub', sha, branch: 'epic/x', deliveries: [delivery('OPE-2')], pending: [delivery('OPE-3')], at: AT })
 const environment = (fields: Partial<EpicEnvironmentDto> = {}): EpicEnvironmentDto => ({
-  id: 'env1', revision: 'pub::t1', status: 'running', step: null, published: version(OLD), target: null, offline: false, outdated: false, latestSha: OLD, url: 'http://10.0.0.1:3170', port: 3170, method: 'local', warnings: [], message: null, updatedAt: AT, ...fields,
+  id: 'env1', revision: 'pub::t1', status: 'running', step: null, published: version(OLD), target: null, offline: false, outdated: false, latestSha: OLD, url: 'http://10.0.0.1:3170', port: 3170, method: 'local', warnings: [], message: null, updatedAt: AT, telemetry: false, ...fields,
 })
 const sync = (fields: Partial<EpicSyncDto> = {}): EpicSyncDto => ({ id: 's1', status: 'done', branch: 'epic/x', finalBranch: 'main', sourceSha: NEW, targetSha: OLD, pull: null, conflicts: null, resultSha: NEW, message: null, startedAt: AT, endedAt: AT, ...fields })
 const repo = (fields: Partial<EpicBranchRepoDto> = {}): EpicBranchRepoDto => ({
@@ -33,7 +33,7 @@ const difference = (...titles: string[]) => ({ total: titles.length, partial: fa
 const comparison: BranchComparisonDto = { repo: 'o/app', branch: 'epic/x', finalBranch: 'main', branchSha: OLD, finalSha: NEW, incoming: difference('corrige login'), outgoing: difference('tela nova', 'api nova'), comparedAt: AT }
 const syncReview = (fields: Partial<SyncReviewDto> = {}): SyncReviewDto => ({ comparison, token: 'tk', upToDate: false, conflicts: [], openWorkbenches: [], blockers: [], ...fields })
 const publishReview = (fields: Partial<PublishReviewDto['repos'][number]> = {}): PublishReviewDto => ({
-  token: 'pk', excluded: [], repos: [{ projectId: 'p1', projectName: 'App', repo: 'o/app', branch: 'epic/x', sha: NEW, current: null, deliveries: [delivery('OPE-2')], pending: [], blockers: [], sharedVariables: [], ...fields }],
+  token: 'pk', excluded: [], repos: [{ projectId: 'p1', projectName: 'App', repo: 'o/app', branch: 'epic/x', sha: NEW, current: null, deliveries: [delivery('OPE-2')], pending: [], blockers: [], sharedVariables: [], telemetry: { enabled: false, blocked: null, delivered: null }, ...fields }],
 })
 const reply = (data: unknown) => ({ data: { success: true, data } })
 
@@ -179,7 +179,7 @@ describe('ambiente de teste', () => {
     expect(confirm().hasAttribute('disabled')).toBe(true)
     fireEvent.click(accept)
     fireEvent.click(confirm())
-    await waitFor(() => expect(sent('publish')).toEqual([['/epics/e1/branches', { action: 'publish', projectIds: ['p1'], token: 'pk', acceptShared: true }]]))
+    await waitFor(() => expect(sent('publish')).toEqual([['/epics/e1/branches', { action: 'publish', projectIds: ['p1'], token: 'pk', acceptShared: true, telemetry: [] }]]))
   })
 
   it('banco da produção impede a publicação, sem opção de aceite', async () => {

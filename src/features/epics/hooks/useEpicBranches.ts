@@ -93,7 +93,7 @@ export function useSyncMutations(epicId: string, projectId: string) {
 export function usePublishMutations(epicId: string) {
     const queryClient = useQueryClient()
     const review = useMutation<PublishReviewDto, unknown, readonly string[]>({ mutationFn: (projectIds) => post<PublishReviewDto>(epicPath(epicId), { action: "review", projectIds }) })
-    const publish = useMutation<{ publicationId: string }, unknown, { projectIds: readonly string[]; token: string; acceptShared: boolean }>({
+    const publish = useMutation<{ publicationId: string }, unknown, { projectIds: readonly string[]; token: string; acceptShared: boolean; telemetry: readonly string[] }>({
         mutationFn: (input) => post<{ publicationId: string }>(epicPath(epicId), { action: "publish", ...input }),
         onSuccess: () => toast.success("Publicação do ambiente de teste iniciada"),
         onSettled: () => queryClient.invalidateQueries({ queryKey: epicBranchesKey(epicId) }),

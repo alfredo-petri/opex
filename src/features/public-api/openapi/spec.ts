@@ -4,6 +4,7 @@ import packageJson from "../../../../package.json"
 import type { MaddoxMcpDocsCatalog } from "@/features/maddox-agent/server/mcp-catalog"
 import { API_SCOPE_ALL, MCP_OWNER_ALL_TOOLS, MCP_OWNER_DESTRUCTIVE, MCP_OWNER_SCOPE, MADDOX_TOKEN_EXCLUDED_GROUPS } from "@/features/integrations/api-tokens/scopes"
 import { API_TOKEN_SECURITY_SCHEME, publicRouteScope } from "../routes"
+import { publicationTokenScheme, testTelemetryPaths, testTelemetrySchemas } from "./test-telemetry"
 import { whoAmIResponseSchema } from "../schemas"
 import { routineWebhookBodySchema, routineWebhookResponseSchema } from "@/features/routine-agents/schemas"
 import { buildMaddoxMcpSpecSection } from "./maddox-mcp"
@@ -118,7 +119,7 @@ export function buildPublicApiSpec(options: PublicApiSpecOptions = {}): JsonObje
             ].join("\n"),
         },
         servers: [{ url: BASE_PATH || "/", description: "Mesmo host desta documentação (com o subcaminho público do app)" }],
-        tags: [{ name: "Token", description: "Conferência do token de sistema." }, { name: "Agentes rotineiros", description: "Webhook externo dos agentes rotineiros (OPE-130)." }, ...(mcp?.tags ?? [])],
+        tags: [{ name: "Token", description: "Conferência do token de sistema." }, { name: "Agentes rotineiros", description: "Webhook externo dos agentes rotineiros (OPE-130)." }, { name: "Telemetria de teste", description: "Agregados enviados pelo servidor de um ambiente de teste publicado pelo Opex (OPE-293)." }, ...(mcp?.tags ?? [])],
         paths: {
             "/api/v1/whoami": {
                 get: {
@@ -184,6 +185,7 @@ export function buildPublicApiSpec(options: PublicApiSpecOptions = {}): JsonObje
                     },
                 },
             },
+            ...testTelemetryPaths,
             ...(mcp?.paths ?? {}),
         },
         components: {
@@ -200,6 +202,7 @@ export function buildPublicApiSpec(options: PublicApiSpecOptions = {}): JsonObje
                         "Token sem escopo gravado (legado) acessa só as rotas livres. Pelo menos um escopo por token; a expiração é opcional.",
                     ].join("\n"),
                 },
+                ...publicationTokenScheme,
                 ...(mcp?.securitySchemes ?? {}),
             },
             schemas: {
@@ -219,6 +222,7 @@ export function buildPublicApiSpec(options: PublicApiSpecOptions = {}): JsonObje
                     properties: { success: { const: false }, error: { type: "string" }, code: { type: "string" }, details: {} },
                     required: ["success", "error"],
                 },
+                ...testTelemetrySchemas(fromZod),
                 ...(mcp?.schemas ?? {}),
             },
         },
