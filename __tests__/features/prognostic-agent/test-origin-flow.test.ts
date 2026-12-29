@@ -273,7 +273,8 @@ describe("motor Opex", () => {
     })
 
     it.each([
-        ["12:00", [1, 5, 6], 2, 0, "3 lotes não chegaram em torno do começo do período"],
+        ["17:00", [1, 5, 6], 2, 0, "3 lotes não chegaram em torno do começo do período"],
+        ["12:00", [1, 2, 6], 1, 2, "1 lote não chegou em torno do começo do período"],
         ["12:00", [1, 4, 6], 2, 1, "2 lotes não chegaram em torno do começo do período"],
     ])("salto que cruza a entrada no ar às %s, com os lotes %j, não é somado inteiro", async (start, sequences, batches, missing, gap) => {
         await activate(new Date(at(start)))

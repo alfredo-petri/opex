@@ -1,6 +1,6 @@
 import { MIN_SAMPLE_P50, MIN_SAMPLE_P95 } from "@/features/observability/constants"
 import { bucketQuantile } from "@/features/observability/logic/percentiles"
-import { BatchRefused, seriesKey, TELEMETRY_LIMITS, type DistributionMeasurement, type Measurement, type TelemetryBatch } from "./contract"
+import { BatchRefused, hourOf, seriesKey, TELEMETRY_LIMITS, type DistributionMeasurement, type Measurement, type TelemetryBatch } from "./contract"
 
 /** Soma dos agregados de teste (OPE-293). Contagens e faixas se somam; percentis e razões saem só do total somado. */
 
@@ -127,16 +127,37 @@ export interface LossSummary {
     discarded: TelemetryBatch["collection"]["discarded"]
     /** Lotes que faltam na sequência dos emissores, todos dentro da leitura. */
     missingBatches: number
-    /** Lotes que faltam num salto que atravessa o começo da leitura: não dá para dizer quantos são dela. */
+    /** Lotes que faltam num salto que atravessa o começo da leitura: não dá para dizer se são dela. */
     unplacedBatches: number
     /** Menor fração medida; `null` sem lotes. */
     sampling: number | null
 }
 
+/** Até onde vai, no máximo, a janela que começa em `from`: ela não atravessa a hora cheia. */
+const longestWindow = (from: number) => Math.min(from + TELEMETRY_LIMITS.windowMs, Number(hourOf(from)) + 3_600_000)
+
+/** O menor número de janelas contínuas que cobre o trecho. */
+function fewestWindows(from: number, to: number): number {
+    let count = 0
+    for (let at = from; at < to; at = longestWindow(at)) count += 1
+    return count
+}
+
+/**
+ * Dos lotes de um salto que atravessa `since`, quantos com certeza começaram a partir dele. As janelas de um emissor são contínuas: a
+ * última que começa antes de `since` tem um fim máximo, e o resto até `closedAt` só pode ser de lotes do período. `openedAt` é o fim do
+ * lote anterior; `null` = o emissor começou em algum momento do salto. Se os lotes que faltam não cobrem o salto, a coleta parou nele e
+ * nada se prova.
+ */
+function surelyWithin(missing: number, openedAt: number | null, since: number, closedAt: number): number {
+    if (openedAt !== null && fewestWindows(openedAt, closedAt) > missing) return 0
+    return Math.min(missing, fewestWindows(longestWindow(since - 1), closedAt))
+}
+
 /**
  * Lotes que faltam entre os recebidos. Um salto recente ainda pode se completar com um reenvio. O que falta foi medido entre o fim do
  * lote anterior (ou `born`, sem anterior) e o começo do lote que fecha o salto: se isso termina até `since`, é de antes da leitura; se
- * começa antes e termina depois, não há como repartir o salto.
+ * começa antes e termina depois, só conta o que com certeza é da leitura, e o resto fica sem lugar.
  */
 function missingOf(batches: readonly BatchReceipt[], now: number, born: number | null, since: number): Pick<LossSummary, "missingBatches" | "unplacedBatches"> {
     const emitters = new Map<string, BatchReceipt[]>()
@@ -147,7 +168,12 @@ function missingOf(batches: readonly BatchReceipt[], now: number, born: number |
         let previous = born === null ? sorted[0]!.sequence - 1 : 0
         let previousEnd = born ?? since
         for (const { sequence, from, to, at } of sorted) {
-            if (sequence > previous + 1 && Number(from) > since && now - Number(at) > TELEMETRY_LIMITS.reorderMs) missing[previousEnd >= since ? "missingBatches" : "unplacedBatches"] += sequence - previous - 1
+            const lost = sequence - previous - 1
+            if (lost > 0 && Number(from) > since && now - Number(at) > TELEMETRY_LIMITS.reorderMs) {
+                const within = previousEnd >= since ? lost : surelyWithin(lost, previous === 0 ? null : previousEnd, since, Number(from))
+                missing.missingBatches += within
+                missing.unplacedBatches += lost - within
+            }
             previous = sequence
             previousEnd = Number(to)
         }

@@ -98,6 +98,23 @@ describe('perdas', () => {
     expect(lossesOf(seen.slice(-2), NOW, Number(at(-60)), seen, since)).toMatchObject({ missingBatches: 0, unplacedBatches: unplaced })
   })
 
+  it.each<[string, number | null, number, number, number, number, number]>([
+    ['duas janelas inteiras cabem no período', 10, 25, 3, 12, 2, 1],
+    ['só cabe a janela que cruza a borda', 0, 15, 3, 12, 0, 3],
+    ['a janela da borda pode ir até o lote que fecha', 5, 17, 3, 12.5, 0, 3],
+    ['a hora cheia corta a janela da borda', 55, 62, 2, 58, 1, 1],
+    ['período que começa na hora cheia', 55, 63, 2, 60, 1, 1],
+    ['os lotes que faltam não cobrem o salto: a coleta parou', 10, 45, 1, 12, 0, 1],
+    ['emissor novo, que só pode ter começado no período', null, 45, 2, 12, 2, 0],
+    ['emissor novo, que pode ter começado antes', null, 25, 4, 12, 2, 2],
+  ])('salto na borda: %s', (_label, opened, closed, lost, start, missing, unplaced) => {
+    const born = Number(at(-120))
+    const time = (minutes: number) => at(minutes - 120)
+    const closing = receipt(lost + (opened === null ? 1 : 2), { from: time(closed), to: time(closed + 1) })
+    const seen = opened === null ? [closing] : [receipt(1, { from: time(opened - 1), to: time(opened) }), closing]
+    expect(lossesOf([closing], NOW, born, seen, Number(time(start)))).toMatchObject({ missingBatches: missing, unplacedBatches: unplaced })
+  })
+
   it('sem lote anterior, o que falta numa leitura desde a publicação é todo dela', () => {
     expect(lossesOf([receipt(6)], NOW, Number(at(-59)), [receipt(6)], Number(at(-60)))).toMatchObject({ missingBatches: 5, unplacedBatches: 0 })
   })
