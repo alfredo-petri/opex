@@ -541,6 +541,9 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   | `mcp:owner:tool:<nome>` | Uma ferramenta (lista explícita, fixa) |
   | `mcp:owner:destructive` | Entre as concedidas, as destrutivas e as que pedem confirmação por padrão |
 
+  - **Telemetria de teste** (`POST /api/v1/test-telemetry/batches`, OPE-293): documentada na especificação com o esquema `publicationToken`,
+    mas fora de `PUBLIC_TOKEN_ROUTES`. Usa a credencial da publicação, e nenhum token de sistema a abre, nem com `api:v1:*` (ver
+    `modules/epic-test-telemetry.md`).
   - Pelo menos um escopo por token (Zod `apiTokenScopesSchema`, o mesmo na API e no formulário);
     escopo `mcp:owner:*` exige `mcp:owner`; rota `api:v1:<recurso>` fora de `PUBLIC_TOKEN_ROUTES`,
     ferramenta ou grupo fora do catálogo → 400 `API_TOKEN_SCOPE_UNKNOWN` (`assertKnownScopes`).

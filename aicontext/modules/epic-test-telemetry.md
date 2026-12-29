@@ -164,3 +164,83 @@ São quatro erros: dimensão não declarada e com texto livre (`dimensions.user`
 (`buckets`) e soma das faixas diferente de `count` (`count`). Os campos `min` e `max` também são obrigatórios numa distribuição.
 
 Mudança incompatível cria a versão 2, e a 1 continua aceita durante a transição.
+
+## Publicações e credencial (`server/credential.ts`)
+
+- Cada tentativa de publicar com a coleta ligada cria um registro em `epic_test_publications`, com projeto, épico, commit,
+  entregas e só o **hash** da credencial. O valor sai uma vez, para o `.env` do ambiente, pela entrada padrão do SSH.
+- O `publicationId` do ambiente vale para todos os repositórios publicados juntos. Quem identifica a publicação de um repositório
+  aqui é o `_id` desse registro, um por tentativa.
+- A credencial só vale enquanto `EpicEnvironment.published.telemetry` apontar para o registro. A gravação que põe a versão no ar é a
+  mesma que troca a credencial: uma publicação que falha nunca desvia os dados da versão que continua no ar.
+- `publicationState` decide: no ar (aceita), em publicação (`PUBLICATION_PENDING`) ou fora (`PUBLICATION_ENDED`). `settlePublications` só
+  leva esse estado para os registros (início, fim e expiração) e pode rodar de novo a qualquer momento.
+- Retomada antes do build: tentativa e credencial novas. Depois do build: mantém a que já foi para a imagem ou para o container.
+- Encerrar o ambiente corta a recepção antes de derrubar os containers, mesmo que a parada no servidor falhe.
+- **Endereço de envio**: `APP_URL` ou `NEXT_PUBLIC_APP_URL`, desde que não seja `localhost`. Sem ele, a opção aparece bloqueada com o motivo.
+
+## Recepção (`server/ingest.ts`)
+
+Confere origem, credencial, publicação, limite por hora, tamanho, versão, esquema e janela antes de gravar. Chamada sem credencial
+válida não grava nada. A rota não aceita token de sistema, nem o de escopo `api:v1:*`.
+
+- `epic_test_telemetry_hours` guarda um documento por publicação e hora. A soma e o registro do lote entram na **mesma gravação**,
+  condicionada à revisão do documento: dois envios simultâneos não perdem nem repetem medição, sem transação.
+- Erro do banco responde 503, e o emissor reenvia o mesmo lote.
+- Os contadores de lotes aceitos, repetidos e recusados ficam na publicação. A última recusa guarda código, caminho e mensagem,
+  nunca o valor recebido.
+
+**Retenção**: 60 dias. Os resumos vencem por hora; a publicação, 60 dias depois de sair do ar. Os fatos citados numa análise ficam
+copiados nela.
+
+## Tela
+
+A revisão da publicação tem **Receber telemetria desta versão**, desligada na primeira vez e lembrada depois. Ela avisa quando o Compose
+não entrega as variáveis a nenhum serviço. Se a credencial for parar em `build.args` ou `NEXT_PUBLIC_*`, a coleta é bloqueada e a tentativa
+de publicar com ela falha antes do build. O bloco **Telemetria** do Ambiente de teste mostra a situação (`status.ts`):
+
+| Situação | Quando |
+|---|---|
+| Coleta desligada | A versão foi publicada sem telemetria ou alguém parou de receber |
+| Aguardando dados | No ar, sem nenhum lote |
+| Recebendo | Último lote há menos de 11 minutos, sem perdas |
+| Dados parciais | Houve perda ou menos de 90% das últimas 24 horas tiveram coleta |
+| Sem receber | Mais de 11 minutos sem lote, credencial vencida ou versão fora do ar |
+| Lotes recusados | A última chegada foi recusada, com o motivo |
+
+**Parar de receber** revoga a credencial na hora, sem derrubar o ambiente, e é auditado. Para voltar, atualize o ambiente.
+
+`epic-telemetry-updated` (`{ epicId, environmentId }`, `private-app`) avisa quando a situação muda e, sem mudança, no máximo uma vez por
+minuto.
+
+| Rota (só o dono) | Uso |
+|---|---|
+| `GET /api/epics/[id]/branches/[projectId]/environment/telemetry` | Situação da versão no ar |
+| `DELETE` na mesma rota | Para de receber (`publicationId` que a pessoa viu) |
+| `GET /api/epics/[id]/test-publications` | Publicações que entraram no ar, inclusive as encerradas |
+
+No Agente Opex, `get_epic_test_telemetry` só lê. `publish_epic_environment` aceita `telemetry` (projetos que recebem) e, sem ele, segue a
+última escolha.
+
+## Leitura e comparação
+
+- `server/read.ts` lê **uma** publicação já resolvida pelo servidor. Quem lê não escolhe projeto, ambiente nem outra publicação.
+- **Perdas** somam o que a aplicação descartou e os lotes que faltam na sequência. **Cobertura** é a parte do tempo no ar coberta por janelas
+  recebidas. A perda dos últimos lotes não deixa salto na sequência: aparece só como queda de cobertura.
+- **Percentis** saem das faixas somadas: p50 a partir de 20 medições e p95 a partir de 100. Acima da última faixa, só se conhece o mínimo.
+- **Comparação** (`compare.ts`): os valores de uma dimensão `comparable`, com operação, métrica, unidade, faixas e demais dimensões
+  iguais e 30 medições de cada lado. Totais são comparados por medição, porque os lados foram usados em quantidades diferentes. Sem
+  par válido, volta a lacuna com o motivo.
+
+## Limites conhecidos
+
+- O `.env` do ambiente fica na pasta do build. Projeto com `COPY . .` precisa de `.env` no `.dockerignore`; caso contrário a credencial
+  entra na imagem, como já aconteceria com as outras variáveis.
+- A prévia do Opex não publica ambientes de teste: o caminho completo só pode ser conferido com o Opex em produção.
+- O aceite integrado depende de o Dndicas enviar os lotes (DND-207).
+
+## Testes
+
+`__tests__/features/epics/`: `test-telemetry-contract` (exemplos e limites), `-merge` (soma, percentis, comparação e perdas), `-ingest`
+(rota real: reenvio, conflito, corrida e falha do banco), `-publication` (credencial saindo do `.env`, troca de versão, falha, retomada e
+encerramento) e `-screen`. A análise é coberta por `test-origin*` em `__tests__/features/prognostic-agent/`.

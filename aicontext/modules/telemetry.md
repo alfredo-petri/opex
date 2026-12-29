@@ -221,6 +221,8 @@ Tempo real em `private-app`: `telemetry-updated` (`{ environment }`, a cada grav
 - Bloqueador de anúncios pode impedir o Umami sem afetar as outras fontes.
 - Uso da branch de integração: `epics.integration.first_merge` com `ok` ÷ `epics.integration.configure` com `ok` mostra quantas
   configurações chegaram a receber uma entrega. `configure` também conta trocas e remoções, então a razão é uma aproximação.
+- Os ambientes de teste de épicos não usam este caminho: a aplicação envia agregados por publicação (`epic-test-telemetry.md`). A rota
+  de recepção é medida aqui como qualquer chamada HTTP, sem operação própria no catálogo.
 - O grafo de épicos mantém a coleta própria (`epic_graph_metrics`, ver `epics.md`) e usa daqui só o ambiente e a versão.
 
 ## Testes
