@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DistributionMeasurement, Measurement } from '@/features/epics/telemetry/contract'
-import { addMeasurement, collapse, coverageOf, EMPTY_CATALOG, extendCatalog, lossesOf, mergeSeries, statsOfMeasurement, type BatchReceipt } from '@/features/epics/telemetry/merge'
+import { addMeasurement, collapse, coverageOf, EMPTY_CATALOG, extendCatalog, hasLosses, lossesOf, mergeSeries, statsOfMeasurement, type BatchReceipt } from '@/features/epics/telemetry/merge'
 import { SILENT_AFTER_MS, telemetryStatus, type TelemetryFacts } from '@/features/epics/telemetry/status'
 
 /** Soma, perdas, cobertura e situação da telemetria de teste (OPE-293). */
@@ -99,20 +99,34 @@ describe('perdas', () => {
   })
 
   it.each<[string, number | null, number, number, number, number, number]>([
-    ['duas janelas inteiras cabem no período', 10, 25, 3, 12, 2, 1],
+    ['duas janelas inteiras cabem no período', 10, 25, 3, 12, 2, 3],
     ['só cabe a janela que cruza a borda', 0, 15, 3, 12, 0, 3],
     ['a janela da borda pode ir até o lote que fecha', 5, 17, 3, 12.5, 0, 3],
-    ['a hora cheia corta a janela da borda', 55, 62, 2, 58, 1, 1],
-    ['período que começa na hora cheia', 55, 63, 2, 60, 1, 1],
+    ['a hora cheia corta a janela da borda', 55, 62, 2, 58, 1, 2],
+    ['período que começa na hora cheia', 55, 63, 2, 60, 1, 2],
     ['os lotes que faltam não cobrem o salto: a coleta parou', 10, 45, 1, 12, 0, 1],
-    ['emissor novo, que só pode ter começado no período', null, 45, 2, 12, 2, 0],
-    ['emissor novo, que pode ter começado antes', null, 25, 4, 12, 2, 2],
-  ])('salto na borda: %s', (_label, opened, closed, lost, start, missing, unplaced) => {
+    ['emissor novo, que só pode ter começado no período', null, 45, 2, 12, 2, 2],
+    ['emissor novo, que pode ter começado antes', null, 25, 4, 12, 2, 4],
+  ])('salto na borda: %s', (_label, opened, closed, lost, start, within, unplaced) => {
     const born = Number(at(-120))
     const time = (minutes: number) => at(minutes - 120)
     const closing = receipt(lost + (opened === null ? 1 : 2), { from: time(closed), to: time(closed + 1) })
     const seen = opened === null ? [closing] : [receipt(1, { from: time(opened - 1), to: time(opened) }), closing]
-    expect(lossesOf([closing], NOW, born, seen, Number(time(start)))).toMatchObject({ missingBatches: missing, unplacedBatches: unplaced })
+    expect(lossesOf([closing], NOW, born, seen, Number(time(start)))).toMatchObject({ missingBatches: 0, unplacedBatches: unplaced, unplacedWithin: within })
+  })
+
+  it('uma pausa depois de lotes curtos deixa o mesmo salto da coleta contínua: nenhuma perda é confirmada', () => {
+    const time = (minutes: number) => at(minutes - 120)
+    // Nos dois casos só chegam o lote 1 e o 5; a versão entra no ar aos 12 minutos.
+    const timeline = (lost: [number, number][]) => [[5, 10], ...lost, [25, 30]].map(([from, to], index) => receipt(index + 1, { from: time(from!), to: time(to!) }))
+    const losses = (sent: BatchReceipt[]) => {
+      const seen = sent.filter(({ sequence }) => sequence === 1 || sequence === 5)
+      return lossesOf(seen.slice(1), NOW, Number(at(-120)), seen, Number(time(12)))
+    }
+    const paused = losses(timeline([[10, 11], [11, 11.5], [11.5, 12]]))
+    expect(paused).toEqual(losses(timeline([[10, 15], [15, 20], [20, 25]])))
+    expect(paused).toMatchObject({ missingBatches: 0, unplacedBatches: 3 })
+    expect(hasLosses(paused)).toBe(false)
   })
 
   it('sem lote anterior, o que falta numa leitura desde a publicação é todo dela', () => {

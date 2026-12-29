@@ -129,6 +129,8 @@ export interface LossSummary {
     missingBatches: number
     /** Lotes que faltam num salto que atravessa o começo da leitura: não dá para dizer se são dela. */
     unplacedBatches: number
+    /** Dos `unplacedBatches`, quantos seriam no mínimo da leitura se a coleta não parou no salto. Orienta quem lê, mas não comprova perda. */
+    unplacedWithin: number
     /** Menor fração medida; `null` sem lotes. */
     sampling: number | null
 }
@@ -144,12 +146,12 @@ function fewestWindows(from: number, to: number): number {
 }
 
 /**
- * Dos lotes de um salto que atravessa `since`, quantos com certeza começaram a partir dele. As janelas de um emissor são contínuas: a
- * última que começa antes de `since` tem um fim máximo, e o resto até `closedAt` só pode ser de lotes do período. `openedAt` é o fim do
- * lote anterior; `null` = o emissor começou em algum momento do salto. Se os lotes que faltam não cobrem o salto, a coleta parou nele e
- * nada se prova.
+ * Dos lotes de um salto que atravessa `since`, quantos começaram no mínimo a partir dele, se as janelas foram contínuas: a última que
+ * começa antes de `since` tem um fim máximo, e o resto até `closedAt` só pode ser de lotes do período. `openedAt` é o fim do lote anterior;
+ * `null` = o emissor começou em algum momento do salto. Se os lotes que faltam não cobrem o salto, a coleta parou nele e não há mínimo.
+ * A continuidade não se comprova pelos lotes recebidos: uma pausa depois de lotes curtos deixa o mesmo salto.
  */
-function surelyWithin(missing: number, openedAt: number | null, since: number, closedAt: number): number {
+function withinIfContinuous(missing: number, openedAt: number | null, since: number, closedAt: number): number {
     if (openedAt !== null && fewestWindows(openedAt, closedAt) > missing) return 0
     return Math.min(missing, fewestWindows(longestWindow(since - 1), closedAt))
 }
@@ -157,12 +159,12 @@ function surelyWithin(missing: number, openedAt: number | null, since: number, c
 /**
  * Lotes que faltam entre os recebidos. Um salto recente ainda pode se completar com um reenvio. O que falta foi medido entre o fim do
  * lote anterior (ou `born`, sem anterior) e o começo do lote que fecha o salto: se isso termina até `since`, é de antes da leitura; se
- * começa antes e termina depois, só conta o que com certeza é da leitura, e o resto fica sem lugar.
+ * começa antes e termina depois, os lotes ficam sem lugar, e nenhum conta como perda da leitura.
  */
-function missingOf(batches: readonly BatchReceipt[], now: number, born: number | null, since: number): Pick<LossSummary, "missingBatches" | "unplacedBatches"> {
+function missingOf(batches: readonly BatchReceipt[], now: number, born: number | null, since: number): Pick<LossSummary, "missingBatches" | "unplacedBatches" | "unplacedWithin"> {
     const emitters = new Map<string, BatchReceipt[]>()
     for (const item of batches) emitters.set(item.emitter, [...(emitters.get(item.emitter) ?? []), item])
-    const missing = { missingBatches: 0, unplacedBatches: 0 }
+    const missing = { missingBatches: 0, unplacedBatches: 0, unplacedWithin: 0 }
     for (const list of emitters.values()) {
         const sorted = list.sort((a, b) => a.sequence - b.sequence)
         let previous = born === null ? sorted[0]!.sequence - 1 : 0
@@ -170,9 +172,11 @@ function missingOf(batches: readonly BatchReceipt[], now: number, born: number |
         for (const { sequence, from, to, at } of sorted) {
             const lost = sequence - previous - 1
             if (lost > 0 && Number(from) > since && now - Number(at) > TELEMETRY_LIMITS.reorderMs) {
-                const within = previousEnd >= since ? lost : surelyWithin(lost, previous === 0 ? null : previousEnd, since, Number(from))
-                missing.missingBatches += within
-                missing.unplacedBatches += lost - within
+                if (previousEnd >= since) missing.missingBatches += lost
+                else {
+                    missing.unplacedBatches += lost
+                    missing.unplacedWithin += withinIfContinuous(lost, previous === 0 ? null : previousEnd, since, Number(from))
+                }
             }
             previous = sequence
             previousEnd = Number(to)

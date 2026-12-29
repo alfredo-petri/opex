@@ -273,9 +273,10 @@ describe("motor Opex", () => {
     })
 
     it.each([
-        ["17:00", [1, 5, 6], 2, 0, "3 lotes não chegaram em torno do começo do período"],
-        ["12:00", [1, 2, 6], 1, 2, "1 lote não chegou em torno do começo do período"],
-        ["12:00", [1, 4, 6], 2, 1, "2 lotes não chegaram em torno do começo do período"],
+        ["17:00", [1, 5, 6], 2, 0, "3 lotes não chegaram em torno do começo do período: não dá para dizer quantos eram dele."],
+        // Pode ter havido uma pausa: o mínimo que caberia no período é só uma condição.
+        ["12:00", [1, 2, 6], 1, 0, "3 lotes não chegaram em torno do começo do período: não dá para dizer quantos eram dele. Se a coleta não parou, pelo menos 2 eram."],
+        ["12:00", [1, 4, 6], 2, 1, "2 lotes não chegaram em torno do começo do período: não dá para dizer quantos eram dele."],
     ])("salto que cruza a entrada no ar às %s, com os lotes %j, não é somado inteiro", async (start, sequences, batches, missing, gap) => {
         await activate(new Date(at(start)))
         vi.setSystemTime(new Date(at("30:00")))
@@ -285,7 +286,7 @@ describe("motor Opex", () => {
         await settled(id)
         const { testData } = await getRun(id)
         expect(testData).toMatchObject({ batches, losses: { missingBatches: missing } })
-        expect(testData!.gaps.join(" ")).toContain(gap)
+        expect(testData!.gaps).toContain(gap)
     })
 
     it("a ferramenta recusa outra publicação e outro projeto", async () => {

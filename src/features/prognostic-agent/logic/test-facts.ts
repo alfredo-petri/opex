@@ -34,6 +34,11 @@ export function coverageDto({ ratio }: CoverageSummary): CoverageDto {
 /** A maior amostra da operação: as métricas dela medem as mesmas execuções. */
 const countOf = (series: readonly Measurement[], operation: string) => collapse(series).reduce((max, item) => (item.operation === operation && item.kind === "distribution" ? Math.max(max, item.count) : max), 0)
 
+function unplacedGap({ unplacedBatches: lost, unplacedWithin: within }: TestReading["losses"]): string {
+    if (lost === 1) return `1 lote não chegou em torno do começo do período: não dá para dizer se era dele.${within > 0 ? " Se a coleta não parou, era." : ""}`
+    return `${lost} lotes não chegaram em torno do começo do período: não dá para dizer quantos eram dele.${within > 0 ? ` Se a coleta não parou, pelo menos ${within} ${within === 1 ? "era" : "eram"}.` : ""}`
+}
+
 function lossGaps({ coverage, losses, cut }: TestReading): string[] {
     const gaps: string[] = []
     if (cut > 0) gaps.push(cut === 1 ? "1 lote cruza o começo ou o fim do período e ficou de fora." : `${cut} lotes cruzam o começo ou o fim do período e ficaram de fora.`)
@@ -41,7 +46,7 @@ function lossGaps({ coverage, losses, cut }: TestReading): string[] {
     for (const { from, to } of coverage.holes.slice(0, 5)) gaps.push(`Sem coleta de ${formatMoment(from)} a ${formatMoment(to)}.`)
     if (coverage.holes.length > 5) gaps.push(`Há mais ${coverage.holes.length - 5} trechos sem coleta.`)
     if (losses.missingBatches > 0) gaps.push(`${losses.missingBatches} ${losses.missingBatches === 1 ? "lote não chegou" : "lotes não chegaram"}.`)
-    if (losses.unplacedBatches > 0) gaps.push(losses.unplacedBatches === 1 ? "1 lote não chegou em torno do começo do período: não dá para dizer se era dele." : `${losses.unplacedBatches} lotes não chegaram em torno do começo do período: não dá para dizer quantos eram dele.`)
+    if (losses.unplacedBatches > 0) gaps.push(unplacedGap(losses))
     const discarded = discardedCount(losses)
     if (discarded > 0) gaps.push(`A aplicação descartou ${discarded} ${discarded === 1 ? "medição" : "medições"} antes do envio.`)
     if (losses.sampling !== null && losses.sampling < 1) gaps.push(`A aplicação mediu só ${percent(losses.sampling)} das execuções.`)
