@@ -69,7 +69,7 @@ export async function readPublication(publication: Publication, period: { from: 
         series,
         catalog: publication.catalog,
         batches: batches.length,
-        losses: lossesOf(batches, Number(now), fromStart, seen, bounds.from),
+        losses: lossesOf(batches, Number(now), fromStart ? born : null, seen, bounds.from),
         coverage: coverageOf(batches, first, collectionEnd(batches, last, SILENT_AFTER_MS)),
         cut,
     }

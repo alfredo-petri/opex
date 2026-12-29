@@ -244,7 +244,9 @@ No Agente Opex, `get_epic_test_telemetry` só lê. `publish_epic_environment` ac
 - **Período**: só entram os lotes com a janela inteira nele. A hora que ele corta é somada de novo, lote a lote, e os lotes que cruzam uma
   borda ficam de fora e aparecem como lacuna antes do disparo. Vale também quando ele começa na entrada no ar ou termina no encerramento: o
   que a versão mediu antes de passar no teste de saúde não entra na análise. Os lotes de antes só dizem até onde a
-  sequência já tinha chegado: o que se perdeu na preparação não conta como perda do período.
+  sequência já tinha chegado: o que se perdeu na preparação não conta como perda do período. Se o salto atravessa o começo do período (o
+  lote anterior terminou antes dele e o que fecha o salto começou depois), não há como repartir os números que faltam: eles não entram em
+  "lotes perdidos" (`missingBatches`) e viram uma lacuna à parte (`unplacedBatches`).
 - **Perdas** somam o que a aplicação descartou e os lotes que faltam na sequência. **Cobertura** é a parte do tempo no ar coberta por janelas
   recebidas. A perda dos últimos lotes não deixa salto na sequência: aparece só como queda de cobertura.
 - **Percentis** saem das faixas somadas: p50 a partir de 20 medições e p95 a partir de 100. Acima da última faixa, só se conhece o mínimo.

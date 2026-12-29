@@ -271,6 +271,21 @@ describe("motor Opex", () => {
         expect(JSON.stringify(testData!.gaps).includes("1 lote não chegou")).toBe(missing === 1)
     })
 
+    it.each([
+        ["12:00", [1, 5, 6], 2, 0, "3 lotes não chegaram em torno do começo do período"],
+        ["12:00", [1, 4, 6], 2, 1, "2 lotes não chegaram em torno do começo do período"],
+    ])("salto que cruza a entrada no ar às %s, com os lotes %j, não é somado inteiro", async (start, sequences, batches, missing, gap) => {
+        await activate(new Date(at(start)))
+        vi.setSystemTime(new Date(at("30:00")))
+        for (const sequence of sequences) await send(sequence, "rust", 7, 5)
+        vi.setSystemTime(new Date(at("45:00")))
+        const { id } = await startRun(request({ period: undefined, from: at(start), to: at("30:00") }), owner)
+        await settled(id)
+        const { testData } = await getRun(id)
+        expect(testData).toMatchObject({ batches, losses: { missingBatches: missing } })
+        expect(testData!.gaps.join(" ")).toContain(gap)
+    })
+
     it("a ferramenta recusa outra publicação e outro projeto", async () => {
         await send(1, "rust", 7)
         await send(2, "ts", 14)

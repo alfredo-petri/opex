@@ -56,6 +56,7 @@ describe('situação da telemetria', () => {
     ['waiting', { lastReceivedAt: null }, /Abra o ambiente e use o produto/],
     ['receiving', {}, /1\.200 medições, 97% do período com coleta/],
     ['partial', { losses: { ...telemetry().losses, missingBatches: 2 } }, /Perdas: 2 lotes não chegaram/],
+    ['receiving', { losses: { ...telemetry().losses, unplacedBatches: 3 } }, /Perdas: 3 lotes não chegaram em torno do começo do período/],
     ['silent', {}, /Confira se o ambiente responde/],
     ['refused', { refusal: { code: 'INVALID_BATCH', path: 'measurements.0.count', message: 'A soma das faixas difere de count', at: AT } }, /A soma das faixas difere de count/],
     ['off', { revocable: false }, /Receber telemetria desta versão/],

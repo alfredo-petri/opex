@@ -75,7 +75,7 @@ describe('perdas', () => {
   })
 
   it('numa leitura parcial, o começo da sequência não é perda', () => {
-    expect(lossesOf([receipt(40), receipt(41)], NOW, false).missingBatches).toBe(0)
+    expect(lossesOf([receipt(40), receipt(41)], NOW, null).missingBatches).toBe(0)
   })
 
   it.each([
@@ -86,7 +86,20 @@ describe('perdas', () => {
   ])('salto %s', (_label, sequences, first, missing) => {
     const seen = sequences.map((sequence) => receipt(sequence))
     const since = Number(receipt(first).from)
-    expect(lossesOf(seen.filter(({ from }) => Number(from) >= since), NOW, true, seen, since).missingBatches).toBe(missing)
+    expect(lossesOf(seen.filter(({ from }) => Number(from) >= since), NOW, Number(at(-60)), seen, since)).toMatchObject({ missingBatches: missing, unplacedBatches: 0 })
+  })
+
+  it.each([
+    ['atravessa o começo da leitura', [1, 6, 7], 4.5, 4],
+    ['fecha a sequência que nunca começou', [6, 7], 4.5, 5],
+  ])('salto que %s não é somado, só avisado', (_label, sequences, start, unplaced) => {
+    const seen = sequences.map((sequence) => receipt(sequence))
+    const since = Number(at(-60 + start))
+    expect(lossesOf(seen.slice(-2), NOW, Number(at(-60)), seen, since)).toMatchObject({ missingBatches: 0, unplacedBatches: unplaced })
+  })
+
+  it('sem lote anterior, o que falta numa leitura desde a publicação é todo dela', () => {
+    expect(lossesOf([receipt(6)], NOW, Number(at(-59)), [receipt(6)], Number(at(-60)))).toMatchObject({ missingBatches: 5, unplacedBatches: 0 })
   })
 })
 

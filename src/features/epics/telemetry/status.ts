@@ -49,9 +49,10 @@ export function telemetryStatus(facts: TelemetryFacts | null, now: number): { st
 const plural = (value: number, one: string, many: string) => `${new Intl.NumberFormat("pt-BR").format(value)} ${value === 1 ? one : many}`
 
 /** O que se perdeu e onde; `null` sem perdas. */
-export function describeLosses({ discarded, missingBatches }: Pick<LossSummary, "discarded" | "missingBatches">): string | null {
+export function describeLosses({ discarded, missingBatches, unplacedBatches }: Pick<LossSummary, "discarded" | "missingBatches" | "unplacedBatches">): string | null {
     const parts = [
         missingBatches && plural(missingBatches, "lote não chegou", "lotes não chegaram"),
+        unplacedBatches && `${plural(unplacedBatches, "lote não chegou", "lotes não chegaram")} em torno do começo do período`,
         discarded.transport && `${plural(discarded.transport, "medição perdida", "medições perdidas")} no envio`,
         discarded.invalid && plural(discarded.invalid, "medição inválida", "medições inválidas"),
         discarded.limit && `${plural(discarded.limit, "medição", "medições")} acima do limite`,

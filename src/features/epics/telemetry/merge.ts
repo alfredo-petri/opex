@@ -125,41 +125,46 @@ export interface LossSummary {
     /** Medições que a aplicação recebeu. */
     received: number
     discarded: TelemetryBatch["collection"]["discarded"]
-    /** Lotes que faltam na sequência dos emissores. */
+    /** Lotes que faltam na sequência dos emissores, todos dentro da leitura. */
     missingBatches: number
+    /** Lotes que faltam num salto que atravessa o começo da leitura: não dá para dizer quantos são dela. */
+    unplacedBatches: number
     /** Menor fração medida; `null` sem lotes. */
     sampling: number | null
 }
 
 /**
- * Lotes que faltam entre os recebidos. Um salto recente ainda pode se completar com um reenvio. O salto que termina num lote iniciado
- * até `since` aconteceu antes da leitura: só diz até onde a sequência já tinha chegado.
+ * Lotes que faltam entre os recebidos. Um salto recente ainda pode se completar com um reenvio. O que falta foi medido entre o fim do
+ * lote anterior (ou `born`, sem anterior) e o começo do lote que fecha o salto: se isso termina até `since`, é de antes da leitura; se
+ * começa antes e termina depois, não há como repartir o salto.
  */
-function missingBatches(batches: readonly BatchReceipt[], now: number, fromStart: boolean, since: number): number {
+function missingOf(batches: readonly BatchReceipt[], now: number, born: number | null, since: number): Pick<LossSummary, "missingBatches" | "unplacedBatches"> {
     const emitters = new Map<string, BatchReceipt[]>()
     for (const item of batches) emitters.set(item.emitter, [...(emitters.get(item.emitter) ?? []), item])
-    let missing = 0
+    const missing = { missingBatches: 0, unplacedBatches: 0 }
     for (const list of emitters.values()) {
         const sorted = list.sort((a, b) => a.sequence - b.sequence)
-        let previous = fromStart ? 0 : sorted[0]!.sequence - 1
-        for (const { sequence, from, at } of sorted) {
-            if (sequence > previous + 1 && Number(from) > since && now - Number(at) > TELEMETRY_LIMITS.reorderMs) missing += sequence - previous - 1
-            previous = Math.max(previous, sequence)
+        let previous = born === null ? sorted[0]!.sequence - 1 : 0
+        let previousEnd = born ?? since
+        for (const { sequence, from, to, at } of sorted) {
+            if (sequence > previous + 1 && Number(from) > since && now - Number(at) > TELEMETRY_LIMITS.reorderMs) missing[previousEnd >= since ? "missingBatches" : "unplacedBatches"] += sequence - previous - 1
+            previous = sequence
+            previousEnd = Number(to)
         }
     }
     return missing
 }
 
 /**
- * `fromStart`: a leitura começa com a publicação, e a sequência de cada emissor, em 1. `seen` inclui os lotes que chegaram e ficaram fora
- * da leitura, que começa em `since`.
+ * `born`: quando a publicação começou, se a leitura alcança o começo dela e a sequência de cada emissor parte de 1; `null` se não alcança.
+ * `seen` inclui os lotes que chegaram e ficaram fora da leitura, que começa em `since`.
  */
-export function lossesOf(batches: readonly BatchReceipt[], now: number, fromStart = true, seen = batches, since = Number.NEGATIVE_INFINITY): LossSummary {
+export function lossesOf(batches: readonly BatchReceipt[], now: number, born: number | null = Number.NEGATIVE_INFINITY, seen = batches, since = Number.NEGATIVE_INFINITY): LossSummary {
     const total = (pick: (item: BatchReceipt) => number) => batches.reduce((sum, item) => sum + pick(item), 0)
     return {
         received: total((item) => item.received),
         discarded: { invalid: total((item) => item.discarded.invalid), limit: total((item) => item.discarded.limit), expired: total((item) => item.discarded.expired), transport: total((item) => item.discarded.transport) },
-        missingBatches: missingBatches(seen, now, fromStart, since),
+        ...missingOf(seen, now, born, since),
         sampling: batches.length ? Math.min(...batches.map((item) => item.sampling)) : null,
     }
 }
