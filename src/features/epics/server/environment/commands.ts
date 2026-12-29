@@ -133,6 +133,23 @@ export const reviewConfigCommand = (plan: EnvironmentPlan, sha: string) =>
 export const worktreeConfigCommand = (plan: EnvironmentPlan) =>
     `( cd ${shellQuote(plan.worktreePath)} && ${withEnvFile('[ -n "$(git ls-files -- .env)" ]', plan)} )`
 
+/** O `.env` completo e o do build de uma tentativa com telemetria, fora da pasta que o build copia. */
+const envCopies = (secretDir: string, attempt: string) => ({ full: shellQuote(`${secretDir}/env-${attempt}`), build: shellQuote(`${secretDir}/env-${attempt}.build`) })
+
+/**
+ * Tira a credencial da telemetria da pasta antes do build (OPE-293): um `COPY . .` levaria o `.env` para a imagem, e ignorá-lo no Git
+ * não o tira do contexto do Docker. A entrada padrão traz o `.env` sem as variáveis da telemetria.
+ */
+export function withholdTelemetryCommand(plan: Pick<EnvironmentPlan, "worktreePath">, secretDir: string, attempt: string): string {
+    const { full, build } = envCopies(secretDir, attempt)
+    return `( umask 077 && mkdir -p ${shellQuote(secretDir)} && cd ${shellQuote(plan.worktreePath)} && mv -fT -- .env ${full} && ${WRITE_ENV} && cp -fT -- .env ${build} )`
+}
+
+export const dropEnvCopiesCommand = (secretDir: string, attempt: string) => {
+    const { full, build } = envCopies(secretDir, attempt)
+    return `rm -f ${full} ${build}`
+}
+
 export interface ConfigRead {
     dir: string
     envFile: "written" | keyof typeof ENV_FILE_PROBLEM
@@ -205,12 +222,17 @@ export function parseConfigOutput(output: string): ConfigRead {
     }
 }
 
-/** Constrói tudo antes de trocar o container: a falha do build deixa a versão no ar como está. */
-export function localBuildCommand(plan: EnvironmentPlan): { command: string; run: string } {
+/**
+ * Constrói tudo antes de trocar o container: a falha do build deixa a versão no ar como está. Com `withheld`, o build vê o `.env` sem
+ * a credencial da telemetria, e o completo só volta para subir o serviço.
+ */
+export function localBuildCommand(plan: EnvironmentPlan, withheld: { secretDir: string; attempt: string } | null = null): { command: string; run: string } {
     const builder = plan.dockerBuilder ? `BUILDX_BUILDER=${shellQuote(plan.dockerBuilder)} ` : ""
     const build = `${builder}${compose(plan, `build${servicesArg(plan)}`)}`
     const up = compose(plan, `up -d --no-build${servicesArg(plan)}`)
-    return { command: `${build} && ${up}`, run: `cd ${shellQuote(plan.worktreePath)} && BUILDKIT_PROGRESS=plain ${build} && ${up}` }
+    const copies = withheld && envCopies(withheld.secretDir, withheld.attempt)
+    const place = (copy: string | undefined) => (copy ? `cp -fT -- ${copy} .env && ` : "")
+    return { command: `${build} && ${up}`, run: `cd ${shellQuote(plan.worktreePath)} && ${place(copies?.build)}BUILDKIT_PROGRESS=plain ${build} && ${place(copies?.full)}${up}` }
 }
 
 /** O job destacado do SSH não passa pelo perfil da conta, onde o Node costuma entrar no PATH (nvm). */

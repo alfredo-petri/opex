@@ -121,13 +121,13 @@ export const epicBranchReadTools = [
         group: "epics",
         label: "Telemetria do ambiente de teste do épico",
         risk: "read",
-        description: "Situação da telemetria da versão no ar no ambiente de teste do épico: se está recebendo, último envio, volume, cobertura, perdas e última recusa. Também lista as publicações que receberam dados e podem ser analisadas pelo Agente Prognóstico.",
-        input: z.object({ epic: epicRef, projectId: projectRef }),
-        execute: async ({ epic, projectId }) => {
+        description: "Situação da telemetria da versão no ar no ambiente de teste do épico: se está recebendo, último envio, volume, cobertura, perdas e última recusa. Também lista as publicações que podem ser analisadas pelo Agente Prognóstico, da mais nova para a mais antiga; com hasMore, use search (commit, branch ou entrega) para achar as outras.",
+        input: z.object({ epic: epicRef, projectId: projectRef, search: z.string().trim().max(200).optional() }),
+        execute: async ({ epic, projectId, search }) => {
             const { getEnvironmentTelemetry, listTestPublications } = await import("@/features/epics/telemetry/server/view")
             const epicId = await epicIdOf(epic)
-            const [{ publicationId: _id, ...current }, publications] = await Promise.all([getEnvironmentTelemetry(epicId, projectId), listTestPublications(epicId)])
-            return { current, publications: publications.filter((item) => item.projectId === projectId).map(({ id, sha, activatedAt, endedAt, batches }) => ({ id, commit: short(sha), activatedAt, endedAt, batches })) }
+            const [{ publicationId: _id, ...current }, { publications, truncated }] = await Promise.all([getEnvironmentTelemetry(epicId, projectId), listTestPublications(epicId, { projectId, q: search })])
+            return { current, publications: publications.map(({ id, sha, activatedAt, endedAt, batches }) => ({ id, commit: short(sha), activatedAt, endedAt, batches })), hasMore: truncated }
         },
     }),
     defineTool({

@@ -18,7 +18,8 @@ import type { HostRunner } from "@/features/local-docker/server/shell"
 import type { IEpicEnvironment } from "@/lib/db/models/EpicBranches"
 import { checkIsolation, composeEnvs, databasesOf, ENV_FILE_PROBLEM, type IsolationConfig, type IsolationReport, type ProductionContainer } from "../../branches/isolation"
 import { BRANCHES_ERROR, environmentBranch, environmentKey } from "../../branches/rules"
-import { ENV_SECRET, ENV_SECRET_MAX, environmentSecret, fillVariables, parseConfigOutput, reviewConfigCommand, worktreeConfigCommand, type EnvironmentPlan } from "./commands"
+import { ENV_SECRET, ENV_SECRET_MAX, environmentSecret, fillVariables, parseConfigOutput, reviewConfigCommand, withholdTelemetryCommand, worktreeConfigCommand, type EnvironmentPlan } from "./commands"
+import { remoteStateDir } from "./state"
 import { telemetryDelivery, type EnvVariable, type TelemetryDelivery } from "../../telemetry/delivery"
 import { decryptVariables } from "./variables"
 
@@ -203,5 +204,12 @@ export async function inspectIsolation(env: Pick<IEpicEnvironment, "projectId" |
         noDatabase: env.noDatabase,
         noProduction: env.noProduction,
     })
-    return { ...report, blockers: [...report.blockers, ...production.blockers], telemetry: telemetryDelivery(read.config, telemetry) }
+    return { ...report, blockers: [...report.blockers, ...production.blockers], telemetry: telemetryDelivery(read.config, telemetry, remoteStateDir(context.config, plan.composeProject)) }
+}
+
+/** Troca o `.env` da pasta pelo que o build pode ver, sem a credencial da telemetria; o completo espera fora dela. */
+export async function withholdTelemetry(env: Pick<IEpicEnvironment, "variables">, plan: EnvironmentPlan, context: HostContext, attempt: string, run: HostRunner): Promise<void> {
+    const secret = environmentSecret(fillVariables(decryptVariables(env), plan.previewHost, plan.port))
+    const result = await run(withholdTelemetryCommand(plan, remoteStateDir(context.config, plan.composeProject), attempt), READ_TIMEOUT_MS, { secretEnv: { [ENV_SECRET]: secret }, quiet: true, redactedAs: "separar a credencial da telemetria do build" })
+    if (result.exitCode !== 0) throw new DomainError(502, "Não foi possível tirar a credencial da telemetria da pasta do build. Tente de novo.", BRANCHES_ERROR.blocked)
 }

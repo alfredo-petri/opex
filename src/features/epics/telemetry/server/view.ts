@@ -3,10 +3,11 @@ import { dbConnect } from "@/lib/db"
 import { EpicEnvironment } from "@/lib/db/models/EpicBranches"
 import { EpicTestPublication, type IEpicTestPublication } from "@/lib/db/models/EpicTelemetry"
 import { Project } from "@/lib/db/models/Project"
+import { escapeRegex } from "@/lib/list/query"
 import { BRANCHES_ERROR } from "../../branches/rules"
 import { EMPTY_CATALOG, lossesOf } from "../merge"
 import { telemetryStatus } from "../status"
-import type { EnvironmentTelemetryDto, TestPublicationDto } from "../types"
+import type { EnvironmentTelemetryDto, TestPublicationDto, TestPublicationListDto } from "../types"
 import { publicationState } from "./credential"
 import { readPublication } from "./read"
 
@@ -42,6 +43,7 @@ export async function getEnvironmentTelemetry(epicId: string, projectId: string,
             ended: publication.endedAt !== null,
             expired: new Date(publication.credentialExpiresAt) <= now,
             live,
+            activatedAt: publication.activatedAt && Number(publication.activatedAt),
             lastReceivedAt: publication.lastReceivedAt && Number(publication.lastReceivedAt),
             lastRefusedAt: publication.lastRefusedAt && Number(publication.lastRefusedAt),
             losses: reading.losses,
@@ -86,10 +88,26 @@ async function withNames(publications: IEpicTestPublication[]): Promise<TestPubl
     return publications.map((item) => toPublicationDto(item, names.get(item.projectId) ?? item.repo))
 }
 
-/** Publicações do épico que entraram no ar, da mais nova para a mais antiga. */
-export async function listTestPublications(epicId: string): Promise<TestPublicationDto[]> {
+const PAGE = 50
+
+/**
+ * Publicações do épico que entraram no ar, da mais nova para a mais antiga. A busca vale para todas as guardadas, não só para as
+ * desta página: cada palavra precisa estar no projeto, no commit, na branch ou no código de uma entrega.
+ */
+export async function listTestPublications(epicId: string, { q = "", projectId }: { q?: string; projectId?: string } = {}): Promise<TestPublicationListDto> {
     await dbConnect()
-    return withNames(await EpicTestPublication.find({ epicId, activatedAt: { $ne: null } }).sort({ activatedAt: -1 }).limit(100).lean())
+    const scope = { epicId, activatedAt: { $ne: null }, ...(projectId ? { projectId } : {}) }
+    const words = q.trim().slice(0, 200).split(/[\s·]+/).filter(Boolean)
+    const projects = words.length ? await Project.find({ _id: { $in: await EpicTestPublication.distinct("projectId", scope) } }).select({ name: 1 }).lean() : []
+    const matching = words.map((word) => {
+        const pattern = new RegExp(escapeRegex(word), "i")
+        return { $or: [{ sha: pattern }, { branch: pattern }, { repo: pattern }, { "deliveries.code": pattern }, { projectId: { $in: projects.filter(({ name }) => pattern.test(name)).map(({ _id }) => String(_id)) } }] }
+    })
+    const found = await EpicTestPublication.find({ ...scope, ...(matching.length ? { $and: matching } : {}) })
+        .sort({ activatedAt: -1 })
+        .limit(PAGE + 1)
+        .lean()
+    return { publications: await withNames(found.slice(0, PAGE)), truncated: found.length > PAGE }
 }
 
 /** Uma publicação deste épico; `null` = não existe mais, é de outro épico ou nunca entrou no ar. */

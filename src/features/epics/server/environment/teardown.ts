@@ -72,6 +72,8 @@ async function teardown(id: string, own: Ownership): Promise<void> {
         await publishEnvironmentUpdated({ ...env, status: "failed" })
         throw error
     }
+    // Antes de apagar o vínculo: o encerramento retomado depois de uma queda ainda não marcou as publicações.
+    await settlePublications(id)
     await EpicEnvironment.updateOne(
         mine,
         { $set: { status: "stopped", attempt: null, target: null, published: null, offline: false, port: null, worktreePath: null, candidatePath: null, retiredPaths: [], destination: null, directory: null, helperBranch: null, composeProject: null, buildSent: false, removeVolumes: false, warnings: [], latestSha: null, latestAt: null, message: null, ...NO_LEASE } },
@@ -102,7 +104,7 @@ export async function stopEnvironment(epicId: string, projectId: string, options
     const changed = () => new DomainError(409, "O ambiente mudou depois que você abriu o encerramento. Confira a versão e confirme de novo.", BRANCHES_ERROR.changed)
     if (environmentRevision(env) !== options.revision) throw changed()
     const holder = newHolder()
-    const saved = await EpicEnvironment.updateOne({ _id: env._id, status: env.status, attempt: env.attempt }, { $set: { status: "stopping", removeVolumes: options.removeVolumes, message: null, ...lease(holder) } })
+    const saved = await EpicEnvironment.updateOne({ _id: env._id, status: env.status, attempt: env.attempt }, { $set: { status: "stopping", airChangedAt: new Date(), removeVolumes: options.removeVolumes, message: null, ...lease(holder) } })
     if (!saved.matchedCount) throw changed()
     await recordAudit({ userId: actorId, entidade: EPIC_AUDIT_ENTITY, entidadeId: epicId, acao: AcaoAuditoria.ATUALIZAR, antes: { ambienteTeste: { repositorio: env.repo, commit: env.published?.sha.slice(0, 7) ?? null } }, depois: { ambienteTeste: { repositorio: env.repo, encerrado: true, volumesApagados: options.removeVolumes } } })
     await publishEnvironmentUpdated({ ...env, status: "stopping" })

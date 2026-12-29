@@ -91,12 +91,15 @@ describe('cobertura', () => {
 })
 
 describe('situação', () => {
-  const facts = (fields: Partial<TelemetryFacts> = {}): TelemetryFacts => ({ revoked: false, ended: false, expired: false, live: true, lastReceivedAt: NOW - MINUTE, lastRefusedAt: null, losses: lossesOf([], NOW), coverage: { ratio: 1, holes: [] }, ...fields })
+  const facts = (fields: Partial<TelemetryFacts> = {}): TelemetryFacts => ({ revoked: false, ended: false, expired: false, live: true, activatedAt: NOW - MINUTE, lastReceivedAt: NOW - MINUTE, lastRefusedAt: null, losses: lossesOf([], NOW), coverage: { ratio: 1, holes: [] }, ...fields })
 
   it.each<[string, TelemetryFacts | null]>([
     ['off', null],
     ['off', facts({ revoked: true })],
     ['waiting', facts({ lastReceivedAt: null })],
+    ['waiting', facts({ lastReceivedAt: null, activatedAt: NOW - SILENT_AFTER_MS })],
+    // Nunca enviou nada: a espera conta desde que a versão entrou no ar.
+    ['silent', facts({ lastReceivedAt: null, activatedAt: NOW - SILENT_AFTER_MS - 1 })],
     ['receiving', facts()],
     ['partial', facts({ coverage: { ratio: 0.4, holes: [] } })],
     ['partial', facts({ losses: { ...lossesOf([], NOW), missingBatches: 1 } })],

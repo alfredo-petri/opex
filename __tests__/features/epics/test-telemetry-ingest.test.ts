@@ -17,13 +17,13 @@ vi.mock('@/lib/after-response', () => ({ runAfterResponse: (_: string, task: () 
 
 import { POST } from '@/app/api/v1/test-telemetry/batches/route'
 import { EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from '@/lib/db/models/EpicBranches'
-import { EpicTestPublication, EpicTestTelemetryHour, type IEpicTestPublication, type IEpicTestTelemetryHour } from '@/lib/db/models/EpicTelemetry'
+import { EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour, type IEpicTestPublication, type IEpicTestTelemetryHour } from '@/lib/db/models/EpicTelemetry'
 import { TELEMETRY_LIMITS, TEST_TELEMETRY_PATH } from '@/features/epics/telemetry/contract'
 import { issueCredential, revokeTelemetry, settlePublications } from '@/features/epics/telemetry/server/credential'
 import { readPublication } from '@/features/epics/telemetry/server/read'
 import { getEnvironmentTelemetry } from '@/features/epics/telemetry/server/view'
 
-const [environments, publications, hours] = [EpicEnvironment, EpicTestPublication, EpicTestTelemetryHour] as unknown as MemoryModel[]
+const [environments, publications, hours, batches] = [EpicEnvironment, EpicTestPublication, EpicTestTelemetryHour, EpicTestTelemetryBatch] as unknown as MemoryModel[]
 const STARTED = new Date('2026-12-29T18:00:00Z')
 const NOW = new Date('2026-12-29T18:06:00Z')
 const PROJECT = 'a'.repeat(24)
@@ -77,7 +77,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ now: STARTED, toFake: ['Date'] })
   vi.clearAllMocks()
   vi.stubEnv('APP_URL', 'https://opex.exemplo')
-  for (const model of [environments, publications, hours]) model!.docs.length = 0
+  for (const model of [environments, publications, hours, batches]) model!.docs.length = 0
   await environments!.create({ epicId: EPIC, projectId: PROJECT, repo: 'o/app', status: 'idle', attempt: null, target: null, published: null, offline: false, telemetry: true })
   token = await issue('a1')
   vi.setSystemTime(NOW)
@@ -120,6 +120,16 @@ describe('gravação', () => {
     vi.setSystemTime(new Date('2026-12-29T19:06:00Z'))
     expect(await answer({ ...valid, window: { from: '2026-12-29T19:00:00Z', to: '2026-12-29T19:01:00Z' } })).toEqual([409, 'BATCH_CONFLICT'])
     expect(hours!.docs).toHaveLength(1)
+  })
+
+  it('o mesmo identificador em duas horas ao mesmo tempo: só um conteúdo entra', async () => {
+    const at = new Date('2026-12-29T19:02:00Z')
+    vi.setSystemTime(at)
+    const later = { ...valid, window: { from: '2026-12-29T19:00:00Z', to: '2026-12-29T19:01:00Z' } }
+    const replies = await Promise.all([answer(valid), answer(later)])
+    expect(replies.map(([status]) => status).sort()).toEqual([200, 409])
+    expect(hours!.docs.flatMap((doc) => doc.batches)).toHaveLength(1)
+    expect((await readPublication(publication(), null)).series[0]).toMatchObject({ count: 120 })
   })
 
   it('lote sem uso comprova a coleta', async () => {
@@ -195,6 +205,54 @@ describe('troca de versão', () => {
   it('ambiente em encerramento não recebe mais', async () => {
     env().status = 'stopping'
     expect(await answer(valid)).toEqual([410, 'PUBLICATION_ENDED'])
+  })
+})
+
+describe('vigência durante o envio', () => {
+  /** Corpo que só termina de chegar depois de `meanwhile`: a credencial já foi conferida no começo do pedido. */
+  const slow = (meanwhile: () => Promise<unknown>) => {
+    const text = new TextEncoder().encode(JSON.stringify(valid))
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await meanwhile()
+        controller.enqueue(text)
+        controller.close()
+      },
+    })
+  }
+  const sendSlow = async (meanwhile: () => Promise<unknown>) => {
+    const req = new Request(`https://opex.exemplo${TEST_TELEMETRY_PATH}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: slow(meanwhile), duplex: 'half' } as RequestInit)
+    const response = await POST(req as never, { params: Promise.resolve({}) } as never)
+    await Promise.all(mocks.pending.splice(0))
+    return (await response.json() as Reply['body']).code
+  }
+  /** Para o lote no último instante: tudo conferido, falta só a gravação da soma. */
+  const beforeWrite = (meanwhile: () => Promise<unknown>) => {
+    const write = hours!.updateOne
+    vi.spyOn(hours!, 'updateOne').mockImplementationOnce(async (...args) => {
+      await meanwhile()
+      return write(...args)
+    })
+  }
+  const revoke = () => revokeTelemetry(EPIC, PROJECT, String(publication()._id), 'dono')
+  const stored = () => hours!.docs.flatMap((doc) => [...(doc.series as unknown[]), ...(doc.batches as unknown[])])
+
+  it.each<[string, () => Promise<unknown>, string]>([
+    ['parar de receber', revoke, 'UNAUTHENTICATED'],
+    ['versão nova no ar', () => issue('a2'), 'PUBLICATION_ENDED'],
+  ])('%s enquanto o corpo chega: nada é gravado', async (_label, change, code) => {
+    expect(await sendSlow(change)).toBe(code)
+    expect(stored()).toEqual([])
+  })
+
+  it.each<[string, () => Promise<unknown>, string]>([
+    ['parar de receber', revoke, 'UNAUTHENTICATED'],
+    ['versão nova no ar', () => issue('a2'), 'PUBLICATION_ENDED'],
+  ])('%s entre a conferência e a gravação: nada é gravado', async (_label, change, code) => {
+    beforeWrite(change)
+    expect((await answer(valid))[1]).toBe(code)
+    expect(stored()).toEqual([])
+    expect(publication()).toMatchObject({ accepted: 0, lastReceivedAt: null })
   })
 })
 

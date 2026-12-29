@@ -17,8 +17,8 @@ import { BRANCHES_ERROR, ENVIRONMENT_STEPS, failedAttempt } from "../../branches
 import { issueCredential, settlePublications } from "../../telemetry/server/credential"
 import { loadEpic } from "../children"
 import { branchHead, containsCommit, deleteBranch, isNotFound } from "../integration/github"
-import { containersCreatedCommand, containersSwapped, fetchBranchCommand, localBuildCommand, prepareWorktreeCommand, remoteBuildCommand, retireWorktreeCommand, type EnvironmentPlan } from "./commands"
-import { hostContext, inspectIsolation, openHost, planOf, type HostContext, type OpexHost } from "./host"
+import { containersCreatedCommand, containersSwapped, dropEnvCopiesCommand, fetchBranchCommand, localBuildCommand, prepareWorktreeCommand, remoteBuildCommand, retireWorktreeCommand, type EnvironmentPlan } from "./commands"
+import { hostContext, inspectIsolation, openHost, planOf, withholdTelemetry, type HostContext, type OpexHost } from "./host"
 import { TELEMETRY_EXPOSED } from "./review"
 import { buildJobId, conduct, lease, LostOperation, NO_LEASE, ownedHost, publishEnvironmentUpdated, remoteStateDir, type Ownership } from "./state"
 
@@ -61,6 +61,8 @@ async function advance({ id, attempt, own }: Pick<Attempt, "id" | "attempt" | "o
 async function prepare(run: Attempt): Promise<IEpicEnvironmentVersion> {
     const { env, plan, context, host } = run
     const { sha, branch } = env.target!
+    // Uma queda pode ter deixado a versão no ar sem a marcação dela, e a troca apagaria os horários.
+    await settlePublications(run.id)
     await advance(run, { status: "preparing", destination: host.destination, directory: plan.directory, candidatePath: plan.worktreePath, helperBranch: plan.helperBranch, composeProject: plan.composeProject, composeFile: plan.composeFile, previewHost: plan.previewHost, port: plan.port })
     const others = [...(env.worktreePath ? [env.worktreePath] : []), ...env.retiredPaths]
     const prepared = await run.run(`${fetchBranchCommand(plan.directory, branch, sha)} && ${prepareWorktreeCommand(plan, sha, others)}`, 180_000)
@@ -76,6 +78,8 @@ async function prepare(run: Attempt): Promise<IEpicEnvironmentVersion> {
     if (added.length) fail(`Apareceram serviços iguais aos da produção que não estavam na revisão: ${added.join(", ")}. Revise e confirme de novo.`)
     if (telemetry && report.telemetry?.exposed) fail(TELEMETRY_EXPOSED)
     if (telemetry && !report.telemetry?.delivered) await EpicTestPublication.updateOne({ _id: telemetry.id }, { $set: { delivered: false } })
+    // Na publicação pelo GitHub, a imagem é feita lá, a partir do commit.
+    if (telemetry && env.method === "local") await withholdTelemetry(env, plan, context, run.attempt, run.run)
     return target
 }
 
@@ -93,7 +97,7 @@ async function reserveRemote({ attempt, env, plan, context, run }: Attempt): Pro
     return remoteBuildCommand(plan, statePath, attempt)
 }
 
-async function build(run: Attempt, resumed: boolean): Promise<void> {
+async function build(run: Attempt, resumed: boolean, target: IEpicEnvironmentVersion): Promise<void> {
     const { id, attempt, env, plan, context, own } = run
     const { signal } = own
     const { environment } = context.config
@@ -103,7 +107,8 @@ async function build(run: Attempt, resumed: boolean): Promise<void> {
     const statePath = `${remoteStateDir(context.config, plan.composeProject)}/remote-preview-${attempt}.json`
     await advance(run, { status: "building" })
     const follow = resumed && (await previewJobExists(jobId, run.run)) === true
-    const commands = !remote ? localBuildCommand(plan) : resumed ? remoteBuildCommand(plan, statePath, attempt) : await reserveRemote(run)
+    const withheld = target.telemetry ? { secretDir: remoteStateDir(context.config, plan.composeProject), attempt } : null
+    const commands = !remote ? localBuildCommand(plan, withheld) : resumed ? remoteBuildCommand(plan, statePath, attempt) : await reserveRemote(run)
     if (resumed) {
         await resumeBuild(id)
         restartBuildSection(id)
@@ -160,7 +165,7 @@ async function settleFailure(id: string, attempt: string, own: Ownership, error:
     const gone = env.buildSent && (!ready || (await swapped(ready.plan, new Date(env.target!.at), ready.host.run)))
     const state = failedAttempt(env, gone)
     const kept = state.status === "running" ? " A versão anterior continua no ar." : ""
-    await advance({ id, attempt, own }, { ...state, target: null, message: `${messageOf(error)}${kept}`, ...(env.candidatePath ? movePaths(env, gone) : {}), ...NO_LEASE })
+    await advance({ id, attempt, own }, { ...state, target: null, message: `${messageOf(error)}${kept}`, ...(gone ? { airChangedAt: new Date() } : {}), ...(env.candidatePath ? movePaths(env, gone) : {}), ...NO_LEASE })
     await settlePublications(id)
 }
 
@@ -175,6 +180,7 @@ async function cleanUp({ id, attempt, env, plan, context, host }: Pick<Attempt, 
     await releaseBuildJob(id, buildJobId(attempt), host.destination)
     // A imagem baixada do GitHub passa de 100 MB e não serve a outra tentativa.
     if (env.method === "github") await host.run(`rm -rf ${shellQuote(`${remoteStateDir(context.config, plan.composeProject)}/artifact-${attempt}-`)}*`, 30_000, { quiet: true }).catch(() => undefined)
+    else await host.run(dropEnvCopiesCommand(remoteStateDir(context.config, plan.composeProject), attempt), 30_000, { quiet: true }).catch(() => undefined)
     const latest = await EpicEnvironment.findById(id).select({ retiredPaths: 1 }).lean()
     for (const path of latest?.retiredPaths ?? []) {
         const retired = await host.run(retireWorktreeCommand(plan, path), 60_000, { quiet: true }).catch(() => null)
@@ -196,14 +202,16 @@ async function drive(id: string, attempt: string, own: Ownership): Promise<void>
         const run = ready!
         const { plan, context, host } = run
         if (!resumed) target = await prepare(run)
-        await build(run, resumed)
+        await build(run, resumed, target!)
         await advance(run, { status: "starting" })
         const url = `http://${plan.previewHost}:${plan.port}`
         if (!(await Promise.race([waitForPreview(`${url}${context.config.environment.healthPath || "/"}`), aborted(signal)]))) fail(`A versão nova subiu, mas ${url} não respondeu.`)
         const latest = await branchHead(env.repo, run.env.target!.branch).catch(() => run.env.target!.sha)
         await own.confirm()
         await holdBuildJob(id, buildJobId(attempt), host.destination)
-        await advance(run, { status: "running", published: target, target: null, offline: false, message: null, latestSha: latest, latestAt: new Date(), ...movePaths({ ...env, candidatePath: plan.worktreePath }, true), ...NO_LEASE })
+        // Os horários da troca vão na mesma gravação: a marcação das publicações pode ser refeita depois de uma queda.
+        const liveAt = new Date()
+        await advance(run, { status: "running", published: { ...target!, liveAt }, airChangedAt: liveAt, target: null, offline: false, message: null, latestSha: latest, latestAt: new Date(), ...movePaths({ ...env, candidatePath: plan.worktreePath }, true), ...NO_LEASE })
         interaction.ok()
         await settleBuild(id, "succeeded")
         await settlePublications(id)

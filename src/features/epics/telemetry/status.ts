@@ -23,6 +23,8 @@ export interface TelemetryFacts {
     expired: boolean
     /** O ambiente está no ar com esta publicação. */
     live: boolean
+    /** Quando a versão entrou no ar. */
+    activatedAt: number | null
     lastReceivedAt: number | null
     lastRefusedAt: number | null
     losses: LossSummary
@@ -35,7 +37,10 @@ export function telemetryStatus(facts: TelemetryFacts | null, now: number): { st
     if (facts.expired) return as("silent", "A credencial venceu. Atualize o ambiente para gerar outra.")
     if (facts.ended || !facts.live) return as("silent", "Esta versão não está no ar.")
     if (facts.lastRefusedAt !== null && facts.lastRefusedAt >= (facts.lastReceivedAt ?? 0)) return as("refused")
-    if (facts.lastReceivedAt === null) return as("waiting")
+    if (facts.lastReceivedAt === null) {
+        const waiting = facts.activatedAt === null || now - facts.activatedAt <= SILENT_AFTER_MS
+        return waiting ? as("waiting") : as("silent", "A versão está no ar e ainda não enviou nada. Confira se o ambiente responde e se a aplicação envia telemetria.")
+    }
     if (now - facts.lastReceivedAt > SILENT_AFTER_MS) return as("silent")
     if (hasLosses(facts.losses) || (facts.coverage.ratio !== null && facts.coverage.ratio < MIN_COVERAGE)) return as("partial")
     return as("receiving")

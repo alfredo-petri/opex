@@ -95,6 +95,8 @@ export interface IEpicEnvironmentVersion {
     at: Date
     /** Publicação de telemetria desta versão (OPE-293): a credencial dela só vale enquanto a versão estiver em `published`. */
     telemetry?: string | null
+    /** Quando passou no teste de saúde. */
+    liveAt?: Date
 }
 
 export interface IEpicEnvironmentVariable {
@@ -116,6 +118,8 @@ export interface IEpicEnvironment {
     published: IEpicEnvironmentVersion | null
     /** O container trocou, mas a versão nova não respondeu: não há versão no ar. */
     offline: boolean
+    /** Última vez em que a versão no ar trocou ou saiu. */
+    airChangedAt: Date | null
     method: "local" | "github"
     port: number | null
     previewHost: string | null
@@ -171,6 +175,7 @@ const EpicEnvironmentSchema = new Schema<IEpicEnvironment>(
         target: { type: Schema.Types.Mixed, default: null },
         published: { type: Schema.Types.Mixed, default: null },
         offline: { type: Boolean, default: false },
+        airChangedAt: { type: Date, default: null },
         method: { type: String, default: "local" },
         port: { type: Number, default: null },
         previewHost: { type: String, default: null },

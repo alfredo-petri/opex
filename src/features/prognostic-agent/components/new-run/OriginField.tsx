@@ -1,5 +1,6 @@
 "use client"
 
+import { useState } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { fadeUp } from "@/components/motion/presets"
 import { Button } from "@/components/ui/button"
@@ -9,6 +10,7 @@ import { OptionTabs } from "@/components/ui/option-tabs"
 import { SearchPicker } from "@/components/ui/search-picker"
 import type { TestPublicationDto } from "@/features/epics/telemetry/types"
 import { formatCount } from "@/features/observability/format"
+import { useDebouncedSearch } from "@/hooks/useDebouncedSearch"
 import { apiErrorMessage } from "@/lib/api"
 import { RUN_ORIGIN_LABELS, RUN_ORIGINS } from "../../constants"
 import { formatOnAir } from "../../format"
@@ -16,12 +18,11 @@ import type { NewRunState } from "../../hooks/useNewRun"
 import { useTestPublications } from "../../hooks/usePrognostic"
 
 const OPTIONS = RUN_ORIGINS.map((value) => ({ value, label: RUN_ORIGIN_LABELS[value] }))
-const SEARCH_KEYS = ["projectName", "sha", "branch"]
 
-const nameOf = ({ projectName, sha }: TestPublicationDto) => `${projectName} · ${sha.slice(0, 7)}`
+const nameOf = ({ projectName, sha }: Pick<TestPublicationDto, "projectName" | "sha">) => `${projectName} · ${sha.slice(0, 7)}`
 
 /** De onde vêm as medições: produção ou uma publicação do ambiente de teste, inclusive encerrada (OPE-293). */
-export function OriginField({ state: { epicId, origin, chooseOrigin, publicationId, choosePublication } }: { state: NewRunState }) {
+export function OriginField({ state: { epicId, origin, chooseOrigin, publicationId, choosePublication, preview } }: { state: NewRunState }) {
     return (
         <div className="space-y-4">
             <Field id="new-run-origin" label="Dados">
@@ -30,7 +31,7 @@ export function OriginField({ state: { epicId, origin, chooseOrigin, publication
             <AnimatePresence initial={false}>
                 {origin === "test" && (
                     <motion.div key={epicId} variants={fadeUp} initial="hidden" animate="visible" exit="exit">
-                        <PublicationField epicId={epicId} value={publicationId} onChange={choosePublication} />
+                        <PublicationField epicId={epicId} value={publicationId} current={preview?.origin ?? null} onChange={choosePublication} />
                     </motion.div>
                 )}
             </AnimatePresence>
@@ -38,10 +39,21 @@ export function OriginField({ state: { epicId, origin, chooseOrigin, publication
     )
 }
 
-function PublicationField({ epicId, value, onChange }: { epicId: string; value: string; onChange: (id: string) => void }) {
-    const { data, error, isLoading, refetch } = useTestPublications(epicId, true)
-    const items = data ?? []
-    const chosen = items.find(({ id }) => id === value)
+interface PublicationFieldProps {
+    epicId: string
+    value: string
+    /** A publicação já conferida: pode não estar entre as listadas. */
+    current: Pick<TestPublicationDto, "projectName" | "sha"> | null
+    onChange: (id: string) => void
+}
+
+function PublicationField({ epicId, value, current, onChange }: PublicationFieldProps) {
+    const [search, setSearch] = useState("")
+    const [, type] = useDebouncedSearch(search, setSearch, 300)
+    const [picked, setPicked] = useState<TestPublicationDto | null>(null)
+    const { data, error, isLoading, isFetching, isPlaceholderData, refetch } = useTestPublications(epicId, search.trim())
+    const items = data?.publications ?? []
+    const chosen = value ? (items.find(({ id }) => id === value) ?? (picked?.id === value ? picked : current)) : null
     if (error && !data)
         return (
             <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
@@ -51,22 +63,27 @@ function PublicationField({ epicId, value, onChange }: { epicId: string; value: 
                 </Button>
             </div>
         )
-    if (data?.length === 0) return <p className="text-sm text-muted-foreground">Este épico ainda não tem publicação com telemetria. Ao publicar o ambiente de teste, ligue &quot;Receber telemetria desta versão&quot;.</p>
+    if (data?.publications.length === 0 && !search && !isPlaceholderData) return <p className="text-sm text-muted-foreground">Este épico ainda não tem publicação com telemetria. Ao publicar o ambiente de teste, ligue &quot;Receber telemetria desta versão&quot;.</p>
     return (
         <Field id="new-run-publication" label="Publicação">
             <SearchPicker
                 items={items}
                 getKey={({ id }) => id}
                 selectedKeys={value ? [value] : []}
-                onPick={({ id }) => onChange(id)}
-                searchKeys={SEARCH_KEYS}
+                onPick={(item) => {
+                    setPicked(item)
+                    onChange(item.id)
+                }}
+                onSearchChange={type}
                 loading={isLoading}
+                fetching={isFetching}
                 matchTriggerWidth
-                placeholder="Projeto, commit ou branch"
+                placeholder="Projeto, commit, branch ou entrega"
                 searchLabel="Buscar publicação"
                 listLabel="Publicações"
                 emptyText="Nenhuma publicação"
-                emptySearchText="Nenhuma publicação encontrada"
+                emptySearchText={error ? apiErrorMessage(error, "Não foi possível buscar as publicações.") : "Nenhuma publicação encontrada"}
+                footer={data?.truncated ? <p className="px-2 py-1.5 text-xs text-muted-foreground">Há mais publicações. Digite o projeto, o commit ou a branch para encontrar.</p> : undefined}
                 renderItem={(item) => (
                     <span className="min-w-0 flex-1">
                         <span className="block truncate">{nameOf(item)}</span>
@@ -75,7 +92,7 @@ function PublicationField({ epicId, value, onChange }: { epicId: string; value: 
                         </span>
                     </span>
                 )}
-                trigger={<FieldTrigger id="new-run-publication" placeholder="Escolha a publicação" value={chosen && nameOf(chosen)} />}
+                trigger={<FieldTrigger id="new-run-publication" placeholder="Escolha a publicação" value={chosen ? nameOf(chosen) : undefined} />}
             />
         </Field>
     )

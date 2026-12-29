@@ -18,9 +18,11 @@ vi.mock("@/lib/api", async (original) => ({ ...(await original<typeof import("@/
 vi.mock("@/lib/pusher/client", () => ({ isPusherClientAvailable: () => false, acquireChannel: () => ({ bind: vi.fn(), unbind: vi.fn() }), releaseChannel: vi.fn() }))
 vi.mock("@/components/list/VirtualStack", () => ({ VirtualStack: ({ count, renderItem }: { count: number; renderItem: (index: number) => React.ReactNode }) => <>{Array.from({ length: count }, (_, index) => <div key={index}>{renderItem(index)}</div>)}</> }))
 vi.mock("@/components/ui/search-picker", () => ({
-    SearchPicker: ({ items, onPick, renderItem, listLabel, trigger }: { items: { id: string }[]; onPick: (item: { id: string }) => void; renderItem: (item: { id: string }) => React.ReactNode; listLabel: string; trigger: React.ReactNode }) => (
+    SearchPicker: ({ items, onPick, onSearchChange, renderItem, listLabel, trigger, footer }: { onSearchChange?: (value: string) => void; footer?: React.ReactNode; items: { id: string }[]; onPick: (item: { id: string }) => void; renderItem: (item: { id: string }) => React.ReactNode; listLabel: string; trigger: React.ReactNode }) => (
         <div role="group" aria-label={listLabel}>
             {trigger}
+            <input aria-label={`Buscar em ${listLabel}`} onChange={(event) => onSearchChange?.(event.target.value)} />
+            {footer}
             {items.map((item) => (
                 <button key={item.id} type="button" data-testid={`escolher-${item.id}`} onClick={() => onPick(item)}>
                     {renderItem(item)}
@@ -67,6 +69,8 @@ const preview = (change: Partial<PreviewDto> = {}): PreviewDto => ({
 const consumption = { origin: "Chave da API: Gemini", quota: { state: "unknown", message: "", windows: [] }, pricing: { known: false, message: "" } }
 
 let publications: TestPublicationDto[]
+/** Guardadas, mas fora da primeira página. */
+let older: TestPublicationDto[]
 let data: TestDataDto
 const reply = (value: unknown) => ({ data: { success: true, data: value } })
 const sent = (path: string) => mocks.post.mock.calls.filter(([url]) => url === `/prognostic-agent${path}`).map(([, body]) => body)
@@ -88,8 +92,12 @@ const openTest = async () => {
 beforeEach(() => {
     vi.clearAllMocks()
     publications = [publication]
+    older = []
     data = testData()
-    mocks.get.mockImplementation(async (path: string) => reply(path === `/epics/${EPIC}/test-publications` ? publications : []))
+    mocks.get.mockImplementation(async (path: string, options?: { params?: { q?: string } }) => {
+        const q = options?.params?.q
+        return reply(path === `/epics/${EPIC}/test-publications` ? { publications: q ? [...publications, ...older].filter(({ sha }) => sha.startsWith(q)) : publications, truncated: !q && older.length > 0 } : [])
+    })
     mocks.post.mockImplementation(async (path: string, body: { publicationId?: string }) => {
         if (path.endsWith("/preview")) return reply(body.publicationId ? preview({ origin, testData: data }) : preview())
         if (path.endsWith("/check")) return reply({ ok: true, reason: null, providerLabel: "Gemini", modelLabel: "Gemini Pro", consumption, limits: settings().limits })
@@ -118,6 +126,21 @@ describe("nova análise do ambiente de teste", () => {
         fireEvent.click(screen.getByRole("button", { name: /Iniciar análise/ }))
         await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith(`/agente-prognostico/analises/${RUN}`))
         expect(sent("/runs")).toEqual([{ key: expect.any(String), epicId: EPIC, publicationId: PUBLICATION, taskIds: [], period: "all" }])
+    })
+
+    it("acha pela busca uma publicação que não veio na primeira lista e a mantém escolhida", async () => {
+        const OLD = "d".repeat(24)
+        older = [{ ...publication, id: OLD, sha: "9876fed".padEnd(40, "0") }]
+        await openTest()
+        await screen.findByTestId(`escolher-${PUBLICATION}`)
+        expect(screen.getByText(/Há mais publicações/)).toBeTruthy()
+        const search = screen.getByLabelText("Buscar em Publicações")
+        fireEvent.change(search, { target: { value: "9876fed" } })
+        fireEvent.click(await screen.findByTestId(`escolher-${OLD}`))
+        fireEvent.change(search, { target: { value: "" } })
+        await waitFor(() => expect(screen.queryByTestId(`escolher-${OLD}`)).toBeNull())
+        expect(document.getElementById("new-run-publication")?.textContent).toContain("9876fed")
+        await waitFor(() => expect(sent("/preview").at(-1)).toMatchObject({ publicationId: OLD }))
     })
 
     it("avisa antes do gasto quando a análise terminaria sem evidência", async () => {

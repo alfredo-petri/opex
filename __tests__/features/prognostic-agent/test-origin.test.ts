@@ -102,10 +102,23 @@ describe("fatos", () => {
         const { facts } = factsFromTestComparison(both, context)
         const average = facts.find(({ metric }) => metric === "average")!
         expect(average).toMatchObject({ value: 14, denominator: 60, taskId: null, environment: "preview", reference: { label: "Motor: rust", value: 7, denominator: 120, comparable: true }, test: { publicationId: ID, metric: "duration" } })
-        // Uso diferente entre os lados não é resultado, e o total só se compara por medição.
+        // Uso diferente entre os lados não é resultado.
         expect(facts.some(({ metric }) => metric === "usage")).toBe(false)
-        expect(facts.find(({ metric }) => metric === "total")).toMatchObject({ value: 0.5, reference: { value: 0.1 } })
         expect(facts.some(({ metric }) => metric === "p95")).toBe(false)
+    })
+
+    it("cada comparação usa a amostra da própria medida, nunca a de outra da mesma operação", () => {
+        const wait = (engine: string, count: number) => timed(engine, count, 5, { metric: "wait" })
+        const { facts } = factsFromTestComparison(reading([timed("rust", 120, 7), timed("ts", 120, 14), wait("rust", 40), wait("ts", 35)]), context)
+        expect(facts.find(({ metric, test }) => metric === "average" && test?.metric === "wait")).toMatchObject({ denominator: 35, reference: { denominator: 40 } })
+        const few = factsFromTestComparison(reading([timed("rust", 120, 7), timed("ts", 120, 14), wait("rust", 5), wait("ts", 5)]), context)
+        expect(new Set(few.facts.map(({ test }) => test?.metric))).toEqual(new Set(["duration"]))
+    })
+
+    it("total não se compara: o contrato não diz quantas medições o sustentam", () => {
+        const { facts, gaps } = factsFromTestComparison(both, context)
+        expect(facts.some(({ metric }) => metric === "total")).toBe(false)
+        expect(gaps.join(" ")).toContain("sem comparação de pauses")
     })
 
     it("não mistura os motores nem repete a chave de uma medição", () => {

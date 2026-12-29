@@ -6,7 +6,8 @@ import type { IEpicEnvironmentDelivery } from "./EpicBranches"
 /**
  * Telemetria dos ambientes de teste (OPE-293), ver `aicontext/modules/epic-test-telemetry.md`:
  * - `epic_test_publications`: cada publicação que recebe dados, com o hash da credencial dela;
- * - `epic_test_telemetry_hours`: os agregados somados, um documento por publicação e hora.
+ * - `epic_test_telemetry_hours`: os agregados somados, um documento por publicação e hora;
+ * - `epic_test_telemetry_batches`: cada lote com a janela dele, único por publicação.
  */
 
 export interface ITestRefusal {
@@ -97,7 +98,7 @@ export interface IEpicTestTelemetryHour {
     _id: Types.ObjectId
     publicationId: string
     hour: Date
-    /** Muda a cada lote: a soma e o registro do lote entram na mesma gravação, condicionada a ela. */
+    /** Muda a cada lote e quando a publicação deixa de receber: a gravação de um lote é condicionada a ela. */
     revision: number
     series: Measurement[]
     batches: BatchReceipt[]
@@ -117,8 +118,36 @@ const EpicTestTelemetryHourSchema = new Schema<IEpicTestTelemetryHour>(
     { collection: "epic_test_telemetry_hours", versionKey: false, minimize: false },
 )
 EpicTestTelemetryHourSchema.index({ publicationId: 1, hour: 1 }, { unique: true })
-EpicTestTelemetryHourSchema.index({ publicationId: 1, "batches.id": 1 })
 EpicTestTelemetryHourSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+
+/**
+ * Reserva do identificador e medições do lote, para ler um trecho que corta a hora. O lote só conta quando o recibo dele está na
+ * hora (`epic_test_telemetry_hours`).
+ */
+export interface IEpicTestTelemetryBatch {
+    _id: Types.ObjectId
+    publicationId: string
+    batch: string
+    hash: string
+    hour: Date
+    measurements: Measurement[]
+    expiresAt: Date
+}
+
+const EpicTestTelemetryBatchSchema = new Schema<IEpicTestTelemetryBatch>(
+    {
+        publicationId: { type: String, required: true },
+        batch: { type: String, required: true },
+        hash: { type: String, required: true },
+        hour: { type: Date, required: true },
+        measurements: { type: Schema.Types.Mixed, default: () => [] },
+        expiresAt: { type: Date, required: true },
+    },
+    { collection: "epic_test_telemetry_batches", versionKey: false, minimize: false },
+)
+EpicTestTelemetryBatchSchema.index({ publicationId: 1, batch: 1 }, { unique: true })
+EpicTestTelemetryBatchSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 
 export const EpicTestPublication: Model<IEpicTestPublication> = (models.EpicTestPublication as Model<IEpicTestPublication>) ?? model<IEpicTestPublication>("EpicTestPublication", EpicTestPublicationSchema)
 export const EpicTestTelemetryHour: Model<IEpicTestTelemetryHour> = (models.EpicTestTelemetryHour as Model<IEpicTestTelemetryHour>) ?? model<IEpicTestTelemetryHour>("EpicTestTelemetryHour", EpicTestTelemetryHourSchema)
+export const EpicTestTelemetryBatch: Model<IEpicTestTelemetryBatch> = (models.EpicTestTelemetryBatch as Model<IEpicTestTelemetryBatch>) ?? model<IEpicTestTelemetryBatch>("EpicTestTelemetryBatch", EpicTestTelemetryBatchSchema)

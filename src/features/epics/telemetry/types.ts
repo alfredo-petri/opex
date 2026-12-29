@@ -21,6 +21,12 @@ export interface EnvironmentTelemetryDto {
     refusal: { code: TelemetryErrorCode; path: string | null; message: string; at: string } | null
 }
 
+export interface TestPublicationListDto {
+    publications: TestPublicationDto[]
+    /** Há outras além destas: a busca as encontra. */
+    truncated: boolean
+}
+
 /** Uma publicação que recebeu telemetria, no ar ou já encerrada. */
 export interface TestPublicationDto {
     id: string

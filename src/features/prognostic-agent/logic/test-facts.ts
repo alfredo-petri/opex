@@ -20,12 +20,11 @@ export interface TestFactContext {
 }
 
 const UNITS: Record<Measurement["unit"], FactUnit> = { ms: "ms", bytes: "bytes", count: "unidades", ratio: "fração" }
-const later = (a: string, b: string) => (Date.parse(a) > Date.parse(b) ? a : b)
 const earlier = (a: string, b: string) => (Date.parse(a) < Date.parse(b) ? a : b)
 const percent = (value: number) => `${Math.floor(value * 100)}%`
 
-/** O que foi de fato lido: horas inteiras, sem passar do fim pedido nem começar antes de a versão entrar no ar. */
-const measuredWindow = ({ period }: TestReading, { origin, window }: TestFactContext) => ({ from: later(period.from, origin.activatedAt), to: earlier(period.to, window.to) })
+/** O que foi de fato lido, sem passar do fim pedido. Começa antes de a versão entrar no ar quando o primeiro lote dela começa. */
+const measuredWindow = ({ period }: TestReading, { window }: TestFactContext) => ({ from: period.from, to: earlier(period.to, window.to) })
 
 export function coverageDto({ ratio }: CoverageSummary): CoverageDto {
     if (ratio === null) return { state: "unknown", ratio: null }
@@ -35,8 +34,9 @@ export function coverageDto({ ratio }: CoverageSummary): CoverageDto {
 /** A maior amostra da operação: as métricas dela medem as mesmas execuções. */
 const countOf = (series: readonly Measurement[], operation: string) => collapse(series).reduce((max, item) => (item.operation === operation && item.kind === "distribution" ? Math.max(max, item.count) : max), 0)
 
-function lossGaps({ coverage, losses }: TestReading): string[] {
+function lossGaps({ coverage, losses, cut }: TestReading): string[] {
     const gaps: string[] = []
+    if (cut > 0) gaps.push(cut === 1 ? "1 lote cruza o começo ou o fim do período e ficou de fora." : `${cut} lotes cruzam o começo ou o fim do período e ficaram de fora.`)
     if (coverage.ratio !== null && coverage.ratio < MIN_COVERAGE) gaps.push(`A coleta cobriu ${percent(coverage.ratio)} do período: a falta de medição pode ser falta de coleta.`)
     for (const { from, to } of coverage.holes.slice(0, 5)) gaps.push(`Sem coleta de ${formatMoment(from)} a ${formatMoment(to)}.`)
     if (coverage.holes.length > 5) gaps.push(`Há mais ${coverage.holes.length - 5} trechos sem coleta.`)
@@ -94,7 +94,7 @@ interface Reference {
     sample: number
 }
 
-function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading, context: TestFactContext, options: { usage: number | null; query: "operations" | "compare"; reference: Reference | null; dimensions: Record<string, string>; id: string; perRun?: boolean }): FactDraft[] {
+function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading, context: TestFactContext, options: { usage: number | null; query: "operations" | "compare"; reference: Reference | null; dimensions: Record<string, string>; id: string }): FactDraft[] {
     const { origin, window } = context
     const { reference, dimensions, query } = options
     const operation = reading.catalog.operations.find(({ id }) => id === item.operation)
@@ -104,7 +104,7 @@ function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading,
     const make = (metric: FactMetric, value: number, unit: FactUnit, denominator: number | null, before: { value: number | null; denominator: number | null } | null, gaps: string[] = []): FactDraft => ({
         key: ["test", origin.publicationId, query, options.id, metric, window.from, window.to].join("|"),
         metric,
-        label: `${metricName(metric, item)}${options.perRun ? " por medição" : ""}: ${subject}`,
+        label: `${metricName(metric, item)}: ${subject}`,
         value,
         unit,
         denominator,
@@ -170,7 +170,7 @@ export function factsFromTestComparison(reading: TestReading, context: TestFactC
         const side = ({ value }: ComparisonSide) => ({ ...rest, [dimension.id]: value })
         const item = { operation, metric, kind, unit, dimensions: side(b) } as Measurement
         const id = JSON.stringify([operation, metric, kind, unit, dimension.id, a.value, b.value, Object.entries(rest).sort(([x], [y]) => (x < y ? -1 : 1)), a.stats.count, b.stats.count])
-        return itemFacts(item, b.stats, reading, context, { usage: null, query: "compare", reference: { label: `${dimension.label}: ${a.value}`, stats: a.stats, sample: a.sample }, dimensions: side(b), id, perRun: kind === "total" })
+        return itemFacts(item, b.stats, reading, context, { usage: null, query: "compare", reference: { label: `${dimension.label}: ${a.value}`, stats: a.stats, sample: a.sample }, dimensions: side(b), id })
     })
     return { facts, gaps }
 }

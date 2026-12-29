@@ -8,7 +8,7 @@ import { appChannel } from "@/lib/pusher/channel-names"
 import { acquireChannel, isPusherClientAvailable, releaseChannel } from "@/lib/pusher/client"
 import type { ApiResponse } from "@/lib/types/api"
 import { EPIC_TELEMETRY_UPDATED_EVENT } from "@/features/epics/branches/rules"
-import type { TestPublicationDto } from "@/features/epics/telemetry/types"
+import type { TestPublicationListDto } from "@/features/epics/telemetry/types"
 import { OBSERVABILITY_UPDATED_EVENT, type ObservabilityPart } from "@/features/observability/constants"
 import { isActiveStatus, PROGNOSTIC_HEALTH_EVENT, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_QUERY_KEY, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_SETTINGS_EVENT } from "../constants"
 import type { RunListParams } from "../filters"
@@ -56,8 +56,8 @@ export const useDeliveryHealth = (epicId: string, taskId: string, enabled = true
 export const useRunPreview = (input: PreviewRunInput | null) => useQuery({ queryKey: [...PREVIEW, input], queryFn: () => post<PreviewDto>("/preview", input), enabled: input !== null, placeholderData: keepPreviousData, staleTime: 15_000 })
 
 /** Publicações de teste do épico que podem ser analisadas, no ar ou encerradas (OPE-293). */
-export const useTestPublications = (epicId: string, enabled: boolean) =>
-    useQuery({ queryKey: key("test-publications", epicId), queryFn: async () => unwrapApi((await api.get<ApiResponse<TestPublicationDto[]>>(`/epics/${epicId}/test-publications`)).data), enabled: enabled && Boolean(epicId), staleTime: 15_000 })
+export const useTestPublications = (epicId: string, q: string) =>
+    useQuery({ queryKey: [...key("test-publications", epicId), q], queryFn: async () => unwrapApi((await api.get<ApiResponse<TestPublicationListDto>>(`/epics/${epicId}/test-publications`, { params: q ? { q } : {} })).data), enabled: Boolean(epicId), placeholderData: keepPreviousData, staleTime: 15_000 })
 
 /** A configuração pode rodar agora? */
 export const useEngineCheck = (settings: PrognosticSettings | null) => useQuery({ queryKey: [...CHECK, settings], queryFn: () => post<EngineStatusDto>("/check", settings), enabled: settings !== null, placeholderData: keepPreviousData, staleTime: 15_000 })

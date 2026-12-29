@@ -1,4 +1,6 @@
+import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TestPublicationListDto } from '@/features/epics/telemetry/types'
 import type { FakeRefs } from '../../helpers/fake-refs'
 import type { MemoryModel } from '../../helpers/memory-model'
 import valid from '../../fixtures/test-telemetry/v1/valid.json'
@@ -70,8 +72,10 @@ vi.mock('@/lib/db/models/Agentic', async () => {
 
 import { Epic, EpicLock, TaskDelivery, TaskDependency } from '@/lib/db/models/Epic'
 import { EpicBranchSync, EpicEnvironment, type IEpicEnvironment } from '@/lib/db/models/EpicBranches'
-import { EpicTestPublication, EpicTestTelemetryHour } from '@/lib/db/models/EpicTelemetry'
+import { EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour } from '@/lib/db/models/EpicTelemetry'
+import { GET } from '@/app/api/epics/[id]/test-publications/route'
 import { POST } from '@/app/api/v1/test-telemetry/batches/route'
+import { revokeTelemetry } from '@/features/epics/telemetry/server/credential'
 import { listTestPublications } from '@/features/epics/telemetry/server/view'
 import { publishEnvironments } from '@/features/epics/server/environment/publish'
 import { resumeEnvironments } from '@/features/epics/server/environment/resume'
@@ -87,7 +91,8 @@ import { integrationOf, integrationScene } from '../../helpers/epic-integration'
 process.env.INTEGRATIONS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
 
 const environments = EpicEnvironment as unknown as MemoryModel
-const stores = [Epic, EpicLock, TaskDelivery, TaskDependency, EpicBranchSync, EpicEnvironment, EpicTestPublication, EpicTestTelemetryHour] as unknown as MemoryModel[]
+const publications = EpicTestPublication as unknown as MemoryModel
+const stores = [Epic, EpicLock, TaskDelivery, TaskDependency, EpicBranchSync, EpicEnvironment, EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour] as unknown as MemoryModel[]
 const scene = integrationScene(mocks, Epic)
 withBranchDefaults(EpicBranchSync, EpicEnvironment)
 const REPO = 'o/app'
@@ -115,9 +120,11 @@ const publish = async (telemetry = true) => {
 const review = async () => (await reviewPublish(epicId, [projectId])).repos[0]!
 
 /** O `.env` que cada comando entregou ao servidor, na ordem. */
-const envFiles = () =>
-  mocks.host.mock.calls.flatMap(([, , options]) => Object.values((options?.secretEnv as Record<string, string> | undefined) ?? {})).map((secret) => Object.fromEntries(Buffer.from(secret, 'base64').toString('utf8').trim().split('\n').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])))
-const delivered = () => envFiles().at(-1)!
+const envFiles = (kind: (command: string) => boolean) =>
+  mocks.host.mock.calls.filter(([command]) => kind(command)).flatMap(([, , options]) => Object.values((options?.secretEnv as Record<string, string> | undefined) ?? {})).map((secret) => Object.fromEntries(Buffer.from(secret, 'base64').toString('utf8').trim().split('\n').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])))
+/** O completo, com que o serviço sobe, e o que a pasta tem durante o build. */
+const delivered = () => envFiles((command) => command.includes('config --format json')).at(-1)!
+const duringBuild = () => envFiles((command) => command.includes('mv -fT -- .env')).at(-1)
 
 /** O que a aplicação faz: envia para o endereço e com a credencial do próprio ambiente. */
 let serial = 0
@@ -187,7 +194,7 @@ describe('publicação com telemetria', () => {
     const second = delivered()
     expect(second.OPEX_TELEMETRY_TOKEN).not.toBe(first.OPEX_TELEMETRY_TOKEN)
     expect([await send(first), await send(second)]).toEqual(['PUBLICATION_ENDED', 'accepted'])
-    expect((await listTestPublications(epicId)).map(({ sha: commit, live, batches }) => [commit, live, batches]).sort()).toEqual([[X1, false, 1], [X2, true, 1]].sort())
+    expect((await listTestPublications(epicId)).publications.map(({ sha: commit, live, batches }) => [commit, live, batches]).sort()).toEqual([[X1, false, 1], [X2, true, 1]].sort())
   })
 
   it('falha na versão nova: a anterior segue recebendo, com a credencial dela', async () => {
@@ -237,6 +244,124 @@ describe('publicação com telemetria', () => {
     expect(await send(given)).toBe('accepted')
   })
 
+  it('o build local só vê o .env sem a credencial', async () => {
+    await publish()
+    await settle()
+    expect(duringBuild()).toEqual({ MONGODB_URI: SECRET })
+    expect(JSON.stringify(mocks.build.mock.calls)).toContain('/env-')
+  })
+
+  it('build cujo contexto alcança a pasta da credencial é recusado', async () => {
+    compose = (given) => ({ services: { app: { environment: given, build: { context: '/' } } } })
+    await expect(publish()).rejects.toMatchObject({ status: 409 })
+  })
+
+  describe('queda logo depois de a versão entrar no ar', () => {
+    /** A troca foi gravada, mas o processo parou antes de marcar as publicações. */
+    const interrupted = async () => {
+      const find = publications.find
+      const crash = vi.spyOn(publications, 'find').mockImplementation((filter) => {
+        if (env().status === 'running') throw new Error('processo encerrado')
+        return find(filter)
+      })
+      await publish()
+      await settle()
+      crash.mockRestore()
+      expect(env().status).toBe('running')
+      expect((await listTestPublications(epicId)).publications.map(({ sha: commit }) => commit)).not.toContain(env().published!.sha)
+    }
+    const history = async () => (await listTestPublications(epicId)).publications.map(({ sha: commit, live, activatedAt, endedAt }) => ({ commit, live, activatedAt, endedAt }))
+
+    it('a rotina marca a versão com o horário da troca, sem esperar um lote', async () => {
+      await interrupted()
+      const liveAt = env().published!.liveAt!.toISOString()
+      vi.useFakeTimers({ now: Date.now() + 3_600_000, toFake: ['Date'] })
+      await resumeEnvironments()
+      expect(await history()).toEqual([{ commit: X1, live: true, activatedAt: liveAt, endedAt: null }])
+    })
+
+    it('a anterior sai com o horário da troca, e a seguinte não apaga a que ficou sem marca', async () => {
+      await publish()
+      await settle()
+      mocks.refs.commit(REPO, BRANCH, X2)
+      await interrupted()
+      const second = env().published!.liveAt!.toISOString()
+      mocks.refs.commit(REPO, BRANCH, sha('x3'))
+      await publish(false)
+      await settle()
+      expect(await history()).toEqual([
+        { commit: X2, live: false, activatedAt: second, endedAt: env().published!.liveAt!.toISOString() },
+        { commit: X1, live: false, activatedAt: expect.any(String), endedAt: second },
+      ])
+    })
+
+    it('encerrar o ambiente antes da rotina também guarda a versão', async () => {
+      await interrupted()
+      await stopEnvironment(epicId, projectId, { removeVolumes: false, revision: (await view()).environment!.revision }, 'dono')
+      await settle()
+      expect(await history()).toEqual([{ commit: X1, live: false, activatedAt: expect.any(String), endedAt: expect.any(String) }])
+    })
+
+    it('encerramento retomado sem a rotina ter marcado: a versão é marcada antes de o vínculo sumir', async () => {
+      await interrupted()
+      const liveAt = env().published!.liveAt!
+      const stoppedAt = new Date(Number(liveAt) + 1)
+      Object.assign(env(), { status: 'stopping', airChangedAt: stoppedAt, holder: 'morto', leaseUntil: new Date(Date.now() - 1) })
+      vi.spyOn(publications, 'distinct').mockRejectedValueOnce(new Error('banco fora do ar'))
+      await resumeEnvironments()
+      await Promise.all([...activeOperations.values()].map((operation) => operation.done))
+      expect(env()).toMatchObject({ status: 'stopped', published: null })
+      expect(await history()).toEqual([{ commit: X1, live: false, activatedAt: liveAt.toISOString(), endedAt: stoppedAt.toISOString() }])
+    })
+  })
+
+  describe('parar de receber', () => {
+    const revoke = () => revokeTelemetry(epicId, projectId, String(publications.docs[0]!._id), 'dono')
+
+    it('sem outra publicação em andamento, a próxima nasce desligada', async () => {
+      await publish()
+      await settle()
+      await revoke()
+      expect(env().telemetry).toBe(false)
+    })
+
+    it('a publicação confirmada no meio da revogação mantém a escolha dela', async () => {
+      await publish()
+      await settle()
+      const first = delivered()
+      mocks.refs.commit(REPO, BRANCH, X2)
+      const write = publications.updateOne
+      vi.spyOn(publications, 'updateOne').mockImplementationOnce(async (...args) => {
+        await publish()
+        return write(...args)
+      })
+      await revoke()
+      await settle()
+      expect(env()).toMatchObject({ status: 'running', telemetry: true, published: { sha: X2 } })
+      expect([await send(first), await send(delivered())]).toEqual(['UNAUTHENTICATED', 'accepted'])
+    })
+
+    it('com a versão nova em construção, só a que está no ar para', async () => {
+      await publish()
+      await settle()
+      mocks.refs.commit(REPO, BRANCH, X2)
+      let finish!: () => void
+      const held = new Promise<void>((resolve) => (finish = resolve))
+      mocks.build.mockImplementationOnce(async ({ beforeStart }: { beforeStart?: () => Promise<void> }) => {
+        await beforeStart?.()
+        await held
+        return { exitCode: 0, outcomeUnknown: false }
+      })
+      await publish()
+      await vi.waitFor(() => expect(env()).toMatchObject({ status: 'building', buildSent: true }))
+      await revoke()
+      expect(env().telemetry).toBe(true)
+      finish()
+      await settle()
+      expect(await send(delivered())).toBe('accepted')
+    })
+  })
+
   it('encerrar o ambiente para a recepção na hora', async () => {
     await publish()
     await settle()
@@ -259,7 +384,7 @@ describe('sem telemetria', () => {
     await settle()
     expect(Object.keys(delivered()).some((key) => key.startsWith('OPEX_TELEMETRY'))).toBe(false)
     expect((await view()).environment!.telemetry).toBe(false)
-    expect(await listTestPublications(epicId)).toEqual([])
+    expect(await listTestPublications(epicId)).toEqual({ publications: [], truncated: false })
   })
 
   it.each(['', 'http://localhost:3100'])('endereço do Opex "%s": bloqueada, e publicar sem ela continua possível', async (url) => {
@@ -292,5 +417,27 @@ describe('sem telemetria', () => {
   it('os nomes são reservados na tela de variáveis', () => {
     const parsed = environmentVariablesSchema.safeParse({ revision: null, variables: [{ key: 'OPEX_TELEMETRY_TOKEN', value: 'x' }], databaseKeys: [], noDatabase: false, noProduction: false })
     expect(parsed.error?.issues[0]?.message).toContain('reservado')
+  })
+})
+
+describe('seletor de publicações', () => {
+  const list = async (q = '', epic = epicId) => {
+    const response = await GET(new NextRequest(`https://opex.exemplo/api/epics/${epic}/test-publications?${new URLSearchParams(q ? { q } : {})}`), { params: Promise.resolve({ id: epic }) } as never)
+    return ((await response.json()) as { data: TestPublicationListDto }).data
+  }
+
+  it('mostra as mais novas, avisa que há outras e a busca acha qualquer uma guardada', async () => {
+    const base = { epicId, projectId, repo: REPO, branch: BRANCH, attempt: 'a', deliveries: [] }
+    for (let index = 0; index < 120; index++) await publications.create({ ...base, sha: `c${String(index).padStart(3, '0')}`.padEnd(40, 'f'), activatedAt: new Date(Date.UTC(2026, 11, 1, 0, index)), ...(index === 3 ? { deliveries: [{ taskId: 't', code: 'OPE-77' }] } : {}) })
+    const first = await list()
+    expect([first.publications.length, first.truncated, first.publications[0]!.sha.slice(0, 4)]).toEqual([50, true, 'c119'])
+    const name = first.publications[0]!.projectName
+    const commits = async (q: string) => (await list(q)).publications.map((item) => item.sha.slice(0, 4))
+    expect(await commits('c003fff')).toEqual(['c003'])
+    // O texto que o seletor mostra também serve de busca.
+    expect(await commits(`${name} · c003fff`)).toEqual(['c003'])
+    expect(await commits('ope-77')).toEqual(['c003'])
+    expect(await commits('.*')).toEqual([])
+    expect((await list('c003', 'f'.repeat(24))).publications).toEqual([])
   })
 })

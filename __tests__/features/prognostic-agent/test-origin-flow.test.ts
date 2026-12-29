@@ -5,10 +5,18 @@ import valid from "../../fixtures/test-telemetry/v1/valid.json"
 
 /**
  * Do lote recebido ao relatório (OPE-293): a credencial sai da publicação, os lotes entram pela rota real, a análise lê a
- * publicação e o agente usa a ferramenta pelos dois caminhos (motor Opex e MCP do host). Só o modelo de IA é simulado.
+ * publicação e o agente usa a ferramenta pelos dois caminhos (motor Opex e MCP do host). Só o modelo de IA é simulado: no host, o
+ * adaptador é o real, e o agente lê com a configuração de MCP que ele registrou no cliente do OpenCode.
  */
 
-const mocks = vi.hoisted(() => ({ audit: vi.fn(async (_entry: Record<string, unknown>) => undefined), publish: vi.fn(async (..._args: unknown[]) => undefined), read: vi.fn(), openOpex: vi.fn(), openHost: vi.fn(), pending: [] as Promise<unknown>[] }))
+const mocks = vi.hoisted(() => ({ audit: vi.fn(async (_entry: Record<string, unknown>) => undefined), publish: vi.fn(async (..._args: unknown[]) => undefined), read: vi.fn(), openOpex: vi.fn(), pending: [] as Promise<unknown>[] }))
+const host = vi.hoisted(() => ({
+    servers: [] as { server: string; config: { url: string; headers: Record<string, string>; codemode: boolean } }[],
+    session: null as null | { permissions: unknown[]; location: { directory: string } },
+    instructions: [] as string[],
+    removed: [] as string[],
+    turn: null as null | (() => Promise<string>),
+}))
 
 vi.mock("@/lib/logger", () => {
     const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
@@ -30,21 +38,48 @@ vi.mock("@/features/prognostic-agent/server/consumption", () => ({
 }))
 vi.mock("@/features/prognostic-agent/server/costs", () => ({ opexRunCost: async () => ({ tableUsd: 0.2, effectiveUsd: 0.2, estimatedUsd: null, note: null }), hostRunCost: (usd: number) => ({ tableUsd: null, effectiveUsd: null, estimatedUsd: usd, note: null }) }))
 vi.mock("@/features/prognostic-agent/server/engines/opex", () => ({ openOpexEngine: mocks.openOpex }))
-vi.mock("@/features/prognostic-agent/server/engines/opencode", () => ({ openOpencodeEngine: mocks.openHost }))
+vi.mock("@/features/ai/server/self-memory/mcp", () => ({ opexPublicBaseUrl: async () => "https://opex.exemplo" }))
+vi.mock("@/features/opencode-resources/server/host", () => ({ openHost: async () => ({ home: "/home/dono/" }), runOrFail: async () => undefined }))
+vi.mock("@/lib/ai/opencode-run", () => ({
+    runAgentTurn: async (_client: unknown, _input: unknown, hooks: { onStep: (step: unknown) => Promise<void> }) => {
+        const text = await host.turn!()
+        await hooks.onStep({ costUsd: 0.01, tokens: { input: 100, output: 20, reasoning: 0 } })
+        return { outcome: "succeeded", text, message: null }
+    },
+}))
+vi.mock("@nandobfer/integracoes/modules/integrations/ia/ai/opencode-client", () => ({
+    getOpencodeClient: async () => ({
+        mcp: {
+            list: async () => ({ data: host.servers.map(({ server }) => ({ name: server, status: { status: "connected" } })) }),
+            add: async (input: (typeof host.servers)[number]) => void host.servers.push(input),
+            remove: async ({ server }: { server: string }) => void host.removed.push(server),
+        },
+        session: {
+            create: async (input: NonNullable<typeof host.session>) => {
+                host.session = input
+                return { id: "ses_1" }
+            },
+            get: async () => host.session,
+            interrupt: async () => undefined,
+            remove: async () => undefined,
+            instructions: { entry: { put: async ({ value }: { value: string }) => void host.instructions.push(value) } },
+        },
+    }),
+}))
 
+import { POST as MCP } from "@/app/api/prognostic-agent/mcp/[runId]/route"
 import { POST } from "@/app/api/v1/test-telemetry/batches/route"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { Epic } from "@/lib/db/models/Epic"
 import { EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from "@/lib/db/models/EpicBranches"
-import { EpicTestPublication, EpicTestTelemetryHour } from "@/lib/db/models/EpicTelemetry"
+import { EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour } from "@/lib/db/models/EpicTelemetry"
 import { ObservabilityGrant } from "@/lib/db/models/Observability"
 import { Project } from "@/lib/db/models/Project"
 import type { IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { TEST_TELEMETRY_PATH } from "@/features/epics/telemetry/contract"
 import { issueCredential, settlePublications } from "@/features/epics/telemetry/server/credential"
-import { issueTestGrant, scopeOfAuthorization } from "@/features/observability/server/grants"
+import { scopeOfAuthorization } from "@/features/observability/server/grants"
 import type { StartRunData } from "@/features/prognostic-agent/schemas"
-import { handlePrognosticMcpRequest } from "@/features/prognostic-agent/server/mcp"
 import { previewRun } from "@/features/prognostic-agent/server/plan"
 import { getRun, startRun } from "@/features/prognostic-agent/server/runs"
 import { saveAgentSettings } from "@/features/prognostic-agent/server/settings"
@@ -108,7 +143,8 @@ beforeEach(async () => {
     vi.clearAllMocks()
     vi.stubEnv("APP_URL", "https://opex.exemplo")
     resetPrognostic()
-    for (const model of [DevTask, Epic, EpicEnvironment, EpicTestPublication, EpicTestTelemetryHour, ObservabilityGrant, Project]) memory(model).docs.length = 0
+    Object.assign(host, { servers: [], session: null, instructions: [], removed: [], turn: null })
+    for (const model of [DevTask, Epic, EpicEnvironment, EpicTestPublication, EpicTestTelemetryBatch, EpicTestTelemetryHour, ObservabilityGrant, Project]) memory(model).docs.length = 0
     await memory(DevTask).create({ _id: EPIC, code: "OPE-9", title: "Épico" })
     await memory(DevTask).create({ _id: T1, code: "OPE-1", title: "Luz da mesa" })
     await memory(Epic).create({ taskId: EPIC, color: "#fff", icon: "layers", status: "active" })
@@ -161,6 +197,17 @@ describe("motor Opex", () => {
         expect(mocks.openOpex).not.toHaveBeenCalled()
     })
 
+    it("lote que cruza as bordas do período fica de fora e não paga uma análise", async () => {
+        vi.setSystemTime(new Date("2026-12-29T18:20:00Z"))
+        for (const [sequence, engine] of [[1, "rust"], [2, "ts"], [3, "rust"], [4, "ts"]] as const) await send(sequence, engine, 7)
+        const { id } = await startRun(request({ period: undefined, from: "2026-12-29T18:07:00Z", to: "2026-12-29T18:13:00Z" }), owner)
+        await settled(id)
+        const run = await getRun(id)
+        expect(run).toMatchObject({ status: "no_evidence", report: null, testData: { ready: false, batches: 0 }, usage: { totalTokens: 0 } })
+        expect(JSON.stringify(run.testData)).toContain("2 lotes cruzam")
+        expect(mocks.openOpex).not.toHaveBeenCalled()
+    })
+
     it("a ferramenta recusa outra publicação e outro projeto", async () => {
         await send(1, "rust", 7)
         await send(2, "ts", 14)
@@ -178,35 +225,49 @@ describe("motor Opex", () => {
 })
 
 describe("OpenCode no host", () => {
-    it("lê a publicação pelo MCP com a concessão dela, que não abre a observabilidade nem outra análise", async () => {
-        await send(1, "rust", 7)
-        await send(2, "ts", 14)
+    const call = async (url: string, headers: Record<string, string>, args: Record<string, unknown> = { query: "compare" }) => {
+        const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_observability", arguments: args } })
+        return MCP(new Request(url, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body }) as never, { params: Promise.resolve({ runId: url.split("/").at(-1)! }) } as never)
+    }
+
+    it("lê pelo MCP que o adaptador registrou, só o período pedido e só esta publicação", async () => {
+        vi.setSystemTime(new Date("2026-12-29T18:20:00Z"))
+        // As duas pontas têm outra duração: se entrassem, mudariam a média de cada motor.
+        for (const [sequence, engine, average] of [[1, "rust", 30], [2, "ts", 14], [3, "rust", 7], [4, "ts", 30]] as const) await send(sequence, engine, average)
         await saveAgentSettings(settings({ engine: "opencode", limits: { ...settings().limits, maxCostUsd: null } }), owner)
-        const seen = { status: [] as number[], text: "", scope: undefined as unknown }
-        let authorization = ""
-        const call = (runId: string, header: string) =>
-            handlePrognosticMcpRequest(new Request("https://opex.exemplo/mcp", { method: "POST", headers: { authorization: header, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_observability", arguments: { query: "compare" } } }) }), runId)
-        mocks.openHost.mockImplementation(
-            engine(async ({ runId, context, saveResources }) => {
-                if (context.scope.kind !== "test") throw new Error("escopo de produção")
-                const { origin, window } = context.scope
-                const grant = await issueTestGrant({ publicationId: origin.publicationId, from: new Date(window.from), to: new Date(window.to), ttlMinutes: 30, issuedBy: `prognostic:${runId}` })
-                await saveResources({ grantId: grant.id })
-                authorization = `Bearer ${grant.token}`
-                const response = await call(runId, authorization)
-                seen.text = JSON.stringify(await response.json())
-                seen.status = [response.status, (await call(objectId(88), authorization)).status, (await call(runId, `${authorization}x`)).status]
-                seen.scope = await scopeOfAuthorization(authorization)
-            }),
-        )
-        const { id } = await startRun(request(), owner)
+        const seen = { status: [] as number[], text: "", scope: undefined as unknown, refused: "" }
+        host.turn = async () => {
+            const { url, headers } = host.servers[0]!.config
+            const response = await call(url, headers)
+            seen.text = JSON.stringify(await response.json())
+            seen.status = [response.status, (await call(url.replace(/[^/]+$/, objectId(88)), headers)).status, (await call(url, { Authorization: `${headers.Authorization}x` })).status]
+            seen.refused = JSON.stringify(await (await call(url, headers, { query: "compare", publicationId: objectId(77) })).json())
+            seen.scope = await scopeOfAuthorization(headers.Authorization!)
+            return goodReport()
+        }
+        const { id } = await startRun(request({ period: undefined, from: "2026-12-29T18:05:00Z", to: "2026-12-29T18:15:00Z" }), owner)
         await settled(id)
-        expect((await getRun(id)).status).toBe("completed")
+        const run = await getRun(id)
+        expect(run.message).toBeNull()
+        expect(run).toMatchObject({ status: "completed", testData: { batches: 2 } })
+        expect(run.facts.find(({ id: fact }) => fact === run.report!.findings[0]!.facts[0])).toMatchObject({ value: 14, reference: { value: 7 } })
+
+        expect(host.servers).toEqual([expect.objectContaining({ server: `opex_prognostico_${id}`, config: expect.objectContaining({ url: `https://opex.exemplo/api/prognostic-agent/mcp/${id}`, codemode: false }) })])
+        expect(memory(ObservabilityGrant).docs).toEqual([expect.objectContaining({ publicationId, issuedBy: `prognostic:${id}` })])
+        expect(host.instructions).toHaveLength(1)
+        expect(host.instructions[0]).toContain(`opex_prognostico_${id}`)
+        expect(host.instructions[0]!.toLowerCase()).toContain("ambiente de teste")
+
         expect(seen.status).toEqual([200, 401, 401])
         expect(seen.text).toContain("Luz e sombras")
+        expect(seen.refused).toContain('"isError":true')
+        // A concessão não abre a Observabilidade de produção.
         expect(seen.scope).toBeNull()
+        expect(mocks.read).not.toHaveBeenCalled()
         // Depois do fim, o segredo não abre mais nada.
-        expect((await call(id, authorization)).status).toBe(401)
+        const { url, headers } = host.servers[0]!.config
+        expect((await call(url, headers)).status).toBe(401)
+        expect(host.removed).toEqual([`opex_prognostico_${id}`])
     })
 })
 

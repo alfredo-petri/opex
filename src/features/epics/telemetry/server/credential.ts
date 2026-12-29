@@ -4,7 +4,7 @@ import { DomainError } from "@/lib/api/route"
 import { BASE_PATH } from "@/lib/base-path"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from "@/lib/db/models/EpicBranches"
-import { EpicTestPublication, type IEpicTestPublication } from "@/lib/db/models/EpicTelemetry"
+import { EpicTestPublication, EpicTestTelemetryHour, type IEpicTestPublication } from "@/lib/db/models/EpicTelemetry"
 import { isLoopbackHost } from "@/features/agentic/preview-host"
 import { BRANCHES_ERROR, isEnvironmentBusy } from "../../branches/rules"
 import { EPIC_AUDIT_ENTITY } from "../../constants"
@@ -72,46 +72,69 @@ export async function issueCredential(env: Pick<IEpicEnvironment, "_id" | "epicI
     return { id: String(id), variables: variablesOf(`mt_pub_${id}.${secret}`) }
 }
 
+export const isCredentialValid = ({ revokedAt, credentialExpiresAt }: Pick<IEpicTestPublication, "revokedAt" | "credentialExpiresAt">, now: Date) => !revokedAt && credentialExpiresAt > now
+
 /** Publicação dona da credencial. Qualquer divergência dá o mesmo `null`: a resposta não diz o que está errado. */
 export async function publicationOf(authorization: string | null, now: Date): Promise<IEpicTestPublication | null> {
     const [, id, secret] = TOKEN.exec(/^Bearer (\S+)$/i.exec(authorization ?? "")?.[1] ?? "") ?? []
     if (!id || !secret) return null
     const publication = await EpicTestPublication.findOne({ _id: id }).lean()
     if (!publication || !timingSafeEqual(Buffer.from(publication.tokenHash, "hex"), Buffer.from(hashOf(secret), "hex"))) return null
-    return publication.revokedAt || publication.credentialExpiresAt <= now ? null : publication
+    return isCredentialValid(publication, now) ? publication : null
 }
 
-type EnvironmentState = Pick<IEpicEnvironment, "status" | "offline" | "published" | "target" | "attempt">
+type EnvironmentState = Pick<IEpicEnvironment, "status" | "offline" | "published" | "attempt">
 
 /** O vínculo do ambiente decide: no ar, ainda em publicação ou fora. */
 export function publicationState(publication: Pick<IEpicTestPublication, "_id" | "attempt" | "endedAt">, env: EnvironmentState | null): "live" | "pending" | "ended" {
     const id = String(publication._id)
     if (!env || publication.endedAt || env.status === "stopping" || env.status === "stopped") return "ended"
     if (env.published?.telemetry === id && !env.offline) return "live"
-    return isEnvironmentBusy(env.status) && env.target?.telemetry === id && env.attempt === publication.attempt ? "pending" : "ended"
+    return isEnvironmentBusy(env.status) && env.attempt === publication.attempt ? "pending" : "ended"
 }
 
+/** Invalida a gravação de lotes conferidos antes do fim da publicação. Chamar depois de gravar o fim. */
+const fenceWrites = (publicationId: string) => EpicTestTelemetryHour.updateMany({ publicationId }, { $inc: { revision: 1 } })
+
 /**
- * Leva o vínculo do ambiente para as publicações: marca a que está no ar e encerra as que saíram. Pode rodar de novo a qualquer
- * momento; a validade da credencial não depende dela.
+ * Leva o vínculo do ambiente para as publicações: marca a que está no ar e encerra as que saíram, com os horários gravados na
+ * própria troca (`published.liveAt` e `airChangedAt`). Pode rodar de novo a qualquer momento: a rotina refaz o que uma queda
+ * deixou pela metade, e a validade da credencial não depende dela.
  */
 export async function settlePublications(environmentId: string): Promise<void> {
-    const env = await EpicEnvironment.findById(environmentId).lean()
+    // Nesta ordem: uma publicação criada entre as duas leituras não é julgada por um ambiente que ainda não a conhecia.
+    const publications = await EpicTestPublication.find({ environmentId, endedAt: null }).lean()
+    const env = publications.length ? await EpicEnvironment.findById(environmentId).lean() : null
     if (!env) return
     const now = new Date()
-    for (const publication of await EpicTestPublication.find({ environmentId, endedAt: null }).lean()) {
-        const state = publicationState(publication, env)
-        if (state === "live" && !publication.activatedAt) await EpicTestPublication.updateOne({ _id: publication._id, activatedAt: null, endedAt: null }, { $set: { activatedAt: now, expiresAt: null } })
-        if (state === "ended") await EpicTestPublication.updateOne({ _id: publication._id, endedAt: null }, { $set: { endedAt: now, expiresAt: new Date(Number(now) + TELEMETRY_RETENTION_MS) } })
+    for (const publication of publications) {
+        const id = String(publication._id)
+        const open = { _id: publication._id, endedAt: null }
+        // Vale também para a que já saiu sem ter sido marcada: ela esteve no ar e continua no histórico.
+        if (env.published?.telemetry === id && !publication.activatedAt) await EpicTestPublication.updateOne({ ...open, activatedAt: null }, { $set: { activatedAt: env.published.liveAt ?? now, expiresAt: null } })
+        if (publicationState(publication, env) !== "ended") continue
+        await fenceWrites(id)
+        // A tentativa que falhou sem trocar os containers não tem uma troca própria.
+        const endedAt = env.airChangedAt && env.airChangedAt >= publication.createdAt ? env.airChangedAt : now
+        await EpicTestPublication.updateOne(open, { $set: { endedAt, expiresAt: new Date(Number(endedAt) + TELEMETRY_RETENTION_MS) } })
     }
 }
 
-/** "Parar de receber": vale na hora, sem mexer no ambiente. A próxima publicação também nasce desligada. */
+/** Rotina: refaz a marcação de todas as publicações abertas. */
+export async function reconcilePublications(): Promise<void> {
+    for (const environmentId of await EpicTestPublication.distinct("environmentId", { endedAt: null })) await settlePublications(environmentId)
+}
+
+/**
+ * "Parar de receber": vale na hora, sem mexer no ambiente. A próxima publicação também nasce desligada, a menos que outra já tenha
+ * começado: a escolha feita nela é mais nova.
+ */
 export async function revokeTelemetry(epicId: string, projectId: string, publicationId: string, actorId: string): Promise<void> {
     const env = await EpicEnvironment.findOne({ epicId, projectId }).lean()
     const revoked = env && (await EpicTestPublication.updateOne({ _id: publicationId, environmentId: String(env._id), revokedAt: null, endedAt: null }, { $set: { revokedAt: new Date() } }))
     if (!env || !revoked?.matchedCount) throw new DomainError(409, "Esta versão já não recebe telemetria. Confira de novo.", BRANCHES_ERROR.changed)
-    await EpicEnvironment.updateOne({ _id: env._id }, { $set: { telemetry: false } })
+    await fenceWrites(publicationId)
+    if (!isEnvironmentBusy(env.status)) await EpicEnvironment.updateOne({ _id: env._id, status: env.status, attempt: env.attempt }, { $set: { telemetry: false } })
     await recordAudit({ userId: actorId, entidade: EPIC_AUDIT_ENTITY, entidadeId: epicId, acao: AcaoAuditoria.ATUALIZAR, antes: { telemetriaTeste: { repositorio: env.repo, recebendo: true } }, depois: { telemetriaTeste: { repositorio: env.repo, recebendo: false } } })
     await notifyTelemetry(epicId, String(env._id))
 }

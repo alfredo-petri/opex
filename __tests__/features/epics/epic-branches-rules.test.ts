@@ -8,7 +8,7 @@ import { checkIsolation } from '@/features/epics/branches/isolation'
 import { environmentVariablesSchema } from '@/features/epics/branches/schemas'
 import { checkoutContainerEnvsCommand, containerEnvsCommand, parseContainerEnvs } from '@/features/environments/commands'
 import { conflictsCommand, parseConflicts } from '@/features/epics/server/branches/conflicts'
-import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, reviewConfigCommand, teardownCommands, worktreeConfigCommand, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
+import { containersSwapped, environmentFile, fetchBranchCommand, fillVariables, hostPath, linksCommand, localBuildCommand, parseConfigOutput, prepareWorktreeCommand, reviewConfigCommand, teardownCommands, withholdTelemetryCommand, worktreeConfigCommand, type EnvironmentPlan } from '@/features/epics/server/environment/commands'
 
 /** Regras e comandos da sincronização e do ambiente de teste do épico (OPE-290). */
 
@@ -222,6 +222,22 @@ describe('comandos com Git de verdade', () => {
       expect(lstatSync(envFile()).isSymbolicLink()).toBe(false)
       expect(readFileSync(envFile(), 'utf8')).toBe('A=teste\n')
       expect(git(own.worktreePath, 'status', '--porcelain')).toBe('')
+    })
+
+    // O docker de mentira faz o que um `COPY . .` faria: leva a pasta inteira, com o que o Git ignora.
+    it.each([['0', 'A=teste\nOPEX_TELEMETRY_TOKEN=segredo\n'], ['1', null]])('a credencial da telemetria fica fora da imagem e só chega ao subir (build com saída %s)', (exit, running) => {
+      const [image, up, secretDir] = [join(root, 'imagem'), join(root, 'subiu.env'), join(root, 'estado')]
+      writeFileSync(join(root, 'bin', 'docker'), `#!/bin/sh\ncase " $* " in *" build "*) cp -r . '${image}'; exit ${exit};; *" up "*) cp .env '${up}';; *) echo '{"services":{}}';; esac\n`)
+      const sha = commit('epic/x', '.gitignore', '.env\n')
+      sh(`${fetchBranchCommand(checkout, 'epic/x', sha)} && ${prepareWorktreeCommand(own, sha)}`)
+      const exec = (command: string, file: string) => spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, OPEX_EPIC_ENV: Buffer.from(file).toString('base64') } }).status
+      expect(exec(worktreeConfigCommand(own), 'A=teste\nOPEX_TELEMETRY_TOKEN=segredo\n')).toBe(0)
+      expect(exec(withholdTelemetryCommand(own, secretDir, 'a1'), 'A=teste\n')).toBe(0)
+      expect(exec(localBuildCommand(own, { secretDir, attempt: 'a1' }).run, '')).toBe(Number(exit))
+      expect(readFileSync(join(image, '.env'), 'utf8')).toBe('A=teste\n')
+      expect(spawnSync('grep', ['-r', 'segredo', image]).status).toBe(1)
+      expect(existsSync(up) ? readFileSync(up, 'utf8') : null).toBe(running)
+      expect(statSync(join(secretDir, 'env-a1')).mode & 0o777).toBe(0o600)
     })
   })
 
