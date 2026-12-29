@@ -74,3 +74,16 @@ it("o acompanhamento mostra o que poupou, por que esperou e o resultado das corr
     expect(part.bars.find(({ id }) => id === "waits")?.items.map(({ key, value }) => [key, value])).toEqual([["evidence", 3], ["budget", 1]])
     expect(part.bars.find(({ id }) => id === "comparisons")?.items.map(({ key }) => key)).toEqual(["regression", "resolved", "inconclusive"])
 })
+
+it("a análise de teste conta como uso, mas não entra nos ciclos nem nas propostas (OPE-293)", async () => {
+    const range = { from: new Date(Date.now() - DAY), to: new Date(Date.now() + DAY) }
+    const read = async () => {
+        const { kpis } = await prognosticMetrics({ range, mode: "day", bucket: { mode: "day", from: range.from, to: range.to } } as unknown as MetricsContext)
+        return Object.fromEntries(kpis.map(({ id, value }) => [id, value]))
+    }
+    const before = await read()
+    await add({ origin: { kind: "test" }, checks: [check({ taskId: null, code: null, ready: true })], report: report([finding()]), proposals: [{ fingerprint: "teste" }], cost: { effectiveUsd: 9 }, startedAt: new Date(Date.now() - 6_000_000) })
+    const after = await read()
+    expect(after).toMatchObject({ proposals: before.proposals, cycleCost: before.cycleCost, cycleDuration: before.cycleDuration, evidence: before.evidence })
+    expect([after.analyses, after.findings]).toEqual([before.analyses! + 1, before.findings! + 1])
+})

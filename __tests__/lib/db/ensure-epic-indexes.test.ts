@@ -12,6 +12,10 @@ vi.mock('@/lib/db/models/EpicBranches', () => {
   const model = (name: string) => ({ createIndexes: async () => void mocks.created.push(name) })
   return { EpicBranchSync: model('EpicBranchSync'), EpicEnvironment: model('EpicEnvironment') }
 })
+vi.mock('@/lib/db/models/EpicTelemetry', () => {
+  const model = (name: string) => ({ createIndexes: async () => void mocks.created.push(name) })
+  return { EpicTestPublication: model('EpicTestPublication'), EpicTestTelemetryHour: model('EpicTestTelemetryHour') }
+})
 
 import { ensureEpicIndexes } from '@/lib/db/migrations/ensure-epic-indexes'
 
@@ -20,7 +24,7 @@ beforeEach(() => void (mocks.created.length = 0))
 describe('ensureEpicIndexes', () => {
   it('cria os índices de todas as coleções dos épicos, inclusive a das entregas finais', async () => {
     await ensureEpicIndexes()
-    expect(mocks.created.sort()).toEqual(['Epic', 'EpicBranchSync', 'EpicEnvironment', 'EpicOperation', 'EpicPromotion', 'TaskDelivery', 'TaskDependency', 'TaskRelationSync'])
+    expect(mocks.created.sort()).toEqual(['Epic', 'EpicBranchSync', 'EpicEnvironment', 'EpicOperation', 'EpicPromotion', 'EpicTestPublication', 'EpicTestTelemetryHour', 'TaskDelivery', 'TaskDependency', 'TaskRelationSync'])
   })
 
   it('o índice é único e só vale para a entrega aberta', async () => {
@@ -33,5 +37,11 @@ describe('ensureEpicIndexes', () => {
     expect(EpicBranchSync.schema.indexes()).toContainEqual([{ openKey: 1 }, expect.objectContaining({ unique: true })])
     expect(EpicEnvironment.schema.indexes()).toContainEqual([{ epicId: 1, projectId: 1 }, expect.objectContaining({ unique: true })])
     expect(EpicEnvironment.schema.indexes()).toContainEqual([{ port: 1 }, expect.objectContaining({ unique: true })])
+  })
+
+  it('telemetria de teste: um resumo por publicação e hora, apagado sozinho ao vencer (OPE-293)', async () => {
+    const { EpicTestPublication, EpicTestTelemetryHour } = await vi.importActual<typeof import('@/lib/db/models/EpicTelemetry')>('@/lib/db/models/EpicTelemetry')
+    expect(EpicTestTelemetryHour.schema.indexes()).toContainEqual([{ publicationId: 1, hour: 1 }, expect.objectContaining({ unique: true })])
+    for (const model of [EpicTestPublication, EpicTestTelemetryHour]) expect(model.schema.indexes()).toContainEqual([{ expiresAt: 1 }, expect.objectContaining({ expireAfterSeconds: 0 })])
   })
 })

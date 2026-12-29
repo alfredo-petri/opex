@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Switch } from "@/components/ui/switch"
 import { apiErrorMessage } from "@/lib/api"
@@ -26,12 +26,15 @@ interface TelemetryOptionProps {
 }
 
 function TelemetryOption({ repo: { projectName, telemetry }, checked, disabled, onChange }: TelemetryOptionProps) {
+    const id = useId()
     return (
         <div className="space-y-1 rounded-md border p-3">
-            <label className="flex items-center justify-between gap-3 text-sm">
-                <span className="min-w-0 break-words">Receber telemetria desta versão</span>
-                <Switch aria-label={`Receber telemetria desta versão de ${projectName}`} checked={checked} disabled={disabled || telemetry.blocked !== null} onCheckedChange={onChange} />
-            </label>
+            <div className="flex items-center justify-between gap-3 text-sm">
+                <label htmlFor={id} className="min-w-0 break-words">
+                    Receber telemetria desta versão
+                </label>
+                <Switch id={id} aria-label={`Receber telemetria desta versão de ${projectName}`} checked={checked} disabled={disabled || telemetry.blocked !== null} onCheckedChange={onChange} />
+            </div>
             <p className="break-words text-xs text-muted-foreground">{telemetry.blocked ?? "A aplicação envia agregados de uso para análise, sem dados de quem usou."}</p>
             {checked && telemetry.delivered === false && <p className="break-words text-xs text-warning">O Compose não entrega OPEX_TELEMETRY_* a nenhum serviço: nada vai chegar. Acrescente env_file ou as variáveis ao serviço do servidor.</p>}
         </div>
