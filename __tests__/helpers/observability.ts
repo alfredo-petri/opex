@@ -131,7 +131,7 @@ class FakePrometheus {
   events: CounterEvent[] = []
   /** Períodos em que o alvo não respondeu à coleta. */
   down: { from: number; to: number }[] = []
-  /** Intervalo entre coletas: com ele, um aumento só aparece na janela que tem a coleta anterior e a seguinte. Nulo = coleta contínua. */
+  /** Intervalo entre coletas: com ele, um aumento só aparece na janela que tem a coleta anterior e a seguinte, e o total é extrapolado até as bordas, como no `increase`. Nulo = coleta contínua. */
   scrapeEvery: number | null = null
   /** Métricas que o alvo deixou de expor, mesmo respondendo. */
   absent: string[] = []
@@ -160,6 +160,14 @@ class FakePrometheus {
     this.add('opex', 'opex_api_requests_total', { operation, result }, at, times)
     this.add('opex', 'opex_api_request_duration_seconds_sum', { operation }, at, seconds * times)
     for (const le of [...API_LIMITS, Infinity]) this.add('opex', 'opex_api_request_duration_seconds_bucket', { operation, le: le === Infinity ? '+Inf' : String(le) }, at, seconds <= le ? times : 0)
+  }
+
+  private extrapolation(from: number, to: number): number {
+    const every = this.scrapeEvery
+    if (every === null) return 1
+    const first = Math.ceil((from - every / 2) / every) * every + every / 2
+    const last = Math.floor((to - every / 2) / every) * every + every / 2
+    return (to - from) / (last - first)
   }
 
   /** As coletas caem no meio do intervalo, nunca na borda de uma hora. */
@@ -198,7 +206,7 @@ class FakePrometheus {
               if (this.sees(event.at, from, to)) sample.value += event.value
               found.set(key, sample)
             }
-            return [...found.values()]
+            return [...found.values()].map((sample) => ({ ...sample, value: sample.value * this.extrapolation(from, to) }))
           })
         }),
       metrics: ({ project }) => guard(() => ({ metrics: this.exposed[project] ?? [], truncated: false })),

@@ -99,8 +99,7 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
 1. Copia as versões: `telemetry_releases` no Opex, deploys com sucesso dos Ambientes e do GitHub Actions nos demais.
 2. Registra a primeira e a última medição de cada operação e a versão em que ela apareceu.
 3. Verifica o site de cada projeto no Umami (pelo ID), o alvo no Prometheus e se ele já publica as métricas do SDK.
-4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas e as que um deploy comprovado depois
-   dividiu, enquanto o Prometheus as tem.
+4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas (ver "Hora já medida").
 5. Compara no GitHub os commits de cada troca de versão. Uma falha é repetida depois, com espera crescente.
 
 - Uma hora é um documento só. Com deploy no meio, ela tem um trecho por versão (`segments`), divididos no instante da troca.
@@ -110,10 +109,11 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
   e parado volta com aumento zero, e isso comprova a falta de uso; sem série nenhuma, é falta de coleta.
 - A hora só conta como consolidada depois de gravada. Um documento recusado pelo schema derruba a gravação
   (`throwOnValidationError`): `consolidatedUntil` não avança e a leitura continua no Prometheus.
-- Hora sem coleta é gravada com zero. Uma leitura nova só substitui a hora gravada se repuser o que ela tinha: com o Prometheus
-  recriado, ou com um trecho sem coleta ou curto demais para ser lido (menos de 2 min), vale a gravada.
-  Vale também quando alguma contagem diminui (total, resultado, erro ou faixa), mesmo com cobertura completa: o que aconteceu entre as
-  duas coletas que cercam um corte não aparece em nenhum dos dois trechos.
+- Hora sem coleta é gravada com zero.
+- **Hora já medida**: uma leitura nova só a substitui se tiver os mesmos trechos e repetir todas as medidas gravadas, inclusive a soma
+  das durações; ela pode acrescentar operações. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
+  também não a divide: o que aconteceu entre as duas coletas que cercam o corte sumiria dos dois trechos, e a extrapolação do `increase`
+  esconde essa perda.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.
 - Na prévia o agendador não roda (ver `deployment.md`): ela mostra o histórico gravado pela produção.
 
@@ -168,8 +168,8 @@ valem nos dois lados.
 - Trocar ou retirar a fonte de deploy encerra o período da versão no ar. Até outra fonte comprovar uma versão, o trecho é uma lacuna: não há
   versão atual, as medições ficam sem versão e as entregas não contam como expostas.
 - **Prova que chega depois** (o GitHub voltou, por exemplo): a leitura das horas fechadas usa a versão conhecida agora, não a gravada, em
-  qualquer idade do histórico. Só a hora que cruza a troca precisa ser refeita no Prometheus. Até lá, ou se ele não repõe a hora inteira, ela fica sem
-  versão, e as consultas por versão, tarefa ou épico trazem a lacuna `version`. A primeira versão das operações também é preenchida.
+  qualquer idade do histórico. A hora que cruza a troca não é dividida (ver "Hora já medida"): os totais continuam
+  completos, ela fica sem versão, e as consultas por versão, tarefa ou épico trazem a lacuna `version`. A primeira versão das operações também é preenchida.
 - A entrega está numa versão quando o commit do merge está entre os que a troca trouxe. Um rollback a retira; publicar de novo a
   devolve. Troca não conferida no GitHub aparece como "não conferida", não como "sem entregas".
 - Os merges vêm de `task_deliveries` e, nas tarefas avulsas, do PR da mesa.
