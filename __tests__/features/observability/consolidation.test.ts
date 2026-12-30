@@ -199,6 +199,29 @@ describe('consolidação', () => {
       expect(await read()).toEqual(after)
     })
 
+    it('a contagem que se recupera antes das durações e das falhas não muda a média nem a taxa de erro', async () => {
+      const [hour, id] = [NOW - 2 * HOUR, 'engramind']
+      const doc = projectDoc(id)
+      const group = doc.mappings[0].groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+      group.failures = { metric: 'falhas_total', outcomeLabel: null, outcomes: [], outcome: 'unknown' }
+      const labels = { [group.operationLabel]: 'busca' }
+      const add = (metric: string, value: number) => prometheus.add(id, metric, labels, hour + 10 * MINUTE, value)
+      const read = async () => {
+        await runObservabilityRollup(at(NOW))
+        return (await operationsOf(id)).data.items.find(({ operation }) => operation === `${group.id}.busca`)!
+      }
+      add(group.total.metric, 60)
+      add(group.durationSum, 12)
+      add('falhas_total', 6)
+      expect(await read()).toMatchObject({ count: 60, averageMs: 200, errors: 6, errorRate: 0.1 })
+      add(group.total.metric, 60)
+      expect(await read()).toMatchObject({ count: 120, averageMs: 200, errors: 6, errorRate: 0.1 })
+      // Repetir a leitura, ou recuperar só parte das durações, também não.
+      expect(await read()).toMatchObject({ count: 120, averageMs: 200, errorRate: 0.1 })
+      add(group.durationSum, 1)
+      expect(await read()).toMatchObject({ count: 120, averageMs: 200, errorRate: 0.1 })
+    })
+
     it('a série de falhas que chega depois corrige os resultados', async () => {
       const hour = NOW - 2 * HOUR
       addOpexRelease('b1', sha(1), [NOW - 3 * DAY])

@@ -38,6 +38,8 @@ const ceilHour = (at: number) => Math.ceil(at / HOUR_MS) * HOUR_MS
 /** Não diminuiu, com folga só para arredondamento: a mesma consulta sobre os mesmos dados devolve os mesmos números. */
 const holds = (saved: number, next: number) => next >= saved - 1e-6 * Math.max(1, saved)
 
+const same = (a: number, b: number) => holds(a, b) && holds(b, a)
+
 /** Medidas de uma operação, por nome. Um sucesso pode virar falha quando a série de falhas chega depois: por isso os sucessos só entram na soma dos resultados. */
 const measuresOf = ({ count, ok, cancelled, timed, totalMs, errors, buckets }: IObservabilityRow): Record<string, number> => ({
     count,
@@ -64,19 +66,52 @@ const keepsHour = (saved: IObservabilityHour["segments"], next: readonly Collect
     })
 
 /**
- * Horas já medidas que a nova leitura não repõe: o Prometheus foi recriado ou perdeu uma parte, ou um deploy comprovado depois mudou
- * os trechos. Vale a gravada. Dividir uma hora perde o que aconteceu entre as duas coletas que cercam o corte, e a estimativa do
- * `increase` esconde essa perda: não há como comprovar que a divisão preserva as medições.
+ * Junta a releitura à operação já gravada. Contagem, durações e falhas são consultas separadas, e uma pode se recuperar antes da outra.
+ * Quando a contagem cresce, nada comprova que as outras cobrem as medições novas: valem a duração e os resultados da amostra anterior, e o
+ * que passa dela conta só no uso.
  */
-async function keptHours(project: string, segments: readonly CollectedSegment[]): Promise<Set<number>> {
-    const hours = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))]
-    const saved = await ObservabilityHour.find({ project, environment: "production", hour: { $in: hours.map((hour) => new Date(hour)) }, coverage: { $gt: 0 } }).select({ hour: 1, segments: 1 }).lean<Pick<IObservabilityHour, "hour" | "segments">[]>()
-    return new Set(saved.filter((item) => !keepsHour(item.segments, segments.filter(({ startAt }) => floorHour(startAt) === item.hour.getTime()))).map(({ hour }) => hour.getTime()))
+function mergeRow(saved: IObservabilityRow, next: IObservabilityRow, separateFailures: boolean): IObservabilityRow {
+    const sameCount = same(saved.count, next.count)
+    const classified = (row: IObservabilityRow) => measuresOf(row).classified
+    const { timed, totalMs, buckets, limits } = (saved.timed > 0 ? same(saved.timed, next.timed) : sameCount) ? next : saved
+    // Com o resultado na própria contagem, os dois vêm da mesma série e andam juntos.
+    const { ok, cancelled, errors } = !separateFailures || (sameCount && (classified(saved) === 0 || same(classified(saved), saved.count))) ? next : saved
+    return { ...next, timed, totalMs, buckets, limits, ok, cancelled, errors }
 }
 
-async function saveHours(project: string, collected: readonly CollectedSegment[], now: Date): Promise<void> {
-    const kept = await keptHours(project, collected)
-    const segments = collected.filter(({ startAt }) => !kept.has(floorHour(startAt)))
+/**
+ * O que gravar de cada hora. Fica de fora a hora já medida que a nova leitura não repõe: o Prometheus foi recriado ou perdeu uma parte, ou
+ * um deploy comprovado depois mudou os trechos. Vale a gravada. Dividir uma hora perde o que aconteceu entre as duas coletas que cercam o
+ * corte, e a estimativa do `increase` esconde essa perda: não há como comprovar que a divisão preserva as medições.
+ */
+async function reconcile(observed: ObservedProject, collected: readonly CollectedSegment[]): Promise<CollectedSegment[]> {
+    const byHour = Map.groupBy(collected, ({ startAt }) => floorHour(startAt))
+    const saved = await ObservabilityHour.find({ project: observed.id, environment: "production", hour: { $in: [...byHour.keys()].map((hour) => new Date(hour)) }, coverage: { $gt: 0 } }).select({ hour: 1, segments: 1 }).lean<Pick<IObservabilityHour, "hour" | "segments">[]>()
+    for (const { hour, segments } of saved) {
+        const own = byHour.get(hour.getTime()) ?? []
+        if (!keepsHour(segments, own)) {
+            byHour.delete(hour.getTime())
+            continue
+        }
+        const separate = (observed.mappingAt(hour.getTime())?.groups ?? []).filter(({ failures }) => failures).map(({ id }) => `${id}.`)
+        const merged = own.map((segment) => {
+            const before = segments.find(({ startAt }) => startAt.getTime() === segment.startAt)?.rows ?? []
+            return {
+                ...segment,
+                rows: segment.rows.map((row) => {
+                    const old = before.find(({ layer, operation }) => layer === row.layer && operation === row.operation)
+                    return old ? mergeRow(old, row, separate.some((prefix) => row.operation.startsWith(prefix))) : row
+                }),
+            }
+        })
+        byHour.set(hour.getTime(), merged)
+    }
+    return [...byHour.values()].flat()
+}
+
+async function saveHours(observed: ObservedProject, collected: readonly CollectedSegment[], now: Date): Promise<void> {
+    const project = observed.id
+    const segments = await reconcile(observed, collected)
     if (segments.length === 0) return
     const hours = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))]
     // Uma hora, um documento: quem lê durante a gravação vê a divisão antiga inteira ou a nova inteira, nunca as duas.
@@ -195,7 +230,7 @@ async function consolidateProject(reader: PrometheusReader, observed: ObservedPr
         const segments = await collectSegments(reader, observed, hourSegments(spans, cursor, end, pauses))
         claimed ||= await claimHistory(observed, now)
         if (!claimed) return saved
-        await saveHours(project, segments, new Date(now))
+        await saveHours(observed, segments, new Date(now))
         const seen = new Map<string, SeenOperation>()
         for (const { startAt, endAt, releaseId, rows } of segments) for (const { operation } of rows) seen.set(operation, { first: startAt, releaseId, ...seen.get(operation), last: endAt })
         await saveOperations(project, "production", seen)
