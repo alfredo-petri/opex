@@ -306,7 +306,7 @@ sem pedido explícito.
 - Telemetria (OPE-275): `telemetry-updated` (`{ environment }`) em `private-app` a cada gravação dos resumos ou verificação das
   fontes, e `telemetry-config-updated` (`{ environment }`) quando a coleta ou a amostragem muda (ver
   `aicontext/modules/telemetry.md`).
-- Observabilidade (OPE-276): `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" }`) em
+- Observabilidade (OPE-276): `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" | "telemetry" }`) em
   `private-app` quando a rotina `observability-rollup` grava horas ou versões, quando o dono decide um vínculo e quando o cadastro
   de um projeto muda (`project`, OPE-283) (ver `aicontext/modules/observability.md`).
 - Agente Prognóstico (OPE-277): `prognostic-run-updated` (`{ id, epicId, status, stage }`) a cada mudança de uma análise,

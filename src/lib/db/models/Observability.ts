@@ -1,5 +1,6 @@
 import { Schema, model, models, type Model } from "mongoose"
 import type { MappingVersion, Pause } from "@/features/observability/logic/mapping"
+import type { ProofCut } from "@/features/observability/logic/releases"
 
 /** Coleções da observabilidade dos projetos (OPE-276, OPE-283). Ver aicontext/modules/observability.md. */
 
@@ -22,6 +23,10 @@ export interface IObservabilityProject {
     environmentSince: Date | null
     /** `dono/nome` no GitHub. */
     repository: string | null
+    /** Job do GitHub Actions que publica o projeto. Vale a partir de `since`; `baselineAt` = a versão no ar naquele momento já foi registrada; `recheckAt` = falta registrar a que estava no ar quando a outra fonte saiu. */
+    deploy?: { workflow: string; job: string; branch: string; since: Date; baselineAt: Date | null; recheckAt?: Date | null } | null
+    /** Quando uma fonte de deploy foi trocada ou retirada: a prova que ela deu não vale daí em diante. */
+    proofCuts?: ProofCut[]
     /** Versões do mapeamento: cada hora é lida com a que valia nela. Vazia = sem métricas próprias. */
     mappings: MappingVersion[]
     /** Nome e funcionalidade exibidos, por operação (`grupo.valor`). Valem para todo o histórico. */
@@ -52,6 +57,8 @@ const ObservabilityProjectSchema = new Schema<IObservabilityProject>(
         environmentId: { type: String, default: null },
         environmentSince: { type: Date, default: null },
         repository: { type: String, default: null },
+        deploy: { type: Schema.Types.Mixed, default: null },
+        proofCuts: { type: Schema.Types.Mixed, default: () => [] },
         mappings: { type: Schema.Types.Mixed, default: () => [] },
         operations: { type: Schema.Types.Mixed, default: () => [] },
         features: { type: Schema.Types.Mixed, default: () => [] },
@@ -82,6 +89,8 @@ export interface IObservabilityRow {
     totalMs: number
     buckets: number[] | null
     limits: number[] | null
+    /** Séries que mudaram numa releitura, ou ficaram atrás da contagem: nada comprova que cobrem todas as medições. */
+    partial?: ("durations" | "outcomes")[]
 }
 
 /** Parte de uma hora em que uma versão esteve no ar. */
@@ -138,7 +147,9 @@ export interface IObservabilityRelease {
     version: string | null
     commit: string | null
     starts: Date[]
-    source: "telemetry" | "deploy"
+    /** Fontes de deploy que comprovam cada início (`fonte|instante`). */
+    proofs?: string[]
+    source: "telemetry" | "deploy" | "github"
     expiresAt: Date
 }
 
@@ -151,6 +162,7 @@ const ObservabilityReleaseSchema = new Schema<IObservabilityRelease>(
         version: { type: String, default: null },
         commit: { type: String, default: null },
         starts: { type: [Date], default: [] },
+        proofs: { type: [String], default: [] },
         source: { type: String, required: true },
         expiresAt: { type: Date, required: true },
     },
@@ -321,6 +333,16 @@ export interface IObservabilityState {
     gaps: { from: Date; to: Date }[]
     prometheus: IObservabilitySignal | null
     umami: IObservabilitySignal | null
+    /** Leitura dos deploys do GitHub Actions. */
+    deploys?: IObservabilitySignal | null
+    /** Até quando as execuções foram lidas com sucesso. */
+    deploysReadAt?: Date | null
+    /** Ativação da fonte que gravou os campos de deploy. Os de outra não valem. */
+    deploysSince?: Date | null
+    /** Varredura que não coube numa leitura e onde ela continua. */
+    deploysScan?: { startedAt: Date; before: Date; seen: number[] } | null
+    /** Muda a cada avanço da leitura e a cada troca de fonte: uma gravação atrasada não desfaz a outra. */
+    deploysRevision?: number
 }
 
 const ObservabilityStateSchema = new Schema<IObservabilityState>(
@@ -335,6 +357,11 @@ const ObservabilityStateSchema = new Schema<IObservabilityState>(
         gaps: { type: [new Schema({ from: { type: Date, required: true }, to: { type: Date, required: true } }, { _id: false })], default: [] },
         prometheus: { type: Schema.Types.Mixed, default: null },
         umami: { type: Schema.Types.Mixed, default: null },
+        deploys: { type: Schema.Types.Mixed, default: null },
+        deploysReadAt: { type: Date, default: null },
+        deploysSince: { type: Date, default: null },
+        deploysScan: { type: Schema.Types.Mixed, default: null },
+        deploysRevision: { type: Number, default: 0 },
     },
     { collection: "observability_state", versionKey: false },
 )

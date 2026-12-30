@@ -104,6 +104,16 @@ export const repositorySchema = z
     .trim()
     .regex(/^[\w-]{1,39}\/[\w.-]{1,100}$/, "Use o formato dono/repositório")
 
+export const deploySchema = z.strictObject({
+    workflow: z
+        .string()
+        .trim()
+        .regex(/^[\w.-]{1,100}\.ya?ml$/, "Escolha o workflow")
+        .describe("Nome do arquivo em .github/workflows"),
+    job: z.string().trim().min(1, "Escolha o job").max(200, "Nome longo demais").describe("Nome do job que publica, como aparece na execução"),
+    branch: z.string().trim().min(1, "Escolha a branch").max(200, "Nome longo demais").describe("Branch publicada em produção"),
+})
+
 const fields = {
     name: shortText("Informe o nome do projeto").describe("Nome exibido"),
     websiteId: z
@@ -117,6 +127,7 @@ const fields = {
         .nullable()
         .describe("Id do ambiente do Opex que publica o projeto (dá as versões). Nulo = sem ambiente"),
     repository: repositorySchema.nullable().describe("Repositório dono/nome (dá as entregas de cada versão). Nulo = sem repositório"),
+    deploy: deploySchema.nullable().describe("Job do GitHub Actions que publica o projeto em produção (comprova as versões publicadas fora do Opex). Exige repository. Nulo = sem GitHub Actions"),
     groups: groupsSchema.describe("Mapeamento completo das métricas próprias do projeto. As do SDK não entram"),
     sdkNames: names.describe("Nomes exibidos das operações do SDK"),
 }
@@ -132,6 +143,7 @@ export const createObservabilityProjectSchema = z.strictObject({
     websiteId: fields.websiteId.default(null),
     environmentId: fields.environmentId.default(null),
     repository: fields.repository.default(null),
+    deploy: fields.deploy.default(null),
     groups: fields.groups.default([]),
     sdkNames: fields.sdkNames,
 })
@@ -147,6 +159,7 @@ export const updateObservabilityProjectSchema = z.strictObject({
     websiteId: fields.websiteId.optional(),
     environmentId: fields.environmentId.optional(),
     repository: fields.repository.optional(),
+    deploy: fields.deploy.optional(),
     groups: fields.groups.optional(),
     sdkNames: z.array(operationNameSchema).max(MAX_LABEL_VALUES).optional().describe("Nomes exibidos das operações do SDK"),
 })
@@ -164,6 +177,7 @@ export const checkObservabilityProjectSchema = z.strictObject({
     websiteId: fields.websiteId.default(null),
     environmentId: fields.environmentId.default(null),
     repository: fields.repository.default(null),
+    deploy: fields.deploy.default(null),
     groups: fields.groups.default([]),
     parts: z.array(z.enum(CHECK_PARTS)).min(1).default([...CHECK_PARTS]).describe("O que conferir. Padrão: tudo"),
 })
@@ -174,3 +188,5 @@ export type CheckObservabilityProjectValues = z.output<typeof checkObservability
 export const observabilitySourcesSchema = z.strictObject({
     project: observabilityProjectSchema.optional().describe("Com um projeto, lista também as métricas que ele expõe, com rótulos e valores, e um mapeamento sugerido"),
 })
+
+export const deployOptionsSchema = z.strictObject({ repository: repositorySchema, workflow: deploySchema.shape.workflow.optional() })

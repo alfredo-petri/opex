@@ -29,6 +29,7 @@ import { seedOpexEnvironmentServer } from "./seed-opex-environment-server"
 import { copyBuilderToOpexServer } from "./copy-builder-to-opex-server"
 import { ensureEpicIndexes } from "./ensure-epic-indexes"
 import { ensureObservabilityIndexes } from "./ensure-observability-indexes"
+import { ensureProductionTelemetryIndexes } from "./ensure-production-telemetry-indexes"
 import { ensurePrognosticIndexes } from "./ensure-prognostic-indexes"
 import { ensurePrognosticMonitorIndexes } from "./ensure-prognostic-monitor-indexes"
 
@@ -78,4 +79,6 @@ registerMigrations(
     // OPE-277: índices do Agente Prognóstico.
     { name: "ensure-prognostic-indexes", run: () => ensurePrognosticIndexes() },
     { name: "ensure-prognostic-monitor-indexes", run: () => ensurePrognosticMonitorIndexes() },
+    // OPE-294: índices da telemetria de produção.
+    { name: "ensure-production-telemetry-indexes", run: () => ensureProductionTelemetryIndexes() },
 )

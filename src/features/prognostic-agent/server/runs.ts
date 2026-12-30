@@ -251,7 +251,7 @@ export async function listRuns({ epicId, statuses, engines, origins, from, to, q
     }
     const [runs, total] = await Promise.all([
         PrognosticRun.find(filter)
-            .select({ checks: 0, steps: 0, health: 0, baseline: 0, comparisons: 0, testData: 0 })
+            .select({ checks: 0, steps: 0, health: 0, baseline: 0, comparisons: 0, testData: 0, detailData: 0 })
             .sort({ createdAt: -1 })
             .skip((page - 1) * PAGE_SIZE)
             .limit(PAGE_SIZE)
@@ -282,6 +282,7 @@ export async function getRun(id: string): Promise<RunDetailDto> {
         scope: run.scope,
         previousFrom: iso(run.window.previousFrom),
         testData: run.testData ?? null,
+        detailData: run.detailData ?? null,
         config: { source, settings, provider, providerLabel, model, modelLabel, variant },
         consumption: run.consumption,
         stages: run.stages.map(({ id: stage, startedAt, finishedAt, outcome }) => ({ id: stage, startedAt: startedAt ? iso(startedAt) : null, finishedAt: finishedAt ? iso(finishedAt) : null, outcome })),

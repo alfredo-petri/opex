@@ -75,24 +75,267 @@ describe('consolidação', () => {
     expect((await apiTotal()).count).toBe(7)
   })
 
-  it('um deploy registrado depois refaz a hora sem deixar o trecho antigo', async () => {
+  it('um deploy registrado depois não divide a hora já medida', async () => {
     addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
     prometheus.request(NOW - 110 * MINUTE, { times: 2 })
     prometheus.request(NOW - 70 * MINUTE, { times: 2 })
     await runObservabilityRollup(at(NOW))
     addOpexRelease('b2', sha(2), [NOW - 90 * MINUTE])
     await runObservabilityRollup(at(NOW))
-    expect(segmentsOf(NOW - 2 * HOUR).map(({ releaseId }) => releaseId)).toEqual(['b1', 'b2'])
+    expect(segmentsOf(NOW - 2 * HOUR).map(({ releaseId }) => releaseId)).toEqual(['b1'])
     expect((await apiTotal()).count).toBe(4)
   })
 
-  it('quem lê enquanto uma hora é refeita vê a divisão antiga ou a nova, nunca as duas', async () => {
+  describe('prova que chega depois de a hora sair do reprocessamento', () => {
+    const [A, B] = [sha(1).slice(0, 12), sha(2).slice(0, 12)]
+    const CUT = NOW - 10 * HOUR
+    const release = (commit: string, start: number) => db.releases.docs.push({ _id: `opex|production|${commit}`, project: 'opex', environment: 'production', releaseId: commit, version: null, commit, starts: [at(start)], source: 'github', expiresAt: at(NOW + 400 * DAY) })
+    const read = async (id: string) => {
+      clearLiveCache()
+      const { data, gaps } = await runObservabilityRead({ query: 'operations', project: 'opex', period: '24h', releases: [id] }, { kind: 'owner' }, NOW)
+      return { count: data.items.reduce((sum, { count }) => sum + count, 0), gap: gaps.some(({ message }) => message.includes('fora da separação por versão')) }
+    }
+    beforeEach(async () => {
+      release(A, NOW - 3 * DAY)
+      projectDoc('opex').proofCuts = [{ at: at(CUT), source: 'env-x-0' }]
+      prometheus.request(NOW - 8 * HOUR + 10 * MINUTE, { times: 3 })
+      prometheus.request(NOW - 8 * HOUR + 50 * MINUTE, { times: 4 })
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(NOW - 8 * HOUR)).toMatchObject([{ releaseId: null }])
+      expect((await read(A)).count).toBe(0)
+      expect(db.operations.docs).toMatchObject([{ operation: 'api.tasks' }])
+    })
+    /** A continuou no ar desde o corte. */
+    const proveA = () => (db.releases.docs[0]!.starts as Date[]).push(at(CUT))
+
+    it('a mesma versão recupera a hora, mesmo sem o Prometheus', async () => {
+      db.operations.docs[0]!.firstSeenAt = at(NOW - 8 * HOUR)
+      proveA()
+      prometheus.events = []
+      expect(await read(A)).toEqual({ count: 7, gap: false })
+      await runObservabilityRollup(at(NOW))
+      expect(db.operations.docs[0]).toMatchObject({ firstReleaseId: A })
+    })
+
+    it('a hora que cruza a troca fica inteira e sem versão, e a consulta por versão avisa', async () => {
+      proveA()
+      release(B, NOW - 8 * HOUR + 30 * MINUTE)
+      const saved = structuredClone(segmentsOf(NOW - 8 * HOUR))
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(NOW - 8 * HOUR)).toEqual(saved)
+      expect([await read(A), await read(B)]).toEqual([{ count: 0, gap: true }, { count: 0, gap: true }])
+      expect((await apiTotal(NOW, '24h')).count).toBe(7)
+    })
+  })
+
+  describe('hora já medida', () => {
+    const operationsOf = async (project: string, releases?: string[]) => {
+      clearLiveCache()
+      return runObservabilityRead({ query: 'operations', project, period: '24h', ...(releases ? { releases } : {}) }, { kind: 'owner' }, NOW)
+    }
+    const warned = async (project: string, release: string) => (await operationsOf(project, [release])).gaps.some(({ message }) => message.includes('fora da separação por versão'))
+
+    // Uma hora fora do reprocessamento normal e outra ainda dentro dele.
+    it.each([8, 2])('um deploy no último minuto, comprovado depois, mantém o total de %s h atrás', async (ago) => {
+      const hour = NOW - ago * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 5 })
+      prometheus.request(hour + 59.5 * MINUTE, { times: 2 })
+      await runObservabilityRollup(at(NOW))
+      addOpexRelease('b2', sha(2), [hour + 59 * MINUTE])
+      for (let run = 0; run < 2; run++) await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(hour)).toHaveLength(1)
+      expect([(await apiTotal(NOW, '24h')).count, await warned('opex', 'b1')]).toEqual([7, true])
+    })
+
+    it.each([8, 2])('a extrapolação não esconde a requisição lenta entre as duas coletas do corte, há %s h', async (ago) => {
+      const [hour, id] = [NOW - ago * HOUR, 'engramind']
+      const deploy = hour + 30 * MINUTE
+      const release = (commit: string, start: number) => db.releases.docs.push({ _id: `${id}|production|${commit}`, project: id, environment: 'production', releaseId: commit, version: null, commit, starts: [at(start)], source: 'github', expiresAt: at(NOW + 400 * DAY) })
+      const { groups } = projectDoc(id).mappings[0]
+      const group = groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+      const request = (when: number, times: number, seconds: number) => {
+        prometheus.add(id, group.total.metric, { [group.operationLabel]: 'busca' }, when, times)
+        prometheus.add(id, group.durationSum, { [group.operationLabel]: 'busca' }, when, times * seconds)
+      }
+      prometheus.scrapeEvery = 30_000
+      release('a1', NOW - 3 * DAY)
+      request(hour + 10 * MINUTE, 60, 0.1)
+      request(deploy + 10 * MINUTE, 60, 0.1)
+      request(deploy - 5_000, 1, 12)
+      await runObservabilityRollup(at(NOW))
+      const read = async () => (await operationsOf(id)).data.items.find(({ operation }) => operation === `${group.id}.busca`)!
+      const before = await read()
+      expect(before.count).toBeCloseTo(122.02, 1)
+      expect(before.averageMs).toBeCloseTo(198, 0)
+      release('b2', deploy)
+      await runObservabilityRollup(at(NOW))
+      expect(await read()).toEqual(before)
+      expect(await warned(id, 'b2')).toBe(true)
+    })
+
+    it.each([
+      ['as durações', ['opex_api_request_duration_seconds_sum', 'opex_api_request_duration_seconds_bucket']],
+      ['só a soma das durações', ['opex_api_request_duration_seconds_sum']],
+      ['só as faixas de duração', ['opex_api_request_duration_seconds_bucket']],
+    ])('recupera %s que faltaram na primeira leitura', async (_name, absent) => {
+      const hour = NOW - 2 * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 120, seconds: 0.2 })
+      prometheus.absent = absent
+      await runObservabilityRollup(at(NOW))
+      const read = async () => (await operationsOf('opex')).data.items.find(({ operation }) => operation === 'api.tasks')!
+      const before = await read()
+      expect(before.count).toBe(120)
+      expect(before.averageMs === null || before.p95 === null).toBe(true)
+      prometheus.absent = []
+      await runObservabilityRollup(at(NOW))
+      const after = await read()
+      expect(after).toMatchObject({ count: 120, averageMs: 200 })
+      expect(after.p95).not.toBeNull()
+      // E a leitura que volta a perdê-las não as apaga.
+      prometheus.absent = absent
+      await runObservabilityRollup(at(NOW))
+      expect(await read()).toEqual(after)
+    })
+
+    const partialIn = (gaps: { message: string }[]) => ['Duração média', 'Taxa de erro'].filter((metric) => gaps.some(({ message }) => message.startsWith(`${metric} parcial em`)))
+
+    describe('a contagem se recupera antes das durações e das falhas', () => {
+      const [hour, id] = [NOW - 2 * HOUR, 'engramind']
+      const setup = () => {
+        const group = projectDoc(id).mappings[0].groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+        group.failures = { metric: 'falhas_total', outcomeLabel: null, outcomes: [], outcome: 'unknown' }
+        const add = (metric: string, minute: number, value: number) => prometheus.add(id, metric, { [group.operationLabel]: 'busca' }, hour + minute * MINUTE, value)
+        for (const [minute, calls, seconds, failures] of [[10, 60, 12, 6], [40, 60, 24, 18]] as const) {
+          add(group.total.metric, minute, calls)
+          add(group.durationSum, minute, seconds)
+          add('falhas_total', minute, failures)
+        }
+        const late = (...metrics: string[]) => (prometheus.late = metrics.map((metric) => ({ metric, from: hour + 30 * MINUTE, to: hour + HOUR })))
+        const read = async () => {
+          await runObservabilityRollup(at(NOW))
+          const { data, gaps } = await operationsOf(id)
+          const { count, averageMs, errorRate } = data.items.find(({ operation }) => operation === `${group.id}.busca`)!
+          return { count, averageMs, errorRate, partial: partialIn(gaps) }
+        }
+        return { add, late, read, total: group.total.metric as string, sum: group.durationSum as string }
+      }
+
+      it('valem a duração e as falhas da amostra anterior, com aviso, mesmo quando todas as séries crescem', async () => {
+        const { late, read, total, sum } = setup()
+        late(total, sum, 'falhas_total')
+        expect(await read()).toEqual({ count: 60, averageMs: 200, errorRate: 0.1, partial: [] })
+        const kept = { count: 120, averageMs: 200, errorRate: 0.1, partial: ['Duração média', 'Taxa de erro'] }
+        for (const metrics of [[sum, 'falhas_total'], [sum, 'falhas_total'], [sum], [], []]) {
+          late(...metrics)
+          expect(await read()).toEqual(kept)
+        }
+      })
+
+      it('uma recuperação parcial na mesma janela e instância não muda a média nem a taxa', async () => {
+        const { add, late, read, total, sum } = setup()
+        late(total, sum, 'falhas_total')
+        await read()
+        // Tudo no mesmo instante da primeira amostra: 60 chamadas a mais, 1 s a mais e nenhuma falha nova.
+        add(total, 10, 60)
+        add(sum, 10, 1)
+        expect(await read()).toEqual({ count: 120, averageMs: 200, errorRate: 0.1, partial: ['Duração média', 'Taxa de erro'] })
+      })
+
+      it('com a mesma contagem, a duração que cresce entra com aviso', async () => {
+        const { late, read, sum } = setup()
+        late(sum)
+        expect(await read()).toEqual({ count: 120, averageMs: 100, errorRate: 0.2, partial: [] })
+        late()
+        for (let run = 0; run < 2; run++) expect(await read()).toEqual({ count: 120, averageMs: 300, errorRate: 0.2, partial: ['Duração média'] })
+      })
+    })
+
+    it.each([['a duração', 0], ['as falhas', 1]])('com a contagem estável, %s primeiro não impede a outra série', async (_name, first) => {
+      const [hour, id] = [NOW - 2 * HOUR, 'engramind']
+      const group = projectDoc(id).mappings[0].groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+      group.failures = { metric: 'falhas_total', outcomeLabel: null, outcomes: [], outcome: 'unknown' }
+      const add = (metric: string, value: number) => prometheus.add(id, metric, { [group.operationLabel]: 'busca' }, hour + 10 * MINUTE, value)
+      const late = [[group.durationSum, 36], ['falhas_total', 24]] as [string, number][]
+      add(group.total.metric, 120)
+      await runObservabilityRollup(at(NOW))
+      for (const index of [first, 1 - first]) {
+        add(...late[index]!)
+        await runObservabilityRollup(at(NOW))
+      }
+      expect((await operationsOf(id)).data.items.find(({ operation }) => operation === `${group.id}.busca`)).toMatchObject({ count: 120, averageMs: 300, errorRate: 0.2 })
+    })
+
+    it('sem duração na primeira leitura, a que chega depois de a contagem crescer não é aceita', async () => {
+      const [hour, id] = [NOW - 2 * HOUR, 'engramind']
+      const group = projectDoc(id).mappings[0].groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+      group.failures = null
+      const add = (metric: string, value: number) => prometheus.add(id, metric, { [group.operationLabel]: 'busca' }, hour + 10 * MINUTE, value)
+      add(group.total.metric, 60)
+      await runObservabilityRollup(at(NOW))
+      expect(partialIn((await operationsOf(id)).gaps)).toEqual([])
+      add(group.total.metric, 60)
+      for (const seconds of [0, 12, 0]) {
+        if (seconds > 0) add(group.durationSum, seconds)
+        await runObservabilityRollup(at(NOW))
+        const { data, gaps } = await operationsOf(id)
+        expect(data.items.find(({ operation }) => operation === `${group.id}.busca`)).toMatchObject({ count: 120, averageMs: null })
+        // Os resultados vêm da própria contagem: a taxa de erro não é afetada.
+        expect(partialIn(gaps)).toEqual(['Duração média'])
+      }
+    })
+
+    it('um trecho de 15 min e 18 s com contagem recuperada é gravado, e a rotina avança', async () => {
+      const hour = NOW - 2 * HOUR
+      const cut = hour + 15 * MINUTE + 18_000
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      addOpexRelease('b2', sha(2), [cut])
+      prometheus.request(hour + 5 * MINUTE, { times: 3 })
+      await runObservabilityRollup(at(NOW))
+      prometheus.request(hour + 6 * MINUTE, { times: 2 })
+      prometheus.request(NOW + 10 * MINUTE, { times: 4 })
+      await runObservabilityRollup(at(NOW + HOUR))
+      expect(segmentsOf(hour).map(({ endAt, rows }) => [endAt.getTime(), rows[0]?.count])).toEqual([[cut, 5], [hour + HOUR, undefined]])
+      expect(state().consolidatedUntil).toEqual(at(NOW))
+    })
+
+    it('a série de falhas que chega depois corrige os resultados', async () => {
+      const hour = NOW - 2 * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 58 })
+      await runObservabilityRollup(at(NOW))
+      const [segment] = segmentsOf(hour)
+      // Como se duas falhas tivessem sido lidas como sucesso.
+      prometheus.request(hour + 10 * MINUTE, { times: 2, result: 'error' })
+      Object.assign(segment!.rows[0]!, { count: 60, ok: 60 })
+      await runObservabilityRollup(at(NOW))
+      expect((await operationsOf('opex')).data.items.find(({ operation }) => operation === 'api.tasks')).toMatchObject({ count: 60, errors: 2 })
+    })
+
+    it('o Prometheus que perdeu parte da hora não substitui a gravada', async () => {
+      const hour = NOW - 2 * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 5 })
+      await runObservabilityRollup(at(NOW))
+      const saved = structuredClone(segmentsOf(hour))
+      prometheus.down = [{ from: hour + 58 * MINUTE, to: hour + HOUR }]
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(hour)).toEqual(saved)
+      prometheus.down = []
+      prometheus.events = []
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(hour)).toEqual(saved)
+    })
+  })
+
+  it('quem lê durante o reprocessamento vê sempre o mesmo total', async () => {
     addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
     addOpexRelease('b2', sha(2), [NOW - 90 * MINUTE])
     prometheus.request(NOW - 95 * MINUTE, { times: 3 })
     prometheus.request(NOW - 70 * MINUTE, { times: 2 })
     await runObservabilityRollup(at(NOW))
-    // O deploy foi corrigido para 10 min antes: os limites dos trechos mudam.
+    // O deploy foi corrigido para 10 min antes: a hora já medida mantém os trechos.
     db.telemetryReleases.docs.at(-1)!.starts = [at(NOW - 100 * MINUTE)]
     db.releases.docs.find(({ releaseId }) => releaseId === 'b2')!.starts = [at(NOW - 100 * MINUTE)]
     const totals: number[] = []
@@ -110,7 +353,7 @@ describe('consolidação', () => {
     }
     expect(totals.length).toBeGreaterThan(0)
     expect(new Set(totals)).toEqual(new Set([5]))
-    expect(segmentsOf(NOW - 2 * HOUR).map(({ startAt }) => startAt)).toEqual([at(NOW - 2 * HOUR), at(NOW - 100 * MINUTE)])
+    expect(segmentsOf(NOW - 2 * HOUR).map(({ startAt }) => startAt)).toEqual([at(NOW - 2 * HOUR), at(NOW - 90 * MINUTE)])
   })
 
   it('alvo respondendo sem a métrica esperada é falta de coleta, não falta de uso', async () => {

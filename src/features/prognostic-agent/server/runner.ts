@@ -5,7 +5,7 @@ import { taskKey } from "@/features/epics/keys"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { loggerFor } from "@/lib/logger"
 import { telemetry } from "@/lib/telemetry/server"
-import { HEARTBEAT_MS, HEARTBEAT_STALE_MS, PRODUCTION_RUNS, STAGE_LABELS, type RunStage } from "../constants"
+import { DETAIL_FACTS, HEARTBEAT_MS, HEARTBEAT_STALE_MS, MAX_FACTS, PRODUCTION_RUNS, STAGE_LABELS, type RunStage } from "../constants"
 import { timeLimitMessage, type Spent } from "../logic/budget"
 import { decideHealth } from "../logic/health"
 import { checkReport, isUnusable, type ReportCheck } from "../logic/report"
@@ -13,6 +13,7 @@ import { proposalSignal } from "../logic/signals"
 import { buildInstructions, buildRepair, buildRequest, type DossierInput } from "../prompt"
 import type { HealthDecision, ReportDto, TestOriginDto } from "../types"
 import { collectEvidence } from "./collect"
+import { collectDetail, projectsOf } from "./detail"
 import { StopError, type EngineSession } from "./engines/types"
 import { addFacts, listFacts } from "./fact-store"
 import { collectTestEvidence, testScopeOf } from "./origin"
@@ -60,6 +61,7 @@ async function loadDossier(run: IPrognosticRun): Promise<Omit<DossierInput, "fac
         window: { from: new Date(run.window.from).toISOString(), to: new Date(run.window.to).toISOString(), previousFrom: new Date(run.window.previousFrom).toISOString() },
         deliveries: run.scope.deliveries,
         checks: run.checks,
+        detail: run.origin ? null : (run.detailData ?? null),
         test: run.origin && run.testData ? { origin: run.origin, data: run.testData } : null,
         comparisons: run.comparisons ?? [],
         previous: previous?.report
@@ -123,13 +125,25 @@ async function collectProduction(initial: IPrognosticRun, signal: AbortSignal, s
         },
         onStep: (label, kind = "read") => step("collecting", kind, label),
     })
-    await storeFacts(String(initial._id), collected.facts, step)
+    signal.throwIfAborted()
+    const detail = await collectDetail(projectsOf(deliveries), window)
+    if (!(await patchRun(initial, { detailData: detail.data }))) throw lost()
+    for (const { name, state, releases } of detail.data.projects) {
+        if (state === "failed") await step("collecting", "warning", `Dados detalhados de ${name}: não foi possível ler`)
+        else if (state !== "off") await step("collecting", "read", `Dados detalhados de ${name}: ${releases.length} ${releases.length === 1 ? "versão" : "versões"} com medições`)
+    }
+    // Os dados detalhados têm lugar garantido, com as comparações na frente.
+    const kept = detail.facts.slice(0, DETAIL_FACTS)
+    const usual = collected.facts.slice(0, MAX_FACTS - kept.length)
+    await storeFacts(String(initial._id), [...usual, ...kept], step)
+    const left = collected.facts.length - usual.length + detail.facts.length - kept.length
+    if (left > 0) await step("collecting", "warning", `${left} medições passaram do limite da análise`)
 
     // Gravadas antes da IA: valem mesmo que ela falhe.
     const comparisons = await telemetry.measure("prognostic.cycle.compare", () => compareCorrections({ run: initial, scope: scopeOfRun(initial), window, epicScope, lineage, minSample, signal }))
     if (!(await patchRun(initial, { baseline: collected.baseline, comparisons }))) throw lost()
     if (comparisons.length > 0) await step("collecting", "read", `${comparisons.length} ${comparisons.length === 1 ? "correção reavaliada" : "correções reavaliadas"}`)
-    return { ready: collected.checks.some(({ ready }) => ready), health: (report) => decideHealth(collected.checks, report, collected.stability, comparisons) }
+    return { ready: detail.data.ready || collected.checks.some(({ ready }) => ready), health: (report) => decideHealth(collected.checks, report, collected.stability, comparisons) }
 }
 
 async function analyze(initial: IPrognosticRun, controller: AbortController): Promise<void> {
@@ -171,7 +185,7 @@ async function analyze(initial: IPrognosticRun, controller: AbortController): Pr
             runId,
             code: dossier.epic.code,
             config: analyzing.config,
-            instructions: (toolName) => buildInstructions({ extra: settings.instructions, readCode: settings.readCode, test: analyzing.origin?.kind === "test", toolName }),
+            instructions: (toolName) => buildInstructions({ extra: settings.instructions, readCode: settings.readCode, test: analyzing.origin?.kind === "test", details: Boolean(context.detail), toolName }),
             context,
             spent,
             onUsage: async (delta) => {

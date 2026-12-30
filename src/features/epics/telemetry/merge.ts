@@ -1,14 +1,17 @@
 import { MIN_SAMPLE_P50, MIN_SAMPLE_P95 } from "@/features/observability/constants"
 import { bucketQuantile } from "@/features/observability/logic/percentiles"
-import { BatchRefused, hourOf, seriesKey, TELEMETRY_LIMITS, type DistributionMeasurement, type Measurement, type TelemetryBatch } from "./contract"
+import { BatchRefused, hourOf, seriesKey, TELEMETRY_LIMITS, type DimensionOption, type DistributionMeasurement, type Measurement, type ReceivedBatch, type TelemetryBatch } from "./contract"
 
-/** Soma dos agregados de teste (OPE-293). Contagens e faixas se somam; percentis e razões saem só do total somado. */
+/** Soma dos agregados recebidos (OPE-293, OPE-294). Contagens e faixas se somam; percentis e razões saem só do total somado. */
 
 export interface CatalogDimension {
     id: string
     label: string
     comparable: boolean
+    /** Valores já medidos. */
     values: string[]
+    /** Valores declarados pela aplicação; ausente = todo valor medido é um lado da comparação. */
+    options?: DimensionOption[]
 }
 
 export interface TelemetryCatalog {
@@ -18,15 +21,29 @@ export interface TelemetryCatalog {
 
 export const EMPTY_CATALOG: TelemetryCatalog = { operations: [], dimensions: [] }
 
-/** Nomes da publicação depois deste lote; a primeira definição de cada um vale até o fim dela. `null` = nada novo. */
-export function extendCatalog(catalog: TelemetryCatalog, batch: Pick<TelemetryBatch, "operations" | "dimensions" | "measurements">): TelemetryCatalog | null {
+/** Junta os valores declarados: a primeira definição de cada um vale. `null` = nada novo. */
+function extendOptions(known: readonly DimensionOption[] | undefined, declared: readonly DimensionOption[] | undefined): DimensionOption[] | null {
+    const fresh = (declared ?? []).filter(({ id }) => !known?.some((item) => item.id === id))
+    return fresh.length ? [...(known ?? []), ...fresh] : null
+}
+
+/** Nomes da publicação (ou versão) depois deste lote; a primeira definição de cada um vale até o fim dela. `null` = nada novo. */
+export function extendCatalog(catalog: TelemetryCatalog, batch: Pick<ReceivedBatch, "operations" | "dimensions" | "measurements">, owner = "publicação"): TelemetryCatalog | null {
     const known = new Set(catalog.operations.map(({ id }) => id))
     const operations = [...catalog.operations, ...batch.operations.filter(({ id }) => !known.has(id))]
-    if (operations.length > TELEMETRY_LIMITS.operations) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: "operations", message: `Máximo de ${TELEMETRY_LIMITS.operations} operações por publicação` }])
+    if (operations.length > TELEMETRY_LIMITS.operations) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: "operations", message: `Máximo de ${TELEMETRY_LIMITS.operations} operações por ${owner}` }])
     const dimensions = new Map(catalog.dimensions.map((item) => [item.id, item]))
     for (const { id, label, comparable } of batch.dimensions) if (!dimensions.has(id)) dimensions.set(id, { id, label, comparable, values: [] })
-    if (dimensions.size > TELEMETRY_LIMITS.dimensions) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: "dimensions", message: `Máximo de ${TELEMETRY_LIMITS.dimensions} dimensões por publicação` }])
+    if (dimensions.size > TELEMETRY_LIMITS.dimensions) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: "dimensions", message: `Máximo de ${TELEMETRY_LIMITS.dimensions} dimensões por ${owner}` }])
     let changed = operations.length > catalog.operations.length || dimensions.size > catalog.dimensions.length
+    for (const [index, { id, values }] of batch.dimensions.entries()) {
+        const dimension = dimensions.get(id)!
+        const options = extendOptions(dimension.options, values)
+        if (!options) continue
+        if (options.length > TELEMETRY_LIMITS.valuesPerDimension) throw new BatchRefused("CARDINALITY_EXCEEDED", [{ path: `dimensions.${index}.values`, message: `Máximo de ${TELEMETRY_LIMITS.valuesPerDimension} valores por dimensão` }])
+        dimensions.set(id, { ...dimension, options })
+        changed = true
+    }
     for (const [index, measurement] of batch.measurements.entries()) {
         for (const [id, value] of Object.entries(measurement.dimensions)) {
             const dimension = dimensions.get(id)

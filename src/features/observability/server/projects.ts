@@ -26,12 +26,14 @@ function instrumentationOf(project: ObservedProject | undefined): SignalDto {
 }
 
 /** De onde vêm as versões e as entregas. O deploy do Opex sai pelo GitHub Actions: as versões dele vêm da própria telemetria. */
-function deliveriesOf(project: ObservedProject | undefined): SignalDto {
+function deliveriesOf(project: ObservedProject | undefined, state: IObservabilityState | undefined): SignalDto {
     if (!project) return missing(NOT_REGISTERED)
-    const { doc: { environmentId }, repository } = project
-    const versions = project.id === OPEX_PROJECT || environmentId !== null
+    const { doc: { environmentId, deploy }, repository } = project
+    const versions = project.id === OPEX_PROJECT || environmentId !== null || Boolean(deploy)
+    // Ler o GitHub Actions pode falhar, e aí faltam as versões novas.
+    if (deploy && state?.deploys && state.deploys.state !== "ok") return signalOf(state.deploys)
     if (versions && repository) return { state: "ok", message: `Versões e entregas de ${repository}.`, checkedAt: null }
-    if (repository) return missing("Sem ambiente do Opex: as medições ficam sem versão.")
+    if (repository) return missing("Sem ambiente do Opex nem deploy do GitHub Actions: as medições ficam sem versão.")
     return missing(versions ? "Sem repositório: não dá para saber o que cada versão trouxe." : "Sem ambiente e sem repositório: as medições ficam sem versão e sem entregas.")
 }
 
@@ -80,7 +82,7 @@ export async function listProjects(scope: ObservabilityScope, environment: Obser
                 name,
                 mapped: project !== undefined,
                 archivedAt: project?.archivedAt ? new Date(project.archivedAt).toISOString() : null,
-                deliveries: deliveriesOf(project),
+                deliveries: inRange(deliveriesOf(project, state)),
                 ...(environment === "production"
                     ? {
                           prometheus: inRange(signalOf(state?.prometheus)),

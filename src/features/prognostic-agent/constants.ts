@@ -167,6 +167,10 @@ export const HEARTBEAT_STALE_MS = 90_000
 /** Limites de volume por análise. */
 export const MAX_FACTS = 400
 export const MAX_FACTS_PER_READ = 60
+/** Parte de `MAX_FACTS` guardada para os dados detalhados de produção, quando existem. */
+export const DETAIL_FACTS = 120
+/** Versões lidas por projeto nos dados detalhados, das mais recentes. */
+export const DETAIL_RELEASES = 5
 export const MAX_READS = 40
 export const MAX_TOOL_RESULT_CHARS = 24_000
 export const MAX_DOSSIER_CHARS = 60_000
@@ -183,6 +187,7 @@ export const MAX_REASONING_OUTPUT_TOKENS = 128_000
 
 export const READ_DELIVERY_TOOL = "read_delivery"
 export const READ_CODE_TOOL = "read_release_code"
+export const READ_DETAILS_TOOL = "read_operation_details"
 
 export const PROGNOSTIC_MCP_PATH = "/api/prognostic-agent/mcp"
 /** Prefixo do nome do MCP temporário no OpenCode do host; o resto é o id da análise. */

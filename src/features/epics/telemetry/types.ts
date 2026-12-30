@@ -1,4 +1,4 @@
-import type { TelemetryErrorCode } from "./contract"
+import type { RefusalCode } from "./contract"
 import type { CoverageSummary, LossSummary } from "./merge"
 import type { TelemetryStatus } from "./status"
 
@@ -18,7 +18,7 @@ export interface EnvironmentTelemetryDto {
     losses: LossSummary
     coverage: CoverageSummary
     batches: { accepted: number; duplicated: number; refused: number }
-    refusal: { code: TelemetryErrorCode; path: string | null; message: string; at: string } | null
+    refusal: { code: RefusalCode; path: string | null; message: string; at: string } | null
 }
 
 export interface TestPublicationListDto {

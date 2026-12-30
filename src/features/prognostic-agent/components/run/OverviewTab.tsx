@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { isActiveStatus } from "../../constants"
 import { formatExactWindow } from "../../format"
 import type { RunDetailDto } from "../../types"
+import { DetailDataSummary } from "../DetailDataSummary"
 import { HealthCard } from "../HealthList"
 import { InfoList } from "../InfoList"
 import { CheckItem } from "./CheckItem"
@@ -65,6 +66,17 @@ export function OverviewTab({ run }: { run: RunDetailDto }) {
             ) : (
                 <>
                     <ScopeCard run={run} />
+                    {run.detailData && (
+                        <Card>
+                            <CardHeader>
+                                <CardTitle className="text-base">Dados detalhados de produção</CardTitle>
+                            </CardHeader>
+                            <CardContent className="space-y-3">
+                                <p className="text-xs text-muted-foreground">Como estavam quando esta análise coletou os dados.</p>
+                                <DetailDataSummary data={run.detailData} />
+                            </CardContent>
+                        </Card>
+                    )}
                     <HealthCard epicId={run.epic.id} />
                 </>
             )}

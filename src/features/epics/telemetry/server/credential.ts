@@ -1,15 +1,14 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { Types } from "mongoose"
 import { DomainError } from "@/lib/api/route"
-import { BASE_PATH } from "@/lib/base-path"
 import { AcaoAuditoria, recordAudit } from "@/lib/db"
 import { EpicEnvironment, type IEpicEnvironment, type IEpicEnvironmentVersion } from "@/lib/db/models/EpicBranches"
 import { EpicTestPublication, EpicTestTelemetryHour, type IEpicTestPublication } from "@/lib/db/models/EpicTelemetry"
-import { isLoopbackHost } from "@/features/agentic/preview-host"
 import { BRANCHES_ERROR, isEnvironmentBusy } from "../../branches/rules"
 import { EPIC_AUDIT_ENTITY } from "../../constants"
 import { TELEMETRY_ENV, TELEMETRY_RETENTION_MS, TEST_TELEMETRY_PATH, TEST_TELEMETRY_VERSION } from "../contract"
 import type { EnvVariable } from "../delivery"
+import { publicEndpoint } from "./endpoint"
 import { notifyTelemetry } from "./events"
 
 /**
@@ -19,18 +18,7 @@ import { notifyTelemetry } from "./events"
 
 const TOKEN = /^mt_pub_([a-f0-9]{24})\.([A-Za-z0-9_-]{43})$/
 
-/** Endereço público do Opex para o servidor da aplicação; `null` = não configurado (ou só acessível desta máquina). */
-export function telemetryEndpoint(env: Record<string, string | undefined> = process.env): string | null {
-    for (const key of ["APP_URL", "NEXT_PUBLIC_APP_URL"]) {
-        try {
-            const url = new URL(env[key]?.trim() ?? "")
-            if (/^https?:$/.test(url.protocol) && !isLoopbackHost(url.hostname)) return `${url.origin}${BASE_PATH}${TEST_TELEMETRY_PATH}`
-        } catch {
-            // Sem valor ou fora do formato: tenta a próxima.
-        }
-    }
-    return null
-}
+export const telemetryEndpoint = (env?: Record<string, string | undefined>): string | null => publicEndpoint(TEST_TELEMETRY_PATH, env)
 
 export const telemetryBlocker = (): string | null => (telemetryEndpoint() ? null : "O Opex não tem endereço público configurado (APP_URL): a aplicação não teria para onde enviar.")
 

@@ -17,6 +17,7 @@ vi.mock('@/lib/db/models/Observability', async (original) => {
   throughMongoose(ObservabilityHour, db.hours)
   return observabilityModels()
 })
+vi.mock('@/lib/db/models/ProductionTelemetry', async () => (await import('./production-telemetry')).productionModels())
 vi.mock('@/lib/db/models/Telemetry', async () => {
   const { db } = await import('./observability')
   return { TelemetryRollup: db.rollups, TelemetryFlush: db.flushes, TelemetryLoss: db.losses, TelemetryRelease: db.telemetryReleases }
@@ -34,7 +35,11 @@ vi.mock('@/features/environments/server/models', async () => {
   return { Environment: db.environments, EnvironmentDeploy: db.deploys }
 })
 vi.mock('@/features/github/client', async () => {
-  class GithubError extends Error {}
+  class GithubError extends Error {
+    constructor(message: string, readonly code?: string) {
+      super(message)
+    }
+  }
   const { github } = await import('./observability')
   return { GithubError, githubGetWithPublicFallback: github.get }
 })

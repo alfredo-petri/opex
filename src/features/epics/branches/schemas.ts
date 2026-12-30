@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { ENV_KEY_PATTERN } from "@/features/environments/schemas"
+import { PRODUCTION_ENV_PREFIX } from "@/features/production-telemetry/contract"
 import { TELEMETRY_ENV_PREFIX } from "../telemetry/contract"
 
 /** Entradas da sincronização e do ambiente de teste do épico (mesmo schema na tela e na API). */
@@ -67,6 +68,7 @@ export const environmentVariablesSchema = z
     .superRefine((input, ctx) => {
         const seen = new Set<string>()
         input.variables.forEach(({ key }, index) => {
+            if (key.toUpperCase().startsWith(PRODUCTION_ENV_PREFIX)) ctx.addIssue({ code: "custom", path: ["variables", index, "key"], message: "Nome reservado: a telemetria de produção nunca vai para um ambiente de teste" })
             if (key.toUpperCase().startsWith(TELEMETRY_ENV_PREFIX)) ctx.addIssue({ code: "custom", path: ["variables", index, "key"], message: "Nome reservado: o Opex preenche estas variáveis quando a telemetria está ligada" })
             if (seen.has(key)) ctx.addIssue({ code: "custom", path: ["variables", index, "key"], message: "Variável repetida" })
             seen.add(key)

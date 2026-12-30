@@ -7,6 +7,8 @@ outro épico, e pode ser analisada pelo Agente Prognóstico (ver `prognostic-age
 Não depende de séries novas no Prometheus nem de acesso do Opex ao banco da aplicação. Vale para qualquer projeto com ambiente
 de teste publicado pelo Opex; o primeiro consumidor é o Dndicas (DND-207).
 
+A produção tem um par próprio, com outra credencial e outras coleções, sobre o mesmo núcleo de recepção e leitura: `production-telemetry.md`.
+
 ## Contrato `opex.test-telemetry` v1
 
 Fonte no código: `src/features/epics/telemetry/contract.ts`. Exemplos prontos para os testes das duas pontas:

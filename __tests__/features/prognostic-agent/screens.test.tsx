@@ -110,7 +110,7 @@ beforeEach(() => {
     mocks.handlers.clear()
     window.history.replaceState(null, "", "/agente-prognostico")
     routes.get = { [`/runs/${RUN}`]: run(), [`/epics/${EPIC}/health`]: [health] }
-    routes.post = { "/preview": preview(), "/check": engine(), "/runs": { id: RUN } }
+    routes.post = { "/preview": preview(), "/preview/data": { projects: [], ready: false }, "/check": engine(), "/runs": { id: RUN } }
     const serve = (method: "get" | "post") => async (path: string) => {
         const data = routes[method][path.replace("/prognostic-agent", "")]
         if (data instanceof Error) throw data
@@ -151,7 +151,7 @@ describe("nova análise", () => {
         expect(screen.getByText("Comparado com")).toBeTruthy()
         next()
         expect(screen.getByText("Abrir a lista")).toBeTruthy()
-        next()
+        next(2)
         await screen.findByText("Chave da API: Gemini")
         for (const text of ["Gemini · Gemini Pro", "Não há como medir a cota.", "Preço desconhecido", "Sem teto em dólares"]) expect(screen.getByText(text)).toBeTruthy()
         expect(started()).toHaveLength(0)
@@ -168,7 +168,7 @@ describe("nova análise", () => {
         const start = async (custom: boolean) => {
             mount(<NewRunDialog open epicId={EPIC} taskIds={[T1]} onStarted={onStarted} onClose={vi.fn()} />)
             await screen.findByRole("checkbox", { name: /OPE-1/ })
-            next(3)
+            next(4)
             await screen.findByText("Chave da API: Gemini")
             const toggle = screen.getByRole("switch", { name: /Configurar só esta análise/ })
             expect(toggle.getAttribute("aria-checked")).toBe("false")
@@ -188,7 +188,7 @@ describe("nova análise", () => {
     it("motor bloqueado mostra o motivo e não inicia", async () => {
         routes.post["/check"] = engine({ ok: false, reason: 'A cota "5h" acabou.' })
         await open()
-        next(3)
+        next(4)
         expect((await screen.findByRole("alert")).textContent).toContain('A cota "5h" acabou.')
         expect(refused(button(/Iniciar análise/))).toBe(true)
         fireEvent.click(button(/Iniciar análise/))
@@ -199,7 +199,7 @@ describe("nova análise", () => {
         routes.post["/preview"] = preview({ activeRun: { id: RUN, status: "analyzing" } })
         await open()
         expect(screen.getByRole("link", { name: "Acompanhar a análise" }).getAttribute("href")).toBe(`/agente-prognostico/analises/${RUN}`)
-        next(3)
+        next(4)
         await screen.findByText("Chave da API: Gemini")
         expect(refused(button(/Iniciar análise/))).toBe(true)
     })

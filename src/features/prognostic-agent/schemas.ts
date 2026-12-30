@@ -219,16 +219,28 @@ export const reportSchema = reportShellSchema.extend({
 
 const testName = z.string().trim().min(1).max(80)
 /** Leitura da publicação de teste: projeto, publicação e período já estão definidos pela análise e não são parâmetros. */
-export const testReadSchema = z
-    .object({
+const operationReadShape = {
         query: z.enum(["operations", "compare"]).describe("operations: medições de cada operação; compare: os lados de uma dimensão comparável, com as demais condições iguais"),
         operations: z.array(testName).max(20).optional().describe("Ids das operações. Padrão: todas"),
         dimensions: z.record(testName, z.string().trim().min(1).max(80)).optional().describe('Só as medições com estes valores, ex.: {"gesture": "pan"}'),
         groupBy: z.array(testName).max(4).optional().describe("Em operations: dimensões em que separar as medições"),
         compareBy: testName.optional().describe("Em compare: a dimensão comparada. Padrão: todas as comparáveis"),
+}
+export const testReadSchema = z.object(operationReadShape).strict()
+export type TestReadInput = z.output<typeof testReadSchema>
+
+/** Leitura dos dados detalhados de produção (OPE-294): uma versão por vez. Projeto, versão e período são conferidos com o escopo da análise. */
+export const detailReadSchema = z
+    .object({
+        project: z.string().trim().min(1).max(60).describe("Id do projeto"),
+        release: z.string().trim().min(1).max(60).describe("Id da versão, como aparece em `dados detalhados`"),
+        from: z.iso.datetime({ offset: true }).optional().describe("Início. Padrão: o período analisado"),
+        to: z.iso.datetime({ offset: true }).optional().describe("Fim. Padrão: o período analisado"),
+        ...operationReadShape,
     })
     .strict()
-export type TestReadInput = z.output<typeof testReadSchema>
+    .refine(({ from, to }) => (from === undefined) === (to === undefined) && (!from || !to || Date.parse(from) < Date.parse(to)), "Informe o início e o fim, nessa ordem")
+export type DetailReadInput = z.output<typeof detailReadSchema>
 
 export const readDeliverySchema = z.object({ code: z.string().trim().min(1).max(40).describe("Código da entrega, ex.: OPE-123") }).strict()
 

@@ -544,6 +544,8 @@ mouse** abre um submenu à direita (`IntegrationsSidebarItem`, em
   - **Telemetria de teste** (`POST /api/v1/test-telemetry/batches`, OPE-293): documentada na especificação com o esquema `publicationToken`,
     mas fora de `PUBLIC_TOKEN_ROUTES`. Usa a credencial da publicação, e nenhum token de sistema a abre, nem com `api:v1:*` (ver
     `modules/epic-test-telemetry.md`).
+  - **Telemetria detalhada de produção** (`POST /api/v1/production-telemetry/batches`, OPE-294): igual, com o esquema `productionTelemetryToken` e
+    a credencial do projeto (ver `modules/production-telemetry.md`).
   - Pelo menos um escopo por token (Zod `apiTokenScopesSchema`, o mesmo na API e no formulário);
     escopo `mcp:owner:*` exige `mcp:owner`; rota `api:v1:<recurso>` fora de `PUBLIC_TOKEN_ROUTES`,
     ferramenta ou grupo fora do catálogo → 400 `API_TOKEN_SCOPE_UNKNOWN` (`assertKnownScopes`).

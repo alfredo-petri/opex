@@ -7,7 +7,8 @@
  * especificação (`openapi/spec.ts`) no mesmo commit.
  *
  * O envio de telemetria de teste (`/api/v1/test-telemetry/batches`, OPE-293) não entra aqui: usa a credencial da publicação, e
- * nenhum token de sistema o abre. Fica em `openapi/test-telemetry.ts`.
+ * nenhum token de sistema o abre. Fica em `openapi/test-telemetry.ts`. O mesmo vale para o de produção
+ * (`/api/v1/production-telemetry/batches`, OPE-294), com a credencial do projeto, em `openapi/production-telemetry.ts`.
  */
 export interface PublicTokenRoute {
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"

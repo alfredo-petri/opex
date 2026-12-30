@@ -10,8 +10,8 @@ const CHECK_DELAY_MS = 700
 
 /** Conferência de cada fonte depois de cada escolha. Cada uma depende só dos próprios campos: trocar o site não relê o Prometheus. */
 export function useProjectChecks({ form, project, groups }: Pick<ProjectEditor, "form" | "project" | "groups">) {
-    const [websiteId, environmentId, repository] = useWatch({ control: form.control, name: ["websiteId", "environmentId", "repository"] })
-    const current = { project, groups, websiteId, environmentId, repository }
+    const [websiteId, environmentId, repository, deploy] = useWatch({ control: form.control, name: ["websiteId", "environmentId", "repository", "deploy"] })
+    const current = { project, groups, websiteId, environmentId, repository, deploy }
     const settled = useSettled(current, CHECK_DELAY_MS)
     const usePart = (part: CheckPart, fields: readonly (keyof typeof current)[]) => {
         const pick = (values: typeof current) => Object.fromEntries(fields.map((field) => [field, values[field]]))
@@ -29,7 +29,7 @@ export function useProjectChecks({ form, project, groups }: Pick<ProjectEditor, 
             retry: () => void query.refetch(),
         }
     }
-    return { prometheus: usePart("prometheus", ["groups"]), umami: usePart("umami", ["websiteId"]), releases: usePart("releases", ["environmentId", "repository"]) }
+    return { prometheus: usePart("prometheus", ["groups"]), umami: usePart("umami", ["websiteId"]), releases: usePart("releases", ["environmentId", "repository", "deploy"]) }
 }
 
 export type ProjectChecks = ReturnType<typeof useProjectChecks>

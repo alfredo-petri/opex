@@ -1,5 +1,5 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
-import type { Measurement, TelemetryErrorCode } from "@/features/epics/telemetry/contract"
+import type { Measurement, RefusalCode } from "@/features/epics/telemetry/contract"
 import type { BatchReceipt, TelemetryCatalog } from "@/features/epics/telemetry/merge"
 import type { IEpicEnvironmentDelivery } from "./EpicBranches"
 
@@ -11,7 +11,7 @@ import type { IEpicEnvironmentDelivery } from "./EpicBranches"
  */
 
 export interface ITestRefusal {
-    code: TelemetryErrorCode
+    code: RefusalCode
     /** Caminhos e mensagens do primeiro problema, nunca o valor recebido. */
     path: string | null
     message: string

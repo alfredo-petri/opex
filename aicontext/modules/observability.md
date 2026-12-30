@@ -36,6 +36,8 @@ tela, a rotina, a cobertura da telemetria, os vínculos, o épico, os agentes e 
 - **Site do Umami**: a leitura usa só o ID. Nome e domínio são para exibição e se atualizam sozinhos: renomear o domínio não perde
   as visitas, e uma falha da fonte não apaga o vínculo. `websiteHint` é o domínio que a rotina procura enquanto não há ID; só a
   migração o preenche.
+- **Deploy pelo GitHub Actions** (OPE-294): dá as versões de quem não publica pelos Ambientes. Workflow, job e branch são escolhidos em listas
+  lidas do repositório (ver `production-telemetry.md`, "Configurar um projeto"). Vale do momento em que foi escolhido em diante, com a versão que estava no ar.
 - **Ambiente**: dá as versões. Ao trocar, entram a versão no ar e os deploys seguintes (`environmentSince`).
 - **Repositório**: dá as entregas. Ao trocar, só as comparações que falharam são refeitas.
 - Sem site, ambiente ou repositório o projeto funciona, e o card e a página dizem o que falta.
@@ -94,10 +96,10 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
 
 `server/consolidate.ts`, nesta ordem:
 
-1. Copia as versões: `telemetry_releases` no Opex, deploys com sucesso dos Ambientes nos demais.
+1. Copia as versões: `telemetry_releases` no Opex, deploys com sucesso dos Ambientes e do GitHub Actions nos demais.
 2. Registra a primeira e a última medição de cada operação e a versão em que ela apareceu.
 3. Verifica o site de cada projeto no Umami (pelo ID), o alvo no Prometheus e se ele já publica as métricas do SDK.
-4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas.
+4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas (ver "Hora já medida").
 5. Compara no GitHub os commits de cada troca de versão. Uma falha é repetida depois, com espera crescente.
 
 - Uma hora é um documento só. Com deploy no meio, ela tem um trecho por versão (`segments`), divididos no instante da troca.
@@ -107,7 +109,17 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
   e parado volta com aumento zero, e isso comprova a falta de uso; sem série nenhuma, é falta de coleta.
 - A hora só conta como consolidada depois de gravada. Um documento recusado pelo schema derruba a gravação
   (`throwOnValidationError`): `consolidatedUntil` não avança e a leitura continua no Prometheus.
-- Hora sem coleta é gravada com zero. Se o Prometheus for recriado, uma hora vazia não substitui a que já tinha dados.
+- Hora sem coleta é gravada com zero.
+- **Hora já medida**: uma leitura nova só a substitui se tiver os mesmos trechos e nenhuma medida menor, inclusive a soma das
+  durações. Assim ela recupera o que faltou na primeira leitura (operações, durações, resultados) sem perder o que já havia.
+  A soma das durações e as falhas em série à parte não dizem quantas medições cobrem. Se a contagem cresce, valem as da amostra anterior,
+  com o denominador dela, e o que passa conta só no uso, mesmo que as outras séries também cresçam. Uma série que ainda não apareceu entra depois se a
+  contagem não cresceu sem ela. As faixas trazem o próprio total e
+  entram sempre. Quando a contagem, a duração ou as falhas mudam numa releitura, a operação fica com `partial` (`durations` e/ou
+  `outcomes`, uma marca por série) até a hora expirar, e a consulta traz uma
+  lacuna `coverage` por métrica afetada (duração média ou taxa de erro) com o nome dela. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
+  também não a divide: o que aconteceu entre as duas coletas que cercam o corte sumiria dos dois trechos, e a extrapolação do `increase`
+  esconde essa perda.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.
 - Na prévia o agendador não roda (ver `deployment.md`): ela mostra o histórico gravado pela produção.
 
@@ -159,6 +171,11 @@ valem nos dois lados.
 
 ## Versões, entregas e vínculos
 
+- Trocar ou retirar a fonte de deploy encerra o período da versão no ar. Até outra fonte comprovar uma versão, o trecho é uma lacuna: não há
+  versão atual, as medições ficam sem versão e as entregas não contam como expostas.
+- **Prova que chega depois** (o GitHub voltou, por exemplo): a leitura das horas fechadas usa a versão conhecida agora, não a gravada, em
+  qualquer idade do histórico. A hora que cruza a troca não é dividida (ver "Hora já medida"): os totais continuam
+  completos, ela fica sem versão, e as consultas por versão, tarefa ou épico trazem a lacuna `version`. A primeira versão das operações também é preenchida.
 - A entrega está numa versão quando o commit do merge está entre os que a troca trouxe. Um rollback a retira; publicar de novo a
   devolve. Troca não conferida no GitHub aparece como "não conferida", não como "sem entregas".
 - Os merges vêm de `task_deliveries` e, nas tarefas avulsas, do PR da mesa.
@@ -206,6 +223,9 @@ emite é o Agente Prognóstico, uma por análise de produção no host, e o segr
 **Publicação de teste** (OPE-293): a medição do ambiente de teste de um épico não passa por este contrato nem pelas coleções daqui (ver
 `epic-test-telemetry.md`). `issueTestGrant` usa a mesma coleção de concessões, com `publicationId` e sem projetos. `scopeOfAuthorization`
 a recusa e `testGrantOfAuthorization` só aceita essa: nenhuma das duas abre o que é da outra.
+
+**Telemetria detalhada de produção** (OPE-294): a aba **Telemetria** do projeto tem coleções e leitura próprias (`production-telemetry.md`) e
+não se soma às medições daqui. Usa as mesmas versões.
 
 ## Ocorrências
 
@@ -261,10 +281,12 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 | `GET` e `PUT /api/observability/projects/[id]` | Ler e editar o cadastro |
 | `POST /api/observability/projects/[id]/archive` e `/restore` | Arquivar e restaurar |
 | `POST /api/observability/check` | Conferência, sem gravar |
+| `GET /api/observability/sources/deploys` | Workflows, branches e jobs de um repositório |
+| `GET`, `POST` e `DELETE /api/observability/projects/[id]/telemetry` | Telemetria detalhada (`production-telemetry.md`) |
 | `GET /api/observability/sources` | Alvos, sites, ambientes, repositórios e métricas de um projeto |
 | `POST /api/observability/mcp` | MCP, só com concessão |
 
-Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" }`). A parte
+Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" | "telemetry" }`). A parte
 `project` (cadastro) também atualiza a cobertura da telemetria e o épico.
 
 ## Coleções (`src/lib/db/models/Observability.ts`)
@@ -286,7 +308,7 @@ Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" 
 - Sete dos oito projetos migrados ainda não usam o SDK: mostram só as métricas que já expõem. Grimfight conta requisições sem o
   resultado; Fomia e Engramind não têm histograma.
 - O histórico começa com o que o Prometheus ainda guardava na primeira execução da rotina.
-- Projeto sem deploy registrado nos Ambientes aparece sem versões.
+- Projeto sem ambiente nem workflow de deploy escolhido aparece sem versões.
 - Corrigir um significado errado vale da hora da correção em diante: as horas já consolidadas não são refeitas.
 - Mudar o nome de uma métrica no projeto exige trocá-la no cadastro; até lá o período dela aparece sem coleta, com o nome
   da métrica que falta.

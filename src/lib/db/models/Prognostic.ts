@@ -1,7 +1,7 @@
 import { Schema, model, models, type Model, type Types } from "mongoose"
 import type { HealthResult, PrognosticEngine, ProposalStatus, RunStage, RunStatus } from "@/features/prognostic-agent/constants"
 import type { PrognosticSettings } from "@/features/prognostic-agent/schemas"
-import type { ConsumptionDto, DeliveryScopeDto, EvidenceCheckDto, FactDraft, FindingComparisonDto, FrozenConfigDto, HealthDecision, OperationBaseline, ProposalDraft, ProposalEditDto, ProposalOrigin, ReportDto, RunCostDto, RunStepDto, RunTriggerDto, TestDataDto, TestOriginDto, UsageDto } from "@/features/prognostic-agent/types"
+import type { ConsumptionDto, DeliveryScopeDto, DetailDataDto, EvidenceCheckDto, FactDraft, FindingComparisonDto, FrozenConfigDto, HealthDecision, OperationBaseline, ProposalDraft, ProposalEditDto, ProposalOrigin, ReportDto, RunCostDto, RunStepDto, RunTriggerDto, TestDataDto, TestOriginDto, UsageDto } from "@/features/prognostic-agent/types"
 
 /** Coleções do Agente Prognóstico (OPE-277). Ver aicontext/modules/prognostic-agent.md. */
 
@@ -32,6 +32,8 @@ export interface IPrognosticRun {
     origin?: TestOriginDto | null
     /** O que a coleta encontrou na publicação de teste; `null` em produção. */
     testData?: TestDataDto | null
+    /** Dados detalhados de produção, como estavam na coleta (OPE-294). */
+    detailData?: DetailDataDto | null
     /** Preenchido só enquanto a análise está ativa: o índice único impede duas no mesmo épico (`activeKey`: teste e produção não disputam). */
     activeEpicId?: string | null
     /** Vaga ocupada entre as análises simultâneas, também só enquanto ativa. */
@@ -89,6 +91,7 @@ const PrognosticRunSchema = new Schema<IPrognosticRun>(
         epicId: { type: String, required: true },
         origin: { type: Schema.Types.Mixed, default: null },
         testData: { type: Schema.Types.Mixed, default: null },
+        detailData: { type: Schema.Types.Mixed, default: null },
         activeEpicId: { type: String },
         activeSlot: { type: Number },
         status: { type: String, required: true },

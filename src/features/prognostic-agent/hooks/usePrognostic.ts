@@ -13,13 +13,14 @@ import { OBSERVABILITY_UPDATED_EVENT, type ObservabilityPart } from "@/features/
 import { isActiveStatus, PROGNOSTIC_HEALTH_EVENT, PROGNOSTIC_PROPOSALS_EVENT, PROGNOSTIC_QUERY_KEY, PROGNOSTIC_RUN_EVENT, PROGNOSTIC_SETTINGS_EVENT } from "../constants"
 import type { RunListParams } from "../filters"
 import type { PreviewRunInput, PrognosticSettings, StartRunInput } from "../schemas"
-import type { DeliveryHealthDto, EngineStatusDto, EpicHealthDto, EpicSettingsDto, PreviewDto, PrognosticRunEvent, RunDetailDto, RunListDto, SettingsDto } from "../types"
+import type { DeliveryHealthDto, DetailDataDto, EngineStatusDto, EpicHealthDto, EpicSettingsDto, PreviewDto, PrognosticRunEvent, RunDetailDto, RunListDto, SettingsDto } from "../types"
 
 /** Consultas, ações e tempo real do Agente Prognóstico (OPE-277). */
 
 const key = (...parts: unknown[]) => [PROGNOSTIC_QUERY_KEY, ...parts] as const
 const RUNS = key("runs")
 const PREVIEW = key("preview")
+const DETAIL_PREVIEW = key("detail-preview")
 const CHECK = key("check")
 const SETTINGS = key("settings")
 const runKey = (id: string) => key("run", id)
@@ -54,6 +55,9 @@ export const useDeliveryHealth = (epicId: string, taskId: string, enabled = true
 
 /** Entregas, vínculos e configuração de uma nova análise; não usa IA nem grava. */
 export const useRunPreview = (input: PreviewRunInput | null) => useQuery({ queryKey: [...PREVIEW, input], queryFn: () => post<PreviewDto>("/preview", input), enabled: input !== null, placeholderData: keepPreviousData, staleTime: 15_000 })
+
+/** Dados detalhados de produção da nova análise (OPE-294); não usa IA. */
+export const useDetailPreview = (input: PreviewRunInput | null) => useQuery({ queryKey: [...DETAIL_PREVIEW, input], queryFn: () => post<DetailDataDto>("/preview/data", input), enabled: input !== null, staleTime: 15_000, retry: false })
 
 /** Publicações de teste do épico que podem ser analisadas, no ar ou encerradas (OPE-293). */
 export const useTestPublications = (epicId: string, q: string) =>
@@ -169,6 +173,7 @@ export function usePrognosticRealtime(): void {
         }
         // Uma publicação nova ou outro projeto muda a situação das entregas sem nenhuma análise.
         const onObservability = (event: { part?: ObservabilityPart } | undefined) => {
+            if (event?.part === "telemetry") refresh("detail-preview")
             if (event?.part === "releases" || event?.part === "project") for (const part of ["health", "delivery-health"]) refresh(part)
         }
         const onTelemetry = () => {

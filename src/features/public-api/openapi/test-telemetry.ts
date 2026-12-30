@@ -1,5 +1,5 @@
 import type { z } from "zod"
-import { batchSchema, TELEMETRY_ERRORS, TELEMETRY_LIMITS, TEST_TELEMETRY_PATH, TEST_TELEMETRY_SCHEMA, TEST_TELEMETRY_VERSION, type TelemetryBatch, type TelemetryErrorCode } from "@/features/epics/telemetry/contract"
+import { batchSchema, TELEMETRY_ERRORS, TELEMETRY_LIMITS, TEST_TELEMETRY_PATH, TEST_TELEMETRY_SCHEMA, TEST_TELEMETRY_VERSION, type TelemetryBatch } from "@/features/epics/telemetry/contract"
 
 /** Recepção da telemetria de teste (OPE-293) na especificação: corpo e erros saem do contrato usado pela rota. */
 
@@ -13,7 +13,7 @@ export const publicationTokenScheme = {
     },
 }
 
-const EXAMPLE: TelemetryBatch = {
+export const TEST_BATCH_EXAMPLE: TelemetryBatch = {
     schema: TEST_TELEMETRY_SCHEMA,
     version: TEST_TELEMETRY_VERSION,
     batch: "0b8f6f1e-4a53-4c0e-9d0a-5b1f6f1f2a10",
@@ -29,16 +29,16 @@ const EXAMPLE: TelemetryBatch = {
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` })
 
 /** Uma resposta por status, com um exemplo por código. */
-function errorResponses() {
-    const byStatus = new Map<number, TelemetryErrorCode[]>()
-    for (const code of Object.keys(TELEMETRY_ERRORS) as TelemetryErrorCode[]) byStatus.set(TELEMETRY_ERRORS[code].status, [...(byStatus.get(TELEMETRY_ERRORS[code].status) ?? []), code])
+export function errorResponses(errors: Readonly<Record<string, { status: number; message: string }>>) {
+    const byStatus = new Map<number, { code: string; message: string }[]>()
+    for (const [code, { status, message }] of Object.entries(errors)) byStatus.set(status, [...(byStatus.get(status) ?? []), { code, message }])
     return Object.fromEntries(
         [...byStatus].map(([status, codes]) => [
             String(status),
             {
-                description: codes.map((code) => `\`${code}\`: ${TELEMETRY_ERRORS[code].message}.`).join(" "),
+                description: codes.map(({ code, message }) => `\`${code}\`: ${message}.`).join(" "),
                 ...(status === 429 ? { headers: { "Retry-After": { description: "Segundos até o próximo envio.", schema: { type: "integer" } } } } : {}),
-                content: { "application/json": { schema: ref("ApiError"), examples: Object.fromEntries(codes.map((code) => [code, { value: { success: false, error: TELEMETRY_ERRORS[code].message, code } }])) } },
+                content: { "application/json": { schema: ref("ApiError"), examples: Object.fromEntries(codes.map(({ code, message }) => [code, { value: { success: false, error: message, code } }])) } },
             },
         ]),
     )
@@ -57,13 +57,13 @@ export const testTelemetryPaths = {
                 "Reenvie só em falha de rede, `PUBLICATION_PENDING`, 429 e 5xx.",
             ].join("\n"),
             security: [{ [PUBLICATION_TOKEN_SCHEME]: [] }],
-            requestBody: { required: true, content: { "application/json": { schema: ref("TestTelemetryBatch"), example: EXAMPLE } } },
+            requestBody: { required: true, content: { "application/json": { schema: ref("TestTelemetryBatch"), example: TEST_BATCH_EXAMPLE } } },
             responses: {
                 "200": {
                     description: "Lote gravado (`accepted`) ou já conhecido (`duplicate`).",
-                    content: { "application/json": { schema: ref("TestTelemetryAccepted"), example: { success: true, data: { status: "accepted", batch: EXAMPLE.batch, receivedAt: "2026-12-29T18:05:02.120Z" } } } },
+                    content: { "application/json": { schema: ref("TestTelemetryAccepted"), example: { success: true, data: { status: "accepted", batch: TEST_BATCH_EXAMPLE.batch, receivedAt: "2026-12-29T18:05:02.120Z" } } } },
                 },
-                ...errorResponses(),
+                ...errorResponses(TELEMETRY_ERRORS),
             },
         },
     },

@@ -106,14 +106,19 @@ export function joinOutcomes(items: readonly (Outcome & { label: string })[]): O
 const BY_CATEGORY: Partial<Record<FindingCategory, ComparedMetric>> = { reliability: "error_rate", performance: "average" }
 const COMPARED: readonly string[] = ["error_rate", "average", "p50", "p95"] satisfies ComparedMetric[]
 
-type CitedFact = Pick<FactDraft, "projectId" | "operation" | "label" | "metric" | "value" | "denominator" | "coverage" | "sampling" | "window" | "reference">
+/** O achado só cita dados detalhados: não há o que reavaliar no Prometheus. */
+export const DETAIL_ONLY = "O achado se baseia só em dados detalhados de produção, que ainda não têm reavaliação automática. Compare as versões na aba Telemetria do projeto."
+export const citesOnlyDetails = ({ facts: ids }: Pick<FindingDto, "facts">, facts: ReadonlyMap<string, Pick<FactDraft, "detail">>) => ids.length > 0 && ids.every((id) => facts.get(id)?.detail)
+
+type CitedFact = Pick<FactDraft, "projectId" | "operation" | "label" | "metric" | "value" | "denominator" | "coverage" | "sampling" | "window" | "reference" | "detail">
 
 /** Medições do achado que podem ser reavaliadas. Uma ocorrência vale pela taxa de erro ou pelo tempo da operação dela. */
 export function measuredBy(finding: Pick<FindingDto, "category" | "facts">, facts: ReadonlyMap<string, CitedFact>): { projectId: string; operation: string; metric: ComparedMetric; fact: CitedFact }[] {
     const found = new Map<string, { projectId: string; operation: string; metric: ComparedMetric; fact: CitedFact }>()
     for (const id of finding.facts) {
         const fact = facts.get(id)
-        if (!fact?.operation) continue
+        // Os dados detalhados não têm a mesma base do Prometheus: nunca são comparados com ele.
+        if (!fact?.operation || fact.detail) continue
         const metric = COMPARED.includes(fact.metric) ? (fact.metric as ComparedMetric) : fact.metric === "occurrences" ? BY_CATEGORY[finding.category] : undefined
         const key = `${fact.projectId}|${fact.operation}|${metric}`
         if (metric && !found.has(key)) found.set(key, { projectId: fact.projectId, operation: fact.operation, metric, fact })

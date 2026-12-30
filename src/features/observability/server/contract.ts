@@ -76,6 +76,9 @@ function layersIn(rows: readonly OperationRow[], project: ObservedProject): Metr
 async function measured(context: ReadContext, window: ReadWindow, options?: { ignoreReleases?: boolean }) {
     const { project, environment, input, history, now } = context
     const [measurements, selection] = await Promise.all([readMeasurements(project, environment, window, now), resolveSelection(project, input, history, options)])
+    const byRelease = options?.ignoreReleases || input.releases?.length || input.tasks?.length || input.epics?.length
+    const divided = measurements.divided.length
+    if (byRelease && divided > 0) selection.gaps.push({ kind: "version", message: `${divided === 1 ? "Uma hora ficou" : `${divided} horas ficaram`} fora da separação por versão: um deploy comprovado depois mostrou mais de uma versão no mesmo trecho, e dividi-lo agora perderia medições. Os totais sem filtro de versão continuam completos.` })
     return { measurements, selection, rows: measurements.rows.filter((item) => selection.matches(item)) }
 }
 
@@ -102,6 +105,7 @@ async function overview(context: ReadContext): Promise<ReadResult<OverviewDto>> 
     const gaps = [...coverageGap(coverage), ...measurements.gaps, ...selection.gaps, ...deliveryGaps(changes)]
     if (!allowed) gaps.push({ kind: "limit", message: "O período anterior está fora do acesso: sem comparação." })
     if (history.spans.length === 0) gaps.push({ kind: "version", message: "Nenhuma versão registrada para este ambiente: as medições aparecem sem versão." })
+    else if (history.hasUnproven(window.from, window.to)) gaps.push({ kind: "version", message: "Parte do período ficou sem fonte de deploy que comprove a versão no ar: as medições desse trecho aparecem sem versão." })
     // O Umami não separa por versão nem por operação: com filtro, os números dele não responderiam à pergunta.
     const behavior = environment === "production" && !selection.active ? await readBehavior(project, window, allowed ? previous : null, now) : null
     if (behavior) gaps.push(...behavior.gaps)

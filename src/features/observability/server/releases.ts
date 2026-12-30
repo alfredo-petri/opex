@@ -4,12 +4,16 @@ import { GithubError, githubGetWithPublicFallback } from "@/features/github/clie
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDelivery } from "@/lib/db/models/Epic"
-import { ObservabilityDiff, ObservabilityRelease, type IObservabilityDiff, type IObservabilityRelease } from "@/lib/db/models/Observability"
+import { ObservabilityDiff, ObservabilityProject, ObservabilityRelease, ObservabilityState, type IObservabilityProject, type IObservabilityState, type IObservabilityDiff, type IObservabilityRelease } from "@/lib/db/models/Observability"
 import { TelemetryRelease, type ITelemetryRelease } from "@/lib/db/models/Telemetry"
-import { DAY_MS, HISTORY_RETENTION_DAYS, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
-import { commitPair, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ReleaseSpan } from "../logic/releases"
+import { publishAppEvent } from "@/lib/pusher/channels"
+import { DAY_MS, HISTORY_RETENTION_DAYS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
+import { formatMoment } from "../format"
+import { actionsProof, commitPair, environmentProof, proofEntry, provenBy, provenSpans, provenStarts, releaseName, sameCommit, spansWithCommit, type CommitDiff, type ProofCut, type ProvenSpan, type ReleaseSpan } from "../logic/releases"
 import type { DeliveriesState, DeliveryDto, ReleaseChangeDto, ReleaseDto } from "../types"
-import { listObservedProjects, type ObservedProject } from "./registry"
+import { isMissingWorkflow, readDeploys, readDeploysOf, readLiveDeploy, REREAD_MS, type DeploySource, type ProvenDeploy } from "./deploy-runs"
+import { findObservedProject, listObservedProjects, type ObservedProject } from "./registry"
+import { signal, stateId } from "./signals"
 import type { ReadWindow } from "./scope"
 
 const expiry = (from: number) => new Date(from + HISTORY_RETENTION_DAYS * DAY_MS)
@@ -18,7 +22,23 @@ const COMPARE_PAGES = 5
 const BASELINE_PAGES = 3
 const DIFFS_PER_RUN = 10
 
-type FoundRelease = Pick<IObservabilityRelease, "project" | "environment" | "releaseId" | "version" | "commit" | "starts" | "source">
+/**
+ * Versões registradas de um projeto, só com os inícios que ainda têm prova, e quando cada uma esteve no ar. A gravação e a retirada da
+ * fonte não são atômicas: por isso toda leitura de versões passa por aqui, e os cortes são lidos depois das versões.
+ */
+export async function loadReleases(project: string, environment: ObservabilityEnvironment, now: number): Promise<{ releases: IObservabilityRelease[]; spans: ProvenSpan[] }> {
+    const saved = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
+    const cuts = environment === "production" ? await proofCutsOf(project) : []
+    const releases = cuts.length === 0 ? saved : saved.map((release) => ({ ...release, starts: provenStarts(release.starts, release.proofs ?? [], cuts).map((at) => new Date(at)) })).filter(({ starts }) => starts.length > 0)
+    return { releases, spans: provenSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), cuts, now) }
+}
+
+const proofCutsOf = async (project: string): Promise<ProofCut[]> => (await ObservabilityProject.findById(project).select({ proofCuts: 1 }).lean<Pick<IObservabilityProject, "proofCuts"> | null>())?.proofCuts ?? []
+
+type FoundRelease = Pick<IObservabilityRelease, "project" | "environment" | "releaseId" | "version" | "commit" | "starts" | "source"> & {
+    /** Fonte que comprova os inícios. */
+    proof?: string
+}
 
 async function opexReleases(): Promise<FoundRelease[]> {
     const releases = await TelemetryRelease.find({}).lean<ITelemetryRelease[]>()
@@ -26,7 +46,7 @@ async function opexReleases(): Promise<FoundRelease[]> {
 }
 
 /** Depois de trocar o ambiente valem a versão que estava no ar na troca e os deploys seguintes: as anteriores não são reescritas. */
-async function deployedReleases({ id, doc: { environmentId, environmentSince } }: ObservedProject): Promise<FoundRelease[]> {
+async function deployedReleases({ id, doc: { environmentId, environmentSince, proofCuts } }: ObservedProject): Promise<FoundRelease[]> {
     if (!environmentId) return []
     const all = await EnvironmentDeploy.find({ environmentId, kind: { $in: ["deploy", "move"] }, status: "success", commit: { $ne: null }, finishedAt: { $ne: null } })
         .select({ commit: 1, version: 1, finishedAt: 1 })
@@ -34,16 +54,169 @@ async function deployedReleases({ id, doc: { environmentId, environmentSince } }
         .lean()
     const since = environmentSince ? new Date(environmentSince) : null
     const live = since ? all.filter(({ finishedAt }) => finishedAt && finishedAt <= since).at(-1) : undefined
-    const deploys = since ? [...(live ? [{ ...live, finishedAt: since }] : []), ...all.filter(({ finishedAt }) => finishedAt && finishedAt > since)] : all
+    const own = since ? [...(live ? [{ ...live, finishedAt: since }] : []), ...all.filter(({ finishedAt }) => finishedAt && finishedAt > since)] : all
+    // Quando outra fonte saiu, este ambiente continuou: a versão que ele tinha no ar vale também dali em diante.
+    const kept = (proofCuts ?? []).map(({ at }) => new Date(at)).filter((cut) => !since || cut > since).flatMap((cut) => {
+        const running = own.filter(({ finishedAt }) => finishedAt && finishedAt <= cut).at(-1)
+        return running ? [{ ...running, finishedAt: cut }] : []
+    })
+    const deploys = [...own, ...kept]
     const found = new Map<string, FoundRelease>()
     for (const { commit, version, finishedAt } of deploys) {
         if (!commit || !finishedAt) continue
         const releaseId = commit.slice(0, COMMIT_LENGTH)
         const release = found.get(releaseId)
         if (release) release.starts.push(finishedAt)
-        else found.set(releaseId, { project: id, environment: "production", releaseId, version: version ?? null, commit, starts: [finishedAt], source: "deploy" })
+        else found.set(releaseId, { project: id, environment: "production", releaseId, version: version ?? null, commit, starts: [finishedAt], source: "deploy", proof: environmentProof(environmentId, environmentSince) })
     }
     return [...found.values()]
+}
+
+const toReleases = (project: string, since: Date, deploys: readonly ProvenDeploy[]): FoundRelease[] => {
+    const found = new Map<string, FoundRelease>()
+    for (const { commit, finishedAt } of deploys) {
+        const releaseId = commit.slice(0, COMMIT_LENGTH)
+        const release = found.get(releaseId)
+        if (release) release.starts.push(finishedAt)
+        else found.set(releaseId, { project, environment: "production", releaseId, version: null, commit, starts: [finishedAt], source: "github", proof: actionsProof(since) })
+    }
+    return [...found.values()]
+}
+
+const deploySourceOf = ({ repository, doc: { deploy } }: ObservedProject): DeploySource | null => (repository && deploy ? { repository, workflow: deploy.workflow, job: deploy.job, branch: deploy.branch } : null)
+
+/** Instantes em que falta registrar a versão que estava no ar: a ativação e a saída da outra fonte. */
+const missingAnchors = ({ since, baselineAt, recheckAt }: NonNullable<ObservedProject["doc"]["deploy"]>): Date[] => [...(baselineAt ? [] : [since]), ...(recheckAt ? [recheckAt] : [])].map((at) => new Date(at))
+
+/** Situação da leitura dos deploys. A gravada por uma fonte anterior não diz nada sobre a atual. */
+async function deployState({ id, doc: { deploy } }: ObservedProject): Promise<IObservabilityState | null> {
+    const state = await ObservabilityState.findById(stateId(id)).lean<IObservabilityState | null>()
+    return state && deploy && state.deploysSince && Number(new Date(state.deploysSince)) !== Number(new Date(deploy.since)) ? { ...state, deploys: null, deploysReadAt: null, deploysScan: null } : state
+}
+
+/** Situação da leitura já em nome da fonte ativada em `since`, zerada se era de uma anterior. `null` = uma fonte mais nova assumiu. */
+async function claimState(project: string, since: Date): Promise<IObservabilityState | null> {
+    const _id = stateId(project)
+    await ObservabilityState.updateOne({ _id }, { $setOnInsert: { project, environment: "production" } }, { upsert: true })
+    await ObservabilityState.updateOne({ _id, $or: [{ deploysSince: null }, { deploysSince: { $lt: since } }] }, { $set: { deploysSince: since, deploys: null, deploysReadAt: null, deploysScan: null }, $inc: { deploysRevision: 1 } })
+    return ObservabilityState.findOne({ _id, deploysSince: since }).lean<IObservabilityState | null>()
+}
+
+/**
+ * Grava as versões publicadas pelo GitHub Actions desde a ativação, e a que estava no ar nela. Devolve se o histórico mudou. Uma falha do
+ * GitHub fica na situação do projeto e não para a rotina.
+ */
+async function syncActions(project: ObservedProject, now: Date): Promise<boolean> {
+    const source = deploySourceOf(project)
+    const { deploy } = project.doc
+    if (!source || !deploy) return false
+    const since = new Date(deploy.since)
+    const state = await claimState(project.id, since)
+    if (!state) return false
+    const _id = stateId(project.id)
+    try {
+        const scan = state.deploysScan ?? null
+        const from = deploy.baselineAt && state.deploysReadAt ? new Date(Number(state.deploysReadAt) - REREAD_MS) : since
+        const anchored: ProvenDeploy[] = []
+        for (const at of missingAnchors(deploy)) {
+            const live = await readLiveDeploy(source, at)
+            if (live) anchored.push({ ...live, finishedAt: at })
+        }
+        const { deploys, runs, jobMissing, next } = await readDeploys(source, from, scan)
+        const changed = await saveReleases(toReleases(project.id, since, [...anchored, ...deploys.filter(({ finishedAt }) => finishedAt > since)]), now)
+        // Só depois de gravar: sem a marca, a próxima leitura refaz a versão daqueles instantes.
+        if (missingAnchors(deploy).length > 0) await ObservabilityProject.updateOne({ _id: project.id, "deploy.since": deploy.since, "deploy.recheckAt": deploy.recheckAt ?? null }, { $set: { "deploy.baselineAt": deploy.baselineAt ?? now, "deploy.recheckAt": null } })
+        const missing = jobMissing || (runs === 0 && state.deploys?.state === "missing")
+        const proven = await ObservabilityRelease.exists({ project: project.id, starts: { $gte: since } })
+        const found = missing
+            ? signal("missing", `As últimas execuções não têm o job "${source.job}". Edite o projeto e escolha outro.`, now)
+            : next
+              ? signal("partial", "Há execuções do GitHub Actions ainda não lidas. A leitura continua de onde parou.", now)
+              : proven
+                ? signal("ok", "Os deploys do GitHub Actions estão sendo lidos.", now)
+                : signal("partial", "Nenhum deploy com sucesso foi encontrado neste job.", now)
+        // A marca só anda quando a varredura termina, e até o começo dela: o que mudou no meio fica para a próxima.
+        const startedAt = scan ? new Date(scan.startedAt) : now
+        const progress = next ? { deploysScan: { startedAt, ...next } } : { deploysScan: null, deploysReadAt: new Date(Math.max(Number(startedAt), Number(state.deploysReadAt ?? 0))) }
+        // Se outra leitura avançou ou a fonte mudou, vale o que já está gravado.
+        await ObservabilityState.updateOne({ _id, deploysRevision: state.deploysRevision ?? null }, { $set: { deploys: found, ...progress }, $inc: { deploysRevision: 1 } })
+        return changed
+    } catch (error) {
+        if (!(error instanceof GithubError)) throw error
+        // A falha só muda o diagnóstico: o progresso pode ser de outra leitura.
+        await ObservabilityState.updateOne({ _id, deploysSince: since }, { $set: { deploys: isMissingWorkflow(error) ? signal("missing", `O workflow ${source.workflow} não existe mais no repositório. Edite o projeto e escolha outro.`, now) : signal("unavailable", error.message, now) } })
+        return false
+    }
+}
+
+/** Primeira leitura logo depois de escolher o workflow, sem esperar a rotina. */
+export async function syncDeployChoice(id: string, now = new Date()): Promise<void> {
+    const project = await findObservedProject(id)
+    if (project && (await syncActions(project, now))) await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: id, part: "releases" })
+}
+
+const FRESH_MS = 60_000
+
+/**
+ * Confere os deploys antes de uma leitura que depende deles. Devolve o que impede confiar no histórico até agora, ou `null`. O GitHub
+ * fora do ar não é erro: vale o que já se sabe.
+ */
+export async function refreshDeploys(project: ObservedProject, now: Date): Promise<string | null> {
+    let changed = await saveReleases(await deployedReleases(project), now)
+    const read = () => deployState(project)
+    let warning: string | null = null
+    if (deploySourceOf(project)) {
+        const known = await read()
+        const isLate = (state: IObservabilityState | null) => !state?.deploysReadAt || Boolean(state.deploysScan) || Number(now) - Number(state.deploysReadAt) > FRESH_MS
+        if (isLate(known) || known?.deploys?.state === "unavailable" || missingAnchors(project.doc.deploy!).length > 0) changed = (await syncActions(project, now)) || changed
+        const state = await read()
+        if (state?.deploys?.state === "missing") warning = state.deploys.message
+        else if (isLate(state) || state?.deploys?.state === "unavailable") warning = `${state?.deploysReadAt ? `Os deploys foram conferidos no GitHub até ${formatMoment(new Date(state.deploysReadAt).toISOString())}` : "Os deploys ainda não foram conferidos no GitHub"}: uma troca de versão mais recente pode não estar considerada.`
+    }
+    if (changed) await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: project.id, part: "releases" })
+    return warning
+}
+
+/** Grava as versões sem duplicar: a mesma, publicada pelo Opex e pelo GitHub, é uma só. Devolve se algo mudou. */
+async function saveReleases(found: readonly FoundRelease[], now: Date): Promise<boolean> {
+    if (found.length === 0) return false
+    // A fonte pode ter saído durante a leitura: o que ela diz ter publicado depois disso não entra.
+    const cuts = found.some(({ proof }) => proof) ? await proofCutsOf(found[0]!.project) : []
+    const releases = found.map((release) => ({ ...release, starts: release.starts.filter((at) => !release.proof || provenBy(cuts, release.proof, Number(new Date(at)))) })).filter(({ starts }) => starts.length > 0)
+    if (releases.length === 0) return false
+    const result = await ObservabilityRelease.bulkWrite(
+        releases.map(({ starts, source, commit, version, proof, ...release }) => ({
+            updateOne: {
+                filter: { _id: `${release.project}|${release.environment}|${release.releaseId}` },
+                update:
+                    source === "telemetry"
+                        ? { $set: { ...release, version, commit, source }, $addToSet: { starts: { $each: starts } }, $setOnInsert: { expiresAt: expiry(now.getTime()) } }
+                        : // O commit identifica as comparações já feitas: a forma gravada primeiro continua.
+                          { $set: { ...release, ...(version ? { version } : {}) }, $addToSet: { starts: { $each: starts }, ...(proof ? { proofs: { $each: starts.map((at) => proofEntry(proof, at)) } } : {}) }, $setOnInsert: { commit, source, ...(version ? {} : { version }), expiresAt: expiry(now.getTime()) } },
+                upsert: true,
+            },
+        })),
+        { ordered: false },
+    )
+    return result.upsertedCount + result.modifiedCount > 0
+}
+
+/** Procura agora um deploy do commit, no Opex e no GitHub. Devolve se o histórico mudou; o GitHub fora do ar não é erro. */
+export async function proveRelease(project: ObservedProject, commit: string, now: Date, abort?: AbortSignal): Promise<boolean> {
+    const same = (await deployedReleases(project)).filter((release) => release.commit && sameCommit(release.commit, commit))
+    const source = deploySourceOf(project)
+    const since = project.doc.deploy && new Date(project.doc.deploy.since)
+    let found: ProvenDeploy[] = []
+    if (source && since) {
+        try {
+            // A versão no ar na ativação, ou quando a outra fonte saiu, só é conhecida pela leitura completa.
+            if (missingAnchors(project.doc.deploy!).length > 0) await syncActions(project, now)
+            found = (await readDeploysOf(source, commit, abort)).filter(({ finishedAt }) => finishedAt > since)
+        } catch (error) {
+            if (!(error instanceof GithubError)) throw error
+        }
+    }
+    return saveReleases([...same, ...(since ? toReleases(project.id, since, found) : [])], now)
 }
 
 /** Copia as versões que estiveram no ar. Devolve os projetos em que algo mudou. */
@@ -51,20 +224,13 @@ export async function syncReleases(now: Date): Promise<string[]> {
     const changed: string[] = []
     for (const project of await listObservedProjects()) {
         const releases = project.id === OPEX_PROJECT ? await opexReleases() : await deployedReleases(project)
-        if (releases.length === 0) continue
-        const result = await ObservabilityRelease.bulkWrite(
-            releases.map(({ starts, ...release }) => ({
-                updateOne: {
-                    filter: { _id: `${release.project}|${release.environment}|${release.releaseId}` },
-                    update: { $set: release, $addToSet: { starts: { $each: starts } }, $setOnInsert: { expiresAt: expiry(now.getTime()) } },
-                    upsert: true,
-                },
-            })),
-            { ordered: false },
-        )
+        const published = await syncActions(project, now)
+        const saved = await saveReleases(releases, now)
+        const onAir = project.doc.deploy ? await ReleaseHistory.current(project.id, "production", now.getTime()) : null
+        const kept = [...releases.map(({ releaseId }) => releaseId), ...(onAir ? [onAir.id] : [])]
         // A versão no ar não vence, mesmo sem deploy novo por mais de um ano.
-        await ObservabilityRelease.updateMany({ project: project.id, releaseId: { $in: releases.map(({ releaseId }) => releaseId) }, expiresAt: { $lt: expiry(now.getTime() - 30 * DAY_MS) } }, { $set: { expiresAt: expiry(now.getTime()) } })
-        if (result.upsertedCount + result.modifiedCount > 0) changed.push(project.id)
+        await ObservabilityRelease.updateMany({ project: project.id, releaseId: { $in: kept }, expiresAt: { $lt: expiry(now.getTime() - 30 * DAY_MS) } }, { $set: { expiresAt: expiry(now.getTime()) } })
+        if (saved || published) changed.push(project.id)
     }
     return changed
 }
@@ -131,8 +297,8 @@ export async function syncDiffs(now: Date): Promise<string[]> {
     let left = DIFFS_PER_RUN
     for (const project of await listObservedProjects()) {
         if (project.repositories.length === 0) continue
-        const releases = await ObservabilityRelease.find({ project: project.id, environment: "production" }).lean<IObservabilityRelease[]>()
-        const pairs = pairsOf(releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now.getTime())).reverse()
+        const { spans } = await loadReleases(project.id, "production", now.getTime())
+        const pairs = pairsOf(spans).reverse()
         if (pairs.length === 0) continue
         const known = new Map((await ObservabilityDiff.find({ project: project.id }).select({ state: 1, attempts: 1, checkedAt: 1 }).lean<Pick<IObservabilityDiff, "_id" | "state" | "attempts" | "checkedAt">[]>()).map((diff) => [diff._id, diff]))
         for (const { base, head } of pairs) {
@@ -214,7 +380,7 @@ export async function taskRefs(ids: readonly string[]): Promise<Map<string, Task
 export class ReleaseHistory {
     private constructor(
         private readonly releases: readonly IObservabilityRelease[],
-        readonly spans: readonly ReleaseSpan[],
+        readonly spans: readonly ProvenSpan[],
         private readonly diffs: ReadonlyMap<string, IObservabilityDiff>,
         private readonly deliveries: readonly MergedDelivery[],
         private readonly tasks: ReadonlyMap<string, TaskRef>,
@@ -226,8 +392,7 @@ export class ReleaseHistory {
 
     static async load(observed: ObservedProject, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseHistory> {
         const project = observed.id
-        const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
-        const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
+        const { releases, spans } = await loadReleases(project, environment, now)
         // Só a produção tem trocas conferidas: a prévia roda código que ainda não foi mergeado.
         const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], spans.length > 0 ? deliveriesIn(observed.repositories) : []])
         const known = new Map(diffs.map((diff) => [diff._id.slice(project.length + 1), diff]))
@@ -240,15 +405,16 @@ export class ReleaseHistory {
 
     /** Só a versão no ar (no fim do período, quando o acesso tem um), sem as entregas. */
     static async current(project: string, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseDto | null> {
-        const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
-        const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
+        const { releases, spans } = await loadReleases(project, environment, now)
         return new ReleaseHistory(releases, spans, new Map(), [], new Map(), range).current
     }
 
     get list(): ReleaseDto[] {
         const spans = this.spans.filter((span) => this.inRange(span))
-        const current = spans.at(-1)?.id
         const { from, to } = this.range ?? { from: -Infinity, to: Infinity }
+        const last = spans.at(-1)
+        // Sem fonte que comprove o fim do período, nenhuma versão é a atual.
+        const current = last && !(last.cut && last.endAt < to) ? last.id : null
         return this.releases
             .filter(({ releaseId }) => !this.range || spans.some(({ id }) => id === releaseId))
             .map((release) => ({
@@ -268,6 +434,11 @@ export class ReleaseHistory {
 
     label(releaseId: string | null): string | null {
         return this.list.find(({ id }) => id === releaseId)?.label ?? releaseId
+    }
+
+    /** Parte do período ficou sem fonte de deploy que diga a versão no ar. */
+    hasUnproven(from: number, to: number): boolean {
+        return this.spans.some(({ cut, endAt }, index) => cut && endAt < to && (this.spans[index + 1]?.startAt ?? Infinity) > from)
     }
 
     /** Versão no ar no instante. */
@@ -297,6 +468,8 @@ export class ReleaseHistory {
             .flatMap((span, index): ReleaseChangeDto[] => {
                 const release = releases.get(span.id)
                 if (!release || span.startAt < from || span.startAt >= to) return []
+                // A mesma versão comprovada de novo depois de uma lacuna não é uma troca.
+                if (this.spans[index - 1]?.id === span.id) return []
                 const { diff, same } = this.diffOf(index)
                 const base = { release, at: new Date(span.startAt).toISOString(), previousId: this.spans[index - 1]?.id ?? null }
                 if (index === 0) return [{ ...base, state: "baseline", message: "Primeira versão conhecida: não há anterior para comparar.", rollback: false, added: [], removed: [] }]

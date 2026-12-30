@@ -1,4 +1,4 @@
-# Agente Prognóstico (OPE-277, OPE-278, OPE-279, OPE-293)
+# Agente Prognóstico (OPE-277, OPE-278, OPE-279, OPE-293, OPE-294)
 
 Analisa como as entregas de um épico se comportam em produção (ou, a pedido, numa publicação de teste): uso, erros e tempo. Entrega achados com evidência, a saúde de cada
 entrega e propostas. Roda quando o dono pede ou, nos épicos que ele deixou sob acompanhamento, pela rotina (ver "Acompanhamento
@@ -8,7 +8,7 @@ tarefas"). O agente não tem ferramenta de aprovação.
 - Código: `src/features/prognostic-agent/` (`logic/` é puro; `server/` tem o ciclo e os motores).
 - Página: `/agente-prognostico`. Configuração: Integrações › Agentes › Agente Prognóstico (`agente-prognostico`).
 - Dados: vêm da observabilidade, pelo contrato de leitura dela (ver `modules/observability.md`). Os de teste vêm da própria publicação
-  (ver "Análise de uma publicação de teste").
+  (ver "Análise de uma publicação de teste"). A produção tem ainda os dados detalhados, quando o projeto os envia.
 
 ## O que se analisa
 
@@ -23,6 +23,27 @@ tarefas"). O agente não tem ferramenta de aprovação.
   de um rollback não entra, e a entrega republicada soma os trechos. Só contam horas cheias, e a cobertura é a desses trechos.
 - **Referência da entrega**: se ela já estava no ar antes do período anterior, é comparada com ele, no mesmo recorte. Se entrou
   depois, é comparada com o que havia antes da publicação, em duração equivalente.
+
+## Dados detalhados de produção (OPE-294)
+
+Os projetos que enviam telemetria detalhada (`production-telemetry.md`) dão à análise as etapas internas de cada operação, por versão.
+Somam-se às outras fontes, sem substituí-las.
+
+- **Coleta** (`server/detail.ts`): antes de ler, atualiza o histórico de deploys do projeto. Se o GitHub falhar, segue e avisa até quando os
+  deploys foram conferidos. Lê até 5 versões por projeto que estiveram no ar no período, cada uma sozinha; as que ficam de fora são citadas.
+  Só ocupam o limite as versões com lote que possa ser usado. As outras aparecem com o motivo (`excluded`), e as omitidas são só as que têm
+  dados.
+- **Fatos**: os pares comparáveis primeiro, depois as operações, sempre de uma versão só. A chave inclui versão, condições e **limites das
+  faixas**: dois conjuntos de faixas nunca viram o mesmo fato. O fato abre a versão na aba Telemetria (`versao`).
+- **Base mínima**: 30 medições de uma operação num mesmo lado. Só com dados detalhados a análise já pode rodar. Faltar dado aqui não impede
+  as outras fontes.
+- **Nível**: a versão reúne várias entregas, então esses fatos ficam no épico. Comparar motores não diz que uma entrega melhorou.
+- **Ferramenta**: `read_operation_details`, nos dois motores, só quando há dados. Projeto, versão e período fora da análise são recusados.
+- **Etapa Dados** da nova análise de Produção, entre Vínculos e Motor (`POST /api/prognostic-agent/preview/data`): projeto, versões, período,
+  operações, cobertura, perdas e o motivo quando faltam dados. Não usa IA, e uma falha não impede de seguir.
+  Mostra também a recepção no momento da leitura, igual à da aba Telemetria: situação, último recebimento, última recusa ou versão sem prova
+  e o que fazer. A tela diz a hora dela, porque não depende do período escolhido.
+- **Página da análise**: o mesmo resumo, congelado na coleta (`detailData`). Análises antigas não o têm e abrem normalmente.
 
 ## Análise de uma publicação de teste (OPE-293)
 
@@ -356,7 +377,7 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 
 - `/agente-prognostico`: Visão geral (métricas), Análises (filtros na URL; com um épico escolhido, mostra também a saúde das
   entregas, o acompanhamento e os ciclos) e Configuração dos épicos, onde o acompanhamento é ativado.
-- **Nova análise**, em etapas: origem e entregas, período, vínculos (dados, no ambiente de teste) e motor. A última mostra motor, modelo, origem da escolha e do consumo,
+- **Nova análise**, em etapas: origem e entregas, período, vínculos (só na produção), dados e motor. A última mostra motor, modelo, origem da escolha e do consumo,
   cota, preço e limites. Abre também pelo botão **Analisar** do painel do épico (`?aba=analises&nova=<épico>`).
 - `/agente-prognostico/analises/[id]`: Visão geral, Achados, Correções (se algo foi reavaliado), Métricas, Propostas, Execução e Histórico
   (`?aba=`). Etapas e passos
@@ -387,6 +408,7 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 | `GET` e `PATCH /proposals/[id]` | Proposta com evidência e descrição final (`?dependencies=` = as marcadas) · edita |
 | `POST /proposals/[id]/discard` e `/reopen` | Descarta com motivo · reabre |
 | `POST /preview` | Entregas, dependentes, vínculos e bloqueios de um recorte; com `publicationId`, os dados da publicação de teste |
+| `POST /preview/data` | Dados detalhados de produção das entregas escolhidas, sem IA |
 | `POST /check` | Situação do motor, da cota e do preço, sem iniciar |
 | `GET` e `POST /runs` | Listar e iniciar |
 | `GET /runs/[id]`, `POST /runs/[id]/cancel` e `/retry` | Ler, cancelar e tentar de novo |
@@ -396,7 +418,7 @@ Tempo real em `private-app`: `prognostic-run-updated` (`{ id, epicId, status, st
 (`{ epicId }`), `prognostic-proposals-updated` (`{ epicId }`, a cada decisão e passo da criação) e `prognostic-settings-updated`
 (`{ epicId }`, `null` para o padrão do agente) e `prognostic-monitor-updated` (`{ epicId, notice? }`; `notice` é a chave de um aviso novo).
 A saúde aberta também é relida em `observability-updated` com `part` `releases` ou
-`project`: uma publicação nova muda a situação sem nenhuma análise.
+`project`: uma publicação nova muda a situação sem nenhuma análise. A etapa Dados é relida com `part` `telemetry`.
 
 Auditoria: `PrognosticoAnalise` (iniciar, com o disparo, e encerrar), `PrognosticoProposta` (editar, descartar, reabrir e aprovar),
 `PrognosticoConfiguracao` e `PrognosticoAcompanhamento` (ativar, editar, autorizar, pausar, retomar e desativar).
@@ -430,5 +452,5 @@ republicação e zero), `cycle` (disparo, corrida, cancelamento, queda e nova te
 `metrics` e `screens`. Do acompanhamento: `monitor-rules` (agenda, esperas e orçamento), `monitor-tick` (rotina, corrida e queda),
 `monitor-billing`, `monitor-notices`, `monitor-screen`, `comparison`, `lineage` e `evolution-cycles`; `cycle` cobre a reavaliação de ponta a
 ponta. Da publicação de teste: `test-origin` (separação da produção), `test-origin-flow` (do `.env` publicado ao relatório, nos dois motores) e
-`test-origin-screen`. A criação das tarefas é testada em `__tests__/features/epics/epic-lifecycle.test.ts`. `__tests__/helpers/prognostic.ts` tem os dados de
+`test-origin-screen`. Dos dados detalhados: `production-detail` e `production-detail-screen`. A criação das tarefas é testada em `__tests__/features/epics/epic-lifecycle.test.ts`. `__tests__/helpers/prognostic.ts` tem os dados de
 exemplo. Provedores e host são simulados: **o isolamento no host precisa ser conferido com uma análise real na prévia**.

@@ -131,8 +131,12 @@ class FakePrometheus {
   events: CounterEvent[] = []
   /** Períodos em que o alvo não respondeu à coleta. */
   down: { from: number; to: number }[] = []
+  /** Intervalo entre coletas: com ele, um aumento só aparece na janela que tem a coleta anterior e a seguinte, e o total é extrapolado até as bordas, como no `increase`. Nulo = coleta contínua. */
+  scrapeEvery: number | null = null
   /** Métricas que o alvo deixou de expor, mesmo respondendo. */
   absent: string[] = []
+  /** Trechos de uma série que a fonte ainda não recuperou: os aumentos não aparecem, e uma janela dentro deles volta sem a série. */
+  late: { metric: string; from: number; to: number }[] = []
   /** O mesmo, só num período. */
   absentIn: { metric: string; from: number; to: number }[] = []
   oldest: number | null = null
@@ -145,7 +149,7 @@ class FakePrometheus {
   sampling: (endAt: number) => number = () => 1
 
   reset(): void {
-    Object.assign(this, { events: [], down: [], absent: [], absentIn: [], oldest: null, failure: null, windows: [], exposed: {}, sampling: () => 1 })
+    Object.assign(this, { events: [], down: [], scrapeEvery: null, late: [], absent: [], absentIn: [], oldest: null, failure: null, windows: [], exposed: {}, sampling: () => 1 })
     this.targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null }]
   }
 
@@ -160,7 +164,25 @@ class FakePrometheus {
     for (const le of [...API_LIMITS, Infinity]) this.add('opex', 'opex_api_request_duration_seconds_bucket', { operation, le: le === Infinity ? '+Inf' : String(le) }, at, seconds <= le ? times : 0)
   }
 
+  private extrapolation(from: number, to: number): number {
+    const every = this.scrapeEvery
+    if (every === null) return 1
+    const first = Math.ceil((from - every / 2) / every) * every + every / 2
+    const last = Math.floor((to - every / 2) / every) * every + every / 2
+    return (to - from) / (last - first)
+  }
+
+  /** As coletas caem no meio do intervalo, nunca na borda de uma hora. */
+  private sees(at: number, from: number, to: number): boolean {
+    const every = this.scrapeEvery
+    if (every === null) return at >= from && at < to
+    const before = Math.floor((at - every / 2) / every) * every + every / 2
+    return before >= from && before + every <= to
+  }
+
   private ends({ startAt, endAt, stepMs = endAt - startAt }: { startAt: number; endAt: number; stepMs?: number }) {
+    // Como o leitor real: o período precisa ter um número inteiro de janelas.
+    if (!Number.isInteger((endAt - startAt) / stepMs)) throw new Error('Intervalo inválido para a consulta')
     const ends: { from: number; to: number }[] = []
     for (let to = startAt + stepMs; to <= endAt; to += stepMs) ends.push({ from: to - stepMs, to })
     return ends
@@ -180,15 +202,17 @@ class FakePrometheus {
           return this.ends(windows).flatMap(({ from, to }) => {
             const found = new Map<string, PrometheusSample>()
             if (this.absent.includes(metric) || this.absentIn.some((item) => item.metric === metric && item.from < to && item.to > from) || this.down.some((item) => item.from <= from && item.to >= to)) return []
+            const late = this.late.filter((item) => item.metric === metric)
+            if (late.some((item) => item.from <= from && item.to >= to)) return []
             for (const event of this.events) {
               if (event.project !== scope.project || event.metric !== metric) continue
               const labels = Object.fromEntries(by.map((label) => [label, event.labels[label] ?? '']))
               const key = JSON.stringify(labels)
               const sample = found.get(key) ?? { labels, endAt: to, value: 0 }
-              if (event.at >= from && event.at < to) sample.value += event.value
+              if (this.sees(event.at, from, to) && !late.some((item) => event.at >= item.from && event.at < item.to)) sample.value += event.value
               found.set(key, sample)
             }
-            return [...found.values()]
+            return [...found.values()].map((sample) => ({ ...sample, value: sample.value * this.extrapolation(from, to) }))
           })
         }),
       metrics: ({ project }) => guard(() => ({ metrics: this.exposed[project] ?? [], truncated: false })),
@@ -238,9 +262,12 @@ export const github = {
   size: 0,
   failure: null as Error | null,
   calls: 0,
+  /** Responde às rotas do GitHub Actions. */
+  actions: null as ((path: string) => unknown) | null,
   async get(path: string): Promise<unknown> {
     github.calls++
     if (github.failure) throw github.failure
+    if (path.includes('/actions/') && github.actions) return github.actions(path)
     const main = Array.from({ length: github.size }, (_, index) => sha(index + 1))
     const indexOf = (commit: string) => main.findIndex((item) => item.startsWith(commit) || commit.startsWith(item))
     const compare = /\/compare\/(\w+)\.\.\.(\w+)/.exec(path)
@@ -259,7 +286,7 @@ export function resetObservability(): void {
   for (const model of Object.values(db)) model.docs.length = 0
   db.projects.docs.push(...seededProjects())
   prometheus.reset()
-  Object.assign(github, { size: 0, failure: null, calls: 0 })
+  Object.assign(github, { size: 0, failure: null, calls: 0, actions: null })
   Object.assign(umami, { failure: null, sites: [OPEX_WEBSITE], visits: null })
   // Gravação do SDK em dia. O teste que precisa de atraso usa `confirmFlush`.
   for (const environment of ['production', 'preview', 'development']) confirmFlush(Infinity, environment)

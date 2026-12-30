@@ -53,9 +53,11 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
     const metrics = useProjectMetrics(project)
 
     const own = (field: SuggestedField) => setSuggested((current) => new Set([...current].filter((item) => item !== field)))
-    const setField = <F extends "websiteId" | "environmentId" | "repository" | "sdkNames">(field: F, value: ObservabilityProjectValues[F]) => {
+    const setField = <F extends "websiteId" | "environmentId" | "repository" | "deploy" | "sdkNames">(field: F, value: ObservabilityProjectValues[F]) => {
         form.setValue(field, value as never, { shouldDirty: true, shouldValidate: true })
-        if (field !== "sdkNames") own(field)
+        if (field !== "sdkNames" && field !== "deploy") own(field)
+        // O workflow é do repositório: a escolha feita no anterior não vale neste.
+        if (field === "repository" && form.getValues("deploy")) form.setValue("deploy", null, { shouldDirty: true, shouldValidate: true })
     }
     const setGroups = (next: MetricGroupOutput[], nextKeys = keys) => {
         form.setValue("groups", next, { shouldDirty: true, shouldValidate: true })
@@ -161,7 +163,7 @@ export function useProjectEditor({ detail, sources, target }: { detail: Observab
             setKeys(next.groups.map((group) => known.get(group.id ?? group) ?? ++lastKey))
             // O cadastro atual vira o ponto de partida; o que continua diferente dele é o que falta salvar.
             form.reset(theirs)
-            for (const field of ["name", "websiteId", "environmentId", "repository", "groups", "sdkNames"] as const) form.setValue(field, next[field] as never, { shouldDirty: true, shouldValidate: true })
+            for (const field of ["name", "websiteId", "environmentId", "repository", "deploy", "groups", "sdkNames"] as const) form.setValue(field, next[field] as never, { shouldDirty: true, shouldValidate: true })
         },
         /** Métricas em que "manter" escolheu a versão desta tela sobre a de quem salvou antes. */
         conflicts,

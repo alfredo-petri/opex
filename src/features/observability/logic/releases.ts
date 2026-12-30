@@ -27,13 +27,58 @@ export function releaseSpans(releases: readonly ReleaseStarts[], until: number):
     return spans
 }
 
+/** Fonte de deploy na configuração em que valeu: a mesma fonte escolhida de novo é outra. */
+export const environmentProof = (id: string, since: Date | string | null) => `env-${id}-${since ? new Date(since).getTime() : 0}`
+export const actionsProof = (since: Date | string) => `github-${new Date(since).getTime()}`
+
+/** Quando uma fonte foi trocada ou retirada. */
+export interface ProofCut {
+    at: Date
+    source: string
+}
+
+/** O que uma fonte comprova só vale até ela sair, mesmo que a leitura dela termine depois. */
+export const provenBy = (cuts: readonly ProofCut[], source: string, at: number) => !cuts.some((cut) => cut.source === source && at >= new Date(cut.at).getTime())
+
+/** Como a prova de um início fica guardada na versão. */
+export const proofEntry = (source: string, at: Date | string) => `${source}|${new Date(at).getTime()}`
+
+/** Inícios que ainda têm uma fonte que os comprove. Os gravados antes de a fonte ser registrada valem. */
+export function provenStarts(starts: readonly (Date | string)[], proofs: readonly string[], cuts: readonly ProofCut[]): (Date | string)[] {
+    return starts.filter((start) => {
+        const at = new Date(start).getTime()
+        const sources = proofs.filter((entry) => entry.endsWith(`|${at}`)).map((entry) => entry.slice(0, entry.lastIndexOf("|")))
+        return sources.length === 0 || sources.some((source) => provenBy(cuts, source, at))
+    })
+}
+
+export interface ProvenSpan extends ReleaseSpan {
+    /** Terminou porque a fonte de deploy saiu, e nenhuma outra comprova o que veio logo depois. */
+    cut: boolean
+}
+
+const UNPROVEN = ""
+
+/** Trechos no ar. A saída de uma fonte de deploy encerra o que ela comprovou, até outra fonte dizer que versão estava no ar: o meio é lacuna. */
+export function provenSpans(releases: readonly ReleaseStarts[], cuts: readonly ProofCut[], until: number): ProvenSpan[] {
+    const spans: ProvenSpan[] = []
+    for (const span of releaseSpans([{ id: UNPROVEN, commit: null, starts: cuts.map(({ at }) => at) }, ...releases], until)) {
+        const last = spans.at(-1)
+        if (span.id === UNPROVEN) {
+            if (last && span.endAt > span.startAt) last.cut = true
+        } else if (last?.id === span.id && last.endAt === span.startAt) last.endAt = span.endAt
+        else spans.push({ ...span, cut: false })
+    }
+    return spans
+}
+
 export interface TimeSegment {
     startAt: number
     endAt: number
     releaseId: string | null
 }
 
-/** Divide o intervalo nos instantes de troca. Antes da primeira versão conhecida, `releaseId` é nulo. */
+/** Divide o intervalo nos instantes de troca. Antes da primeira versão conhecida, e onde nenhuma é comprovada, `releaseId` é nulo. */
 export function splitByRelease(spans: readonly ReleaseSpan[], from: number, to: number): TimeSegment[] {
     const segments: TimeSegment[] = []
     let cursor = from
@@ -47,6 +92,12 @@ export function splitByRelease(spans: readonly ReleaseSpan[], from: number, to: 
     }
     if (cursor < to) segments.push({ startAt: cursor, endAt: to, releaseId: null })
     return segments
+}
+
+/** Versão que esteve no ar no trecho inteiro, segundo o que se sabe agora; `undefined` = o trecho cruza uma troca, e o que ele soma não se separa. */
+export function releaseOver(spans: readonly ReleaseSpan[], from: number, to: number): string | null | undefined {
+    const found = new Set(splitByRelease(spans, from, to).map(({ releaseId }) => releaseId))
+    return found.size > 1 ? undefined : [...found][0]
 }
 
 /** Diferença entre dois commits, como o GitHub a informou. */
