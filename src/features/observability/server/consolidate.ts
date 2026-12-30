@@ -2,7 +2,7 @@ import { TELEMETRY_OPERATION_METRIC } from "@nandobfer/integracoes/telemetria"
 import { TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusReader } from "@nandobfer/integracoes/telemetria/integration/server"
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { dbConnect } from "@/lib/db"
-import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityState, type IObservabilityHour, type IObservabilityOperation, type IObservabilityState } from "@/lib/db/models/Observability"
+import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityState, type IObservabilityHour, type IObservabilityOperation, type IObservabilityRow, type IObservabilityState } from "@/lib/db/models/Observability"
 import { TelemetryRollup } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { loggerFor } from "@/lib/logger"
@@ -51,17 +51,42 @@ const stretchesOf = ({ segments }: ClosedHour): Stretch[] => segments.map(({ sta
 /** Há um trecho sem coleta onde a hora gravada tem medições. */
 const blankOver = (saved: readonly Stretch[], next: readonly Stretch[]) => next.some((blank) => blank.coverage === 0 && saved.some((item) => item.coverage > 0 && item.startAt < blank.endAt && item.endAt > blank.startAt))
 
+/** Abaixo de meia medição é só a estimativa do Prometheus, que não devolve contagens inteiras. */
+const LOST_COUNT = 0.5
+
+/** Contagens de cada operação: total, por resultado, por erro e por faixa de duração. */
+function countsOf(rows: readonly IObservabilityRow[]): Map<string, number> {
+    const counts = new Map<string, number>()
+    for (const { operation, layer, count, ok, cancelled, timed, errors, buckets } of rows) {
+        const parts = { count, ok, cancelled, timed, ...Object.fromEntries([...Object.entries(errors).map(([type, value]) => [`error|${type}`, value]), ...(buckets ?? []).map((value, index) => [`bucket|${index}`, value])]) }
+        for (const [part, value] of Object.entries(parts)) {
+            const key = `${layer}|${operation}|${part}`
+            counts.set(key, (counts.get(key) ?? 0) + value)
+        }
+    }
+    return counts
+}
+
 /**
- * Horas já gravadas que a nova leitura não consegue repor inteiras: o Prometheus foi recriado ou perdeu uma parte, ou o trecho é
- * curto demais para ser lido. Vale a leitura antiga, porque substituí-la apagaria medições.
+ * Alguma contagem gravada diminuiu. A cobertura não mostra isso: cada trecho é uma consulta, e o que aconteceu entre a última coleta
+ * de um e a primeira do seguinte não aparece em nenhum dos dois.
+ */
+function losesCounts(saved: readonly { rows: readonly IObservabilityRow[] }[], next: readonly { rows: readonly IObservabilityRow[] }[]): boolean {
+    const found = countsOf(next.flatMap(({ rows }) => rows))
+    return [...countsOf(saved.flatMap(({ rows }) => rows))].some(([key, value]) => value - (found.get(key) ?? 0) >= LOST_COUNT)
+}
+
+/**
+ * Horas já gravadas que a nova leitura não consegue repor inteiras: o Prometheus foi recriado ou perdeu uma parte, o trecho é
+ * curto demais para ser lido ou a divisão deixou medições de fora. Vale a leitura antiga, porque substituí-la apagaria medições.
  */
 async function keptHours(project: string, segments: readonly CollectedSegment[]): Promise<Set<number>> {
     const hours = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))]
-    const saved = await ObservabilityHour.find({ project, environment: "production", hour: { $in: hours.map((hour) => new Date(hour)) }, coverage: { $gt: 0 } }).select(CLOSED_FIELDS).lean<ClosedHour[]>()
+    const saved = await ObservabilityHour.find({ project, environment: "production", hour: { $in: hours.map((hour) => new Date(hour)) }, coverage: { $gt: 0 } }).select({ hour: 1, segments: 1 }).lean<ClosedHour[]>()
     const kept = saved.filter((item) => {
         const own = segments.filter(({ startAt }) => floorHour(startAt) === item.hour.getTime())
         const before = stretchesOf(item)
-        return blankOver(before, own) || coveredMs(own) < coveredMs(before) - COVERAGE_SLACK_MS
+        return blankOver(before, own) || coveredMs(own) < coveredMs(before) - COVERAGE_SLACK_MS || losesCounts(item.segments, own)
     })
     return new Set(kept.map(({ hour }) => hour.getTime()))
 }

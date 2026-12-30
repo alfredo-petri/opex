@@ -131,6 +131,8 @@ class FakePrometheus {
   events: CounterEvent[] = []
   /** Períodos em que o alvo não respondeu à coleta. */
   down: { from: number; to: number }[] = []
+  /** Intervalo entre coletas: com ele, um aumento só aparece na janela que tem a coleta anterior e a seguinte. Nulo = coleta contínua. */
+  scrapeEvery: number | null = null
   /** Métricas que o alvo deixou de expor, mesmo respondendo. */
   absent: string[] = []
   /** O mesmo, só num período. */
@@ -145,7 +147,7 @@ class FakePrometheus {
   sampling: (endAt: number) => number = () => 1
 
   reset(): void {
-    Object.assign(this, { events: [], down: [], absent: [], absentIn: [], oldest: null, failure: null, windows: [], exposed: {}, sampling: () => 1 })
+    Object.assign(this, { events: [], down: [], scrapeEvery: null, absent: [], absentIn: [], oldest: null, failure: null, windows: [], exposed: {}, sampling: () => 1 })
     this.targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null }]
   }
 
@@ -158,6 +160,14 @@ class FakePrometheus {
     this.add('opex', 'opex_api_requests_total', { operation, result }, at, times)
     this.add('opex', 'opex_api_request_duration_seconds_sum', { operation }, at, seconds * times)
     for (const le of [...API_LIMITS, Infinity]) this.add('opex', 'opex_api_request_duration_seconds_bucket', { operation, le: le === Infinity ? '+Inf' : String(le) }, at, seconds <= le ? times : 0)
+  }
+
+  /** As coletas caem no meio do intervalo, nunca na borda de uma hora. */
+  private sees(at: number, from: number, to: number): boolean {
+    const every = this.scrapeEvery
+    if (every === null) return at >= from && at < to
+    const before = Math.floor((at - every / 2) / every) * every + every / 2
+    return before >= from && before + every <= to
   }
 
   private ends({ startAt, endAt, stepMs = endAt - startAt }: { startAt: number; endAt: number; stepMs?: number }) {
@@ -185,7 +195,7 @@ class FakePrometheus {
               const labels = Object.fromEntries(by.map((label) => [label, event.labels[label] ?? '']))
               const key = JSON.stringify(labels)
               const sample = found.get(key) ?? { labels, endAt: to, value: 0 }
-              if (event.at >= from && event.at < to) sample.value += event.value
+              if (this.sees(event.at, from, to)) sample.value += event.value
               found.set(key, sample)
             }
             return [...found.values()]

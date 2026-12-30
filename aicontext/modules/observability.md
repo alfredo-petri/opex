@@ -112,6 +112,8 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
   (`throwOnValidationError`): `consolidatedUntil` não avança e a leitura continua no Prometheus.
 - Hora sem coleta é gravada com zero. Uma leitura nova só substitui a hora gravada se repuser o que ela tinha: com o Prometheus
   recriado, ou com um trecho sem coleta ou curto demais para ser lido (menos de 2 min), vale a gravada.
+  Vale também quando alguma contagem diminui (total, resultado, erro ou faixa), mesmo com cobertura completa: o que aconteceu entre as
+  duas coletas que cercam um corte não aparece em nenhum dos dois trechos.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.
 - Na prévia o agendador não roda (ver `deployment.md`): ela mostra o histórico gravado pela produção.
 

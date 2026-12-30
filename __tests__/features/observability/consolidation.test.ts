@@ -159,6 +159,40 @@ describe('consolidação', () => {
       expect(await gapOf()).toBe(true)
     })
 
+    it.each([
+      ['todas as medições', 0, 'ok'],
+      ['uma parte delas', 40, 'ok'],
+      ['só uma falha', 40, 'error'],
+    ])('com cobertura completa, %s entre as duas coletas do corte não some', async (_name, others, result) => {
+      const hour = NOW - 8 * HOUR
+      const deploy = hour + 30 * MINUTE
+      prometheus.scrapeEvery = 30_000
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      if (others > 0) prometheus.request(hour + 10 * MINUTE, { times: others })
+      prometheus.request(deploy - 5_000, { times: result === 'ok' ? 7 : 1, result })
+      const count = others + (result === 'ok' ? 7 : 1)
+      await runObservabilityRollup(at(NOW))
+      const saved = structuredClone(segmentsOf(hour))
+      expect(await total()).toBe(count)
+      addOpexRelease('b2', sha(2), [deploy])
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(hour)).toEqual(saved)
+      expect([await total(), await gapOf()]).toEqual([count, true])
+    })
+
+    it('com coletas espaçadas, a hora sem medições no corte é dividida', async () => {
+      const hour = NOW - 8 * HOUR
+      prometheus.scrapeEvery = 30_000
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 5 })
+      prometheus.request(hour + 50 * MINUTE, { times: 2 })
+      await runObservabilityRollup(at(NOW))
+      addOpexRelease('b2', sha(2), [hour + 30 * MINUTE])
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(hour).map(({ releaseId, rows }) => [releaseId, rows[0]?.count])).toEqual([['b1', 5], ['b2', 2]])
+      expect([await total(), await gapOf()]).toEqual([7, false])
+    })
+
     it('o Prometheus que perdeu parte da hora não substitui a gravada', async () => {
       const hour = NOW - 8 * HOUR
       addOpexRelease('b1', sha(1), [NOW - 3 * DAY])

@@ -78,7 +78,7 @@ async function measured(context: ReadContext, window: ReadWindow, options?: { ig
     const [measurements, selection] = await Promise.all([readMeasurements(project, environment, window, now), resolveSelection(project, input, history, options)])
     const byRelease = options?.ignoreReleases || input.releases?.length || input.tasks?.length || input.epics?.length
     const divided = measurements.divided.length
-    if (byRelease && divided > 0) selection.gaps.push({ kind: "version", message: `${divided === 1 ? "Uma hora ficou" : `${divided} horas ficaram`} fora da separação por versão: um deploy comprovado depois mostrou mais de uma versão no mesmo trecho. A rotina só as divide quando o Prometheus ainda tem a hora inteira e cada parte dura pelo menos 2 minutos.` })
+    if (byRelease && divided > 0) selection.gaps.push({ kind: "version", message: `${divided === 1 ? "Uma hora ficou" : `${divided} horas ficaram`} fora da separação por versão: um deploy comprovado depois mostrou mais de uma versão no mesmo trecho. A rotina só divide uma hora quando o Prometheus permite separar as versões sem perder medições.` })
     return { measurements, selection, rows: measurements.rows.filter((item) => selection.matches(item)) }
 }
 
