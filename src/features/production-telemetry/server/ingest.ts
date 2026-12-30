@@ -6,7 +6,6 @@ import { runAfterResponse } from "@/lib/after-response"
 import { dbConnect } from "@/lib/db"
 import { ProductionTelemetryBatch, ProductionTelemetryHour, ProductionTelemetryRelease, ProductionTelemetrySource, type IProductionTelemetryHour } from "@/lib/db/models/ProductionTelemetry"
 import { loggerFor } from "@/lib/logger"
-import { telemetry } from "@/lib/telemetry/server"
 import { BATCHES_RETENTION_MS, HOURS_RETENTION_MS, parseProductionBatch, type ProductionBatch, type ProductionErrorCode } from "../contract"
 import { isReceiving, senderOf, type Sender } from "./credential"
 import { notifyReception } from "./events"
@@ -126,18 +125,12 @@ async function ingest(req: Request, now: Date): Promise<AcceptedBatch> {
         const sender = await senderOf(req.headers.get("authorization"), now)
         if (!sender) throw new BatchRefused("UNAUTHENTICATED")
         const progress: Progress = { commit: null, release: null }
-        const outcome = await telemetry.measure("observability.telemetry.ingest", async () => {
-            try {
-                return await receive(req, sender, progress, now)
-            } catch (error) {
-                // Uma recusa é resposta esperada; só a falha do Opex conta como erro da operação.
-                if (error instanceof BatchRefused && error.code !== "STORAGE_UNAVAILABLE") return error
-                throw error
-            }
-        })
-        if (!(outcome instanceof BatchRefused)) return outcome
-        await recordRefusal(sender.source._id, outcome, progress, now)
-        throw outcome
+        try {
+            return await receive(req, sender, progress, now)
+        } catch (error) {
+            if (error instanceof BatchRefused && error.code !== "STORAGE_UNAVAILABLE") await recordRefusal(sender.source._id, error, progress, now)
+            throw error
+        }
     } catch (error) {
         if (error instanceof BatchRefused) throw error
         log.error({ reason: error instanceof Error ? error.name : "unknown" }, "[production-telemetry] Lote não gravado")

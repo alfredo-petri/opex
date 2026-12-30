@@ -18,7 +18,6 @@ export const TELEMETRY_CATALOG = defineTelemetryCatalog([
     { name: "observability.associations.read", feature: "observability", side: "server", label: "Consultar as associações", description: "Vínculos com tarefas, pelo painel ou por um agente" },
     { name: "observability.project.save", feature: "observability", side: "server", label: "Salvar um projeto", description: "Cadastro, edição, arquivamento e restauração, pela tela ou por um agente" },
     { name: "observability.project.check", feature: "observability", side: "server", label: "Conferir um projeto", description: "Leitura das fontes antes de salvar, pela tela ou por um agente" },
-    { name: "observability.telemetry.ingest", feature: "observability", side: "server", label: "Receber telemetria de produção", description: "Cada lote com credencial válida, até gravar ou recusar; uma recusa não conta como erro" },
     { name: "observability.detail.open", feature: "observability", side: "browser", label: "Abrir o detalhe de uma operação", description: "Do clique na operação até o detalhe aparecer" },
     { name: "epics.health.open", feature: "epics", side: "browser", label: "Abrir o modo Saúde do grafo", description: "Da troca de modo até a saúde aparecer nos cartões", event: "epic_health_open" },
     { name: "epics.health.read", feature: "epics", side: "server", label: "Ler a saúde das entregas", description: "Consulta da saúde de um épico na API" },

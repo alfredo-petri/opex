@@ -165,8 +165,8 @@ Tempo real: `observability-updated` com `part: "telemetry"`, no máximo uma vez 
 
 ## Medição da recepção
 
-`observability.telemetry.ingest` mede a recepção, e só a falha do Opex conta como erro. `opex_production_telemetry_batches_total` conta os
-resultados. Nada do conteúdo recebido vai para log, erro ou métrica.
+A rota de recepção é medida como qualquer chamada HTTP, sem operação própria no catálogo, que não tem folga de séries no Prometheus.
+`opex_production_telemetry_batches_total` conta os resultados. Nada do conteúdo recebido vai para log, erro ou métrica.
 
 ## Ativação (depois do deploy desta versão)
 
