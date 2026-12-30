@@ -110,8 +110,8 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
 - A hora só conta como consolidada depois de gravada. Um documento recusado pelo schema derruba a gravação
   (`throwOnValidationError`): `consolidatedUntil` não avança e a leitura continua no Prometheus.
 - Hora sem coleta é gravada com zero.
-- **Hora já medida**: uma leitura nova só a substitui se tiver os mesmos trechos e repetir todas as medidas gravadas, inclusive a soma
-  das durações; ela pode acrescentar operações. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
+- **Hora já medida**: uma leitura nova só a substitui se tiver os mesmos trechos e nenhuma medida menor, inclusive a soma das
+  durações. Assim ela recupera o que faltou na primeira leitura (operações, durações, resultados) sem perder o que já havia. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
   também não a divide: o que aconteceu entre as duas coletas que cercam o corte sumiria dos dois trechos, e a extrapolação do `increase`
   esconde essa perda.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.

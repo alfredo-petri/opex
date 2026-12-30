@@ -174,6 +174,44 @@ describe('consolidação', () => {
       expect(await warned(id, 'b2')).toBe(true)
     })
 
+    it.each([
+      ['as durações', ['opex_api_request_duration_seconds_sum', 'opex_api_request_duration_seconds_bucket']],
+      ['só a soma das durações', ['opex_api_request_duration_seconds_sum']],
+      ['só as faixas de duração', ['opex_api_request_duration_seconds_bucket']],
+    ])('recupera %s que faltaram na primeira leitura', async (_name, absent) => {
+      const hour = NOW - 2 * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 120, seconds: 0.2 })
+      prometheus.absent = absent
+      await runObservabilityRollup(at(NOW))
+      const read = async () => (await operationsOf('opex')).data.items.find(({ operation }) => operation === 'api.tasks')!
+      const before = await read()
+      expect(before.count).toBe(120)
+      expect(before.averageMs === null || before.p95 === null).toBe(true)
+      prometheus.absent = []
+      await runObservabilityRollup(at(NOW))
+      const after = await read()
+      expect(after).toMatchObject({ count: 120, averageMs: 200 })
+      expect(after.p95).not.toBeNull()
+      // E a leitura que volta a perdê-las não as apaga.
+      prometheus.absent = absent
+      await runObservabilityRollup(at(NOW))
+      expect(await read()).toEqual(after)
+    })
+
+    it('a série de falhas que chega depois corrige os resultados', async () => {
+      const hour = NOW - 2 * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 58 })
+      await runObservabilityRollup(at(NOW))
+      const [segment] = segmentsOf(hour)
+      // Como se duas falhas tivessem sido lidas como sucesso.
+      prometheus.request(hour + 10 * MINUTE, { times: 2, result: 'error' })
+      Object.assign(segment!.rows[0]!, { count: 60, ok: 60 })
+      await runObservabilityRollup(at(NOW))
+      expect((await operationsOf('opex')).data.items.find(({ operation }) => operation === 'api.tasks')).toMatchObject({ count: 60, errors: 2 })
+    })
+
     it('o Prometheus que perdeu parte da hora não substitui a gravada', async () => {
       const hour = NOW - 2 * HOUR
       addOpexRelease('b1', sha(1), [NOW - 3 * DAY])

@@ -35,43 +35,43 @@ const WRITE_OPTIONS = { ordered: false, throwOnValidationError: true } as const
 const floorHour = (at: number) => Math.floor(at / HOUR_MS) * HOUR_MS
 const ceilHour = (at: number) => Math.ceil(at / HOUR_MS) * HOUR_MS
 
-/** Folga de arredondamento: a mesma consulta sobre os mesmos dados devolve os mesmos números. */
-const same = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b))
+/** Não diminuiu, com folga só para arredondamento: a mesma consulta sobre os mesmos dados devolve os mesmos números. */
+const holds = (saved: number, next: number) => next >= saved - 1e-6 * Math.max(1, saved)
 
-/** Todas as medidas de uma operação, por nome. */
+/** Medidas de uma operação, por nome. Um sucesso pode virar falha quando a série de falhas chega depois: por isso os sucessos só entram na soma dos resultados. */
 const measuresOf = ({ count, ok, cancelled, timed, totalMs, errors, buckets }: IObservabilityRow): Record<string, number> => ({
     count,
-    ok,
+    classified: ok + cancelled + Object.values(errors).reduce((sum, value) => sum + value, 0),
     cancelled,
     timed,
     totalMs,
     ...Object.fromEntries([...Object.entries(errors).map(([type, value]) => [`error|${type}`, value]), ...(buckets ?? []).map((value, index) => [`bucket|${index}`, value])]),
 })
 
-function repeatsRow(saved: IObservabilityRow, rows: readonly IObservabilityRow[]): boolean {
+function keepsRow(saved: IObservabilityRow, rows: readonly IObservabilityRow[]): boolean {
     const found = rows.find(({ layer, operation }) => layer === saved.layer && operation === saved.operation)
     if (!found) return false
     const measures = measuresOf(found)
-    return Object.entries(measuresOf(saved)).every(([name, value]) => same(value, measures[name] ?? 0))
+    return Object.entries(measuresOf(saved)).every(([name, value]) => holds(value, measures[name] ?? 0))
 }
 
-/** A leitura nova tem os mesmos trechos e tudo o que estava gravado. Ela ainda pode acrescentar operações. */
-const repeatsHour = (saved: IObservabilityHour["segments"], next: readonly CollectedSegment[]) =>
+/** A leitura nova tem os mesmos trechos e nenhuma medida menor. Ela pode recuperar o que faltava: operações, durações ou resultados. */
+const keepsHour = (saved: IObservabilityHour["segments"], next: readonly CollectedSegment[]) =>
     saved.length === next.length &&
     saved.every(({ startAt, endAt, coverage, rows }) => {
         const again = next.find((item) => item.startAt === startAt.getTime() && item.endAt === endAt.getTime())
-        return again !== undefined && (again.coverage >= coverage || same(again.coverage, coverage)) && rows.every((row) => repeatsRow(row, again.rows))
+        return again !== undefined && holds(coverage, again.coverage) && rows.every((row) => keepsRow(row, again.rows))
     })
 
 /**
- * Horas já medidas que a nova leitura não repete: o Prometheus foi recriado ou perdeu uma parte, ou um deploy comprovado depois mudou
+ * Horas já medidas que a nova leitura não repõe: o Prometheus foi recriado ou perdeu uma parte, ou um deploy comprovado depois mudou
  * os trechos. Vale a gravada. Dividir uma hora perde o que aconteceu entre as duas coletas que cercam o corte, e a estimativa do
  * `increase` esconde essa perda: não há como comprovar que a divisão preserva as medições.
  */
 async function keptHours(project: string, segments: readonly CollectedSegment[]): Promise<Set<number>> {
     const hours = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))]
     const saved = await ObservabilityHour.find({ project, environment: "production", hour: { $in: hours.map((hour) => new Date(hour)) }, coverage: { $gt: 0 } }).select({ hour: 1, segments: 1 }).lean<Pick<IObservabilityHour, "hour" | "segments">[]>()
-    return new Set(saved.filter((item) => !repeatsHour(item.segments, segments.filter(({ startAt }) => floorHour(startAt) === item.hour.getTime()))).map(({ hour }) => hour.getTime()))
+    return new Set(saved.filter((item) => !keepsHour(item.segments, segments.filter(({ startAt }) => floorHour(startAt) === item.hour.getTime()))).map(({ hour }) => hour.getTime()))
 }
 
 async function saveHours(project: string, collected: readonly CollectedSegment[], now: Date): Promise<void> {
