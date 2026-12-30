@@ -161,6 +161,8 @@ valem nos dois lados.
 
 ## Versões, entregas e vínculos
 
+- Trocar ou retirar a fonte de deploy encerra o período da versão no ar. Até outra fonte comprovar uma versão, o trecho é uma lacuna: não há
+  versão atual, as medições ficam sem versão e as entregas não contam como expostas.
 - A entrega está numa versão quando o commit do merge está entre os que a troca trouxe. Um rollback a retira; publicar de novo a
   devolve. Troca não conferida no GitHub aparece como "não conferida", não como "sem entregas".
 - Os merges vêm de `task_deliveries` e, nas tarefas avulsas, do PR da mesa.

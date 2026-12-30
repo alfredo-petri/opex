@@ -339,6 +339,8 @@ export interface IObservabilityState {
     deploysSince?: Date | null
     /** Varredura que não coube numa leitura e onde ela continua. */
     deploysScan?: { startedAt: Date; before: Date; seen: number[] } | null
+    /** Muda a cada avanço da leitura e a cada troca de fonte: uma gravação atrasada não desfaz a outra. */
+    deploysRevision?: number
 }
 
 const ObservabilityStateSchema = new Schema<IObservabilityState>(
@@ -357,6 +359,7 @@ const ObservabilityStateSchema = new Schema<IObservabilityState>(
         deploysReadAt: { type: Date, default: null },
         deploysSince: { type: Date, default: null },
         deploysScan: { type: Schema.Types.Mixed, default: null },
+        deploysRevision: { type: Number, default: 0 },
     },
     { collection: "observability_state", versionKey: false },
 )

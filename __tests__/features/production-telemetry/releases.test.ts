@@ -5,6 +5,8 @@ import { addRelease, COMMIT, NEXT, OLD, PROJECT, resetProduction, runs, type Fak
 
 /** Prova da versão pelo GitHub Actions (OPE-294): só um job de deploy com sucesso põe uma versão no ar. */
 
+// Cada teste decide quando a leitura que segue a edição acontece.
+vi.mock('@/lib/after-response', () => ({ runAfterResponse: () => undefined }))
 vi.mock('@/lib/db/models/ProductionTelemetry', async () => (await import('../../helpers/production-telemetry')).productionModels())
 
 import { GithubError } from '@/features/github/client'
@@ -229,6 +231,12 @@ describe('troca da fonte de deploy', () => {
     addTask(task, 'DND-1', { epicId: 'epico' })
     addDelivery(task, NEXT, 'nandobfer/dndicas')
     db.diffs.docs.push({ _id: `${PROJECT}|${COMMIT}..${NEXT}`, project: PROJECT, state: 'ok', added: [NEXT.slice(0, 12)], removed: [], truncated: false })
+    // Esta já estava comprovada no ar antes do corte.
+    const known = taskId(2)
+    addTask(known, 'DND-2', { epicId: 'epico' })
+    addDelivery(known, COMMIT, 'nandobfer/dndicas', 2)
+    db.diffs.docs.push({ _id: `${PROJECT}|..${COMMIT}`, project: PROJECT, state: 'ok', added: [COMMIT.slice(0, 12)], removed: [], truncated: false })
+    const deliveryOf = async (id: string) => (await loadEpicScope('epico', null, NOW)).deliveries.find((item) => item.taskId === id)
     addRelease(COMMIT, [NOW - 5 * HOUR])
     runs.push(deploy({ sha: NEXT, at: late }))
     // A retirada acontece depois da leitura dos cortes e antes da gravação.
@@ -244,13 +252,60 @@ describe('troca da fonte de deploy', () => {
     expect(await spans()).toEqual([{ commit: COMMIT, current: false, spans: [[NOW - 5 * HOUR, CHANGED]] }])
     const history = await ReleaseHistory.load(await requireObservedProject(PROJECT), 'production', NOW)
     expect(history.list.map(({ commit }) => commit)).toEqual([COMMIT])
-    expect(history.spans.map(({ commit }) => commit)).toEqual([COMMIT])
-    expect(await ReleaseHistory.current(PROJECT, 'production', NOW)).toMatchObject({ commit: COMMIT })
-    expect((await loadEpicScope('epico', null, NOW)).deliveries).toMatchObject([{ taskId: task, releases: [], exposure: [], project: null }])
+    expect(history.spans).toMatchObject([{ commit: COMMIT, startAt: NOW - 5 * HOUR, endAt: CHANGED, cut: true }])
+    expect(history.current).toBeNull()
+    expect(history.at(CHANGED + MINUTE)).toBeNull()
+    expect([history.hasUnproven(NOW - 4 * HOUR, CHANGED), history.hasUnproven(NOW - HOUR, NOW)]).toEqual([false, true])
+    expect(await ReleaseHistory.current(PROJECT, 'production', NOW)).toBeNull()
+    // Num acesso que termina antes do corte, ela era a atual.
+    expect(await ReleaseHistory.current(PROJECT, 'production', NOW, { from: NOW - 4 * HOUR, to: CHANGED - MINUTE })).toMatchObject({ commit: COMMIT })
+    expect(await deliveryOf(task)).toMatchObject({ releases: [], exposure: [], project: null })
+    expect(await deliveryOf(known)).toMatchObject({ exposure: [{ from: new Date(NOW - 5 * HOUR).toISOString(), to: new Date(CHANGED).toISOString() }] })
 
     // Com a fonte ainda valendo, a mesma gravação associa a entrega.
     Object.assign(db.projects.docs.find(({ _id }) => _id === PROJECT)!, { proofCuts: [] })
-    expect((await loadEpicScope('epico', null, NOW)).deliveries).toMatchObject([{ taskId: task, publishedAt: new Date(late).toISOString(), project: { id: PROJECT } }])
+    expect(await deliveryOf(task)).toMatchObject({ publishedAt: new Date(late).toISOString(), project: { id: PROJECT } })
+  })
+
+  it('a mesma versão comprovada de novo depois da lacuna volta a contar, sem virar troca', async () => {
+    const task = taskId(1)
+    addTask(task, 'DND-1', { epicId: 'epico' })
+    addDelivery(task, COMMIT, 'nandobfer/dndicas')
+    db.diffs.docs.push({ _id: `${PROJECT}|..${COMMIT}`, project: PROJECT, state: 'ok', added: [COMMIT.slice(0, 12)], removed: [], truncated: false })
+    addRelease(COMMIT, [NOW - 5 * HOUR])
+    await edit({ deploy: null })
+    db.releases.docs[0]!.starts = [new Date(NOW - 5 * HOUR), new Date(NOW - HOUR)]
+    const history = await ReleaseHistory.load(await requireObservedProject(PROJECT), 'production', NOW)
+    expect(history.current).toMatchObject({ commit: COMMIT })
+    expect(history.changes(0, NOW)).toMatchObject([{ state: 'baseline' }])
+    expect((await loadEpicScope('epico', null, NOW)).deliveries[0]!.exposure).toEqual([
+      { from: new Date(NOW - 5 * HOUR).toISOString(), to: new Date(CHANGED).toISOString() },
+      { from: new Date(NOW - HOUR).toISOString(), to: new Date(NOW).toISOString() },
+    ])
+  })
+
+  it.each(['falha', 'sucesso'] as const)('a leitura que termina depois, com %s, não desfaz o avanço de outra da mesma fonte', async (outcome) => {
+    const project = await requireObservedProject(PROJECT)
+    runs.push(...Array.from({ length: 100 }, (_, index) => deploy({ id: index + 1, at: NOW - 5 * HOUR + index * MINUTE, conclusion: 'failure' })))
+    const state = () => db.states.docs.find(({ project: id }) => id === PROJECT)!
+    const reply = github.actions!
+    let pending = true
+    let advanced: unknown
+    github.actions = async (path) => {
+      if (pending && path.includes('/jobs')) {
+        pending = false
+        await syncDeployChoice(PROJECT, now)
+        await syncDeployChoice(PROJECT, now)
+        advanced = structuredClone(state().deploysScan)
+        if (outcome === 'falha') throw new GithubError('GitHub indisponível', 'NETWORK' as never)
+      }
+      return reply(path)
+    }
+    expect(await refreshDeploys(project, now)).toMatch(/ainda não foram conferidos/)
+    expect(advanced).toMatchObject({ startedAt: now })
+    expect(state().deploysScan).toEqual(advanced)
+    expect(state().deploys).toMatchObject({ state: outcome === 'falha' ? 'unavailable' : 'partial' })
+    expect(await refreshDeploys(await requireObservedProject(PROJECT), now)).toBeNull()
   })
 
   it.each(['antes', 'durante'] as const)('a leitura antiga que termina %s da parcial da fonte nova não empresta a marca dela', async (when) => {
@@ -271,6 +326,7 @@ describe('troca da fonte de deploy', () => {
       }
     }
     expect(await refreshDeploys(current, now)).toMatch(/ainda não foram conferidos/)
+
     const state = db.states.docs.find(({ project: id }) => id === PROJECT)!
     expect(state).toMatchObject({ deploysReadAt: null, deploysScan: { startedAt: now } })
     // A falha do GitHub também não traz de volta a marca de outra fonte.

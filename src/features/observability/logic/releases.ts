@@ -52,13 +52,33 @@ export function provenStarts(starts: readonly (Date | string)[], proofs: readonl
     })
 }
 
+export interface ProvenSpan extends ReleaseSpan {
+    /** Terminou porque a fonte de deploy saiu, e nenhuma outra comprova o que veio logo depois. */
+    cut: boolean
+}
+
+const UNPROVEN = ""
+
+/** Trechos no ar. A saída de uma fonte de deploy encerra o que ela comprovou, até outra fonte dizer que versão estava no ar: o meio é lacuna. */
+export function provenSpans(releases: readonly ReleaseStarts[], cuts: readonly ProofCut[], until: number): ProvenSpan[] {
+    const spans: ProvenSpan[] = []
+    for (const span of releaseSpans([{ id: UNPROVEN, commit: null, starts: cuts.map(({ at }) => at) }, ...releases], until)) {
+        const last = spans.at(-1)
+        if (span.id === UNPROVEN) {
+            if (last && span.endAt > span.startAt) last.cut = true
+        } else if (last?.id === span.id && last.endAt === span.startAt) last.endAt = span.endAt
+        else spans.push({ ...span, cut: false })
+    }
+    return spans
+}
+
 export interface TimeSegment {
     startAt: number
     endAt: number
     releaseId: string | null
 }
 
-/** Divide o intervalo nos instantes de troca. Antes da primeira versão conhecida, `releaseId` é nulo. */
+/** Divide o intervalo nos instantes de troca. Antes da primeira versão conhecida, e onde nenhuma é comprovada, `releaseId` é nulo. */
 export function splitByRelease(spans: readonly ReleaseSpan[], from: number, to: number): TimeSegment[] {
     const segments: TimeSegment[] = []
     let cursor = from

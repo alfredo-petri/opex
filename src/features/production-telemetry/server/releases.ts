@@ -1,48 +1,25 @@
 import { BatchRefused } from "@/features/epics/telemetry/contract"
 import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
-import { releaseName, releaseSpans, sameCommit, type ProofCut, type ReleaseSpan } from "@/features/observability/logic/releases"
+import { releaseName, sameCommit, type ProvenSpan } from "@/features/observability/logic/releases"
 import type { ObservedProject } from "@/features/observability/server/registry"
 import { loadReleases, proveRelease } from "@/features/observability/server/releases"
-import type { IObservabilityRelease } from "@/lib/db/models/Observability"
 import { ProductionTelemetrySource } from "@/lib/db/models/ProductionTelemetry"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { PROOF_WAIT_MS, SWAP_MARGIN_MS } from "../contract"
 
 /** Quando cada versão esteve comprovadamente no ar (OPE-294). O commit que o lote declara é só uma alegação. */
 
-export interface AirSpan extends ReleaseSpan {
-    /** Terminou porque a fonte de deploy saiu, e nenhuma outra comprova o que veio depois. */
-    cut: boolean
-}
-
 export interface AirRelease {
     id: string
     label: string
     commit: string
-    spans: AirSpan[]
+    spans: ProvenSpan[]
     current: boolean
-}
-
-const UNPROVEN = ""
-
-/** Trechos no ar. A saída de uma fonte de deploy encerra o que ela comprovou, até outra fonte dizer que versão estava no ar. */
-function provenSpans(releases: readonly IObservabilityRelease[], cuts: readonly ProofCut[], now: number): AirSpan[] {
-    const all = releaseSpans([{ id: UNPROVEN, commit: null, starts: cuts.map(({ at }) => at) }, ...releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts }))], now)
-    const spans: AirSpan[] = []
-    for (const span of all) {
-        const last = spans.at(-1)
-        if (span.id === UNPROVEN) {
-            if (last && span.endAt > span.startAt) last.cut = true
-        } else if (last?.id === span.id && last.endAt === span.startAt) last.endAt = span.endAt
-        else spans.push({ ...span, cut: false })
-    }
-    return spans
 }
 
 /** Versões com commit conhecido, da que entrou no ar por último para a mais antiga. */
 export async function airReleases(project: string, now: number): Promise<AirRelease[]> {
-    const { releases, cuts } = await loadReleases(project, "production")
-    const spans = provenSpans(releases, cuts, now)
+    const { releases, spans } = await loadReleases(project, "production", now)
     const last = spans.at(-1)
     const current = last?.cut ? null : last?.id
     return releases

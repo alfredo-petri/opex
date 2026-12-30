@@ -285,7 +285,7 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
     if (Object.keys(change).length === 0 && !mapping) return detailOf(observed)
     const saved = await save(observed, input.version, change, actor, now, mapping)
     if ("website" in change) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { umami: websiteSignal(saved.website, now) } })
-    if (deployChanged) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { deploys: null, deploysReadAt: null, deploysSince: null, deploysScan: null } })
+    if (deployChanged) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { deploys: null, deploysReadAt: null, deploysSince: null, deploysScan: null }, $inc: { deploysRevision: 1 } })
     // As comparações concluídas valem por commit; as que falharam podem dar certo no repositório novo.
     if ("repository" in change) await ObservabilityDiff.deleteMany({ project: id, state: "failed" })
     return finish(doc, saved, actor)

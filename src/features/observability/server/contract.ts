@@ -102,6 +102,7 @@ async function overview(context: ReadContext): Promise<ReadResult<OverviewDto>> 
     const gaps = [...coverageGap(coverage), ...measurements.gaps, ...selection.gaps, ...deliveryGaps(changes)]
     if (!allowed) gaps.push({ kind: "limit", message: "O período anterior está fora do acesso: sem comparação." })
     if (history.spans.length === 0) gaps.push({ kind: "version", message: "Nenhuma versão registrada para este ambiente: as medições aparecem sem versão." })
+    else if (history.hasUnproven(window.from, window.to)) gaps.push({ kind: "version", message: "Parte do período ficou sem fonte de deploy que comprove a versão no ar: as medições desse trecho aparecem sem versão." })
     // O Umami não separa por versão nem por operação: com filtro, os números dele não responderiam à pergunta.
     const behavior = environment === "production" && !selection.active ? await readBehavior(project, window, allowed ? previous : null, now) : null
     if (behavior) gaps.push(...behavior.gaps)
