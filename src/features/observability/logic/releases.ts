@@ -94,6 +94,12 @@ export function splitByRelease(spans: readonly ReleaseSpan[], from: number, to: 
     return segments
 }
 
+/** Versão que esteve no ar no trecho inteiro, segundo o que se sabe agora; `undefined` = o trecho cruza uma troca, e o que ele soma não se separa. */
+export function releaseOver(spans: readonly ReleaseSpan[], from: number, to: number): string | null | undefined {
+    const found = new Set(splitByRelease(spans, from, to).map(({ releaseId }) => releaseId))
+    return found.size > 1 ? undefined : [...found][0]
+}
+
 /** Diferença entre dois commits, como o GitHub a informou. */
 export interface CommitDiff {
     added: readonly string[]

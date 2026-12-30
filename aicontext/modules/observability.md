@@ -99,7 +99,8 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
 1. Copia as versões: `telemetry_releases` no Opex, deploys com sucesso dos Ambientes e do GitHub Actions nos demais.
 2. Registra a primeira e a última medição de cada operação e a versão em que ela apareceu.
 3. Verifica o site de cada projeto no Umami (pelo ID), o alvo no Prometheus e se ele já publica as métricas do SDK.
-4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas.
+4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas e as que um deploy comprovado depois
+   dividiu, enquanto o Prometheus as tem.
 5. Compara no GitHub os commits de cada troca de versão. Uma falha é repetida depois, com espera crescente.
 
 - Uma hora é um documento só. Com deploy no meio, ela tem um trecho por versão (`segments`), divididos no instante da troca.
@@ -163,6 +164,9 @@ valem nos dois lados.
 
 - Trocar ou retirar a fonte de deploy encerra o período da versão no ar. Até outra fonte comprovar uma versão, o trecho é uma lacuna: não há
   versão atual, as medições ficam sem versão e as entregas não contam como expostas.
+- **Prova que chega depois** (o GitHub voltou, por exemplo): a leitura das horas fechadas usa a versão conhecida agora, não a gravada, em
+  qualquer idade do histórico. Só a hora que cruza a troca precisa ser refeita no Prometheus. Até lá, ou se ele já a apagou, ela fica sem
+  versão, e as consultas por versão, tarefa ou épico trazem a lacuna `version`. A primeira versão das operações também é preenchida.
 - A entrega está numa versão quando o commit do merge está entre os que a troca trouxe. Um rollback a retira; publicar de novo a
   devolve. Troca não conferida no GitHub aparece como "não conferida", não como "sem entregas".
 - Os merges vêm de `task_deliveries` e, nas tarefas avulsas, do PR da mesa.

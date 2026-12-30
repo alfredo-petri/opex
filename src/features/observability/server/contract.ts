@@ -76,6 +76,9 @@ function layersIn(rows: readonly OperationRow[], project: ObservedProject): Metr
 async function measured(context: ReadContext, window: ReadWindow, options?: { ignoreReleases?: boolean }) {
     const { project, environment, input, history, now } = context
     const [measurements, selection] = await Promise.all([readMeasurements(project, environment, window, now), resolveSelection(project, input, history, options)])
+    const byRelease = options?.ignoreReleases || input.releases?.length || input.tasks?.length || input.epics?.length
+    const divided = measurements.divided.length
+    if (byRelease && divided > 0) selection.gaps.push({ kind: "version", message: `${divided === 1 ? "Uma hora ficou" : `${divided} horas ficaram`} fora da separação por versão: um deploy comprovado depois mostrou mais de uma versão no mesmo trecho. A rotina refaz as horas que o Prometheus ainda tem.` })
     return { measurements, selection, rows: measurements.rows.filter((item) => selection.matches(item)) }
 }
 

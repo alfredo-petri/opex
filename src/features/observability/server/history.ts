@@ -5,10 +5,12 @@ import { TelemetryRollup, type ITelemetryRollup } from "@/lib/db/models/Telemetr
 import { OPEX_PROJECT, PANEL_FEATURE, READ_TIMEOUT_MS, SDK_DELAY_MS, type ObservabilityEnvironment } from "../constants"
 import type { CoverageSegment } from "../logic/coverage"
 import { mappingChanges, pausesIn } from "../logic/mapping"
+import { releaseOver } from "../logic/releases"
 import type { MetricLayer } from "../metric-types"
 import type { GapDto, OperationRow } from "../types"
 import { readLive } from "./live"
 import type { ObservedProject } from "./registry"
+import { loadReleases } from "./releases"
 import { hourFormat, type ReadWindow } from "./scope"
 
 export interface TimedRow {
@@ -30,6 +32,8 @@ export interface Measurements {
     approximate: boolean
     prometheus: { state: "ok" | "partial" | "unavailable"; message: string | null } | null
     gaps: GapDto[]
+    /** Horas com medições de mais de uma versão, que não se separam: ficam sem versão. */
+    divided: number[]
 }
 
 export const hydrate = (project: ObservedProject, row: IObservabilityRow): OperationRow => ({ ...row, ...project.describe(row.operation), estimated: row.estimated ?? row.count })
@@ -93,11 +97,11 @@ export async function unsavedStretches(environment: ObservabilityEnvironment, wi
  * nunca vem das duas fontes, mesmo que a rotina avance durante a leitura.
  */
 export async function readMeasurements(project: ObservedProject, environment: ObservabilityEnvironment, window: ReadWindow, now: number): Promise<Measurements> {
-    const result: Measurements = { rows: [], panel: [], segments: [], until: { operation: window.to, request: window.to }, approximate: false, prometheus: null, gaps: [] }
+    const result: Measurements = { rows: [], panel: [], segments: [], until: { operation: window.to, request: window.to }, approximate: false, prometheus: null, gaps: [], divided: [] }
     const production = environment === "production" && project.measured
     const state = production ? await ObservabilityState.findById(`${project.id}|production`).lean<IObservabilityState>() : null
     const until = state?.consolidatedUntil?.getTime() ?? null
-    const [sdk, hours, live] = await Promise.all([
+    const [sdk, hours, live, { spans }] = await Promise.all([
         project.id === OPEX_PROJECT ? readSdk(project, environment, window) : null,
         production && until !== null
             ? ObservabilityHour.find({ project: project.id, environment, hour: { $gte: new Date(window.from), $lt: new Date(Math.min(window.to, until)) } })
@@ -106,6 +110,7 @@ export async function readMeasurements(project: ObservedProject, environment: Ob
                   .lean<IObservabilityHour[]>()
             : [],
         production && window.to > (until ?? 0) ? readLive(project, until, now) : null,
+        production ? loadReleases(project.id, environment, now) : { spans: [] },
     ])
     if (live) for (const layer of ["operation", "request"] as const) result.until[layer] = Math.min(window.to, live.until)
     if (sdk) {
@@ -119,7 +124,15 @@ export async function readMeasurements(project: ObservedProject, environment: Ob
         result.segments.push({ startAt: window.from, endAt: window.to, ratio: null })
         return result
     }
-    const stored = hours.flatMap(({ segments }) => segments.map(({ startAt, endAt, ...segment }) => ({ ...segment, startAt: startAt.getTime(), endAt: endAt.getTime() })))
+    // A versão gravada é a que se conhecia ao fechar a hora: um deploy comprovado depois vale também para ela.
+    const stored = hours.flatMap(({ segments }) =>
+        segments.map(({ startAt: start, endAt: end, ...segment }) => {
+            const [startAt, endAt] = [start.getTime(), end.getTime()]
+            const known = releaseOver(spans, startAt, endAt)
+            if (known === undefined && segment.rows.length > 0) result.divided.push(startAt)
+            return { ...segment, startAt, endAt, releaseId: known === undefined ? null : (known ?? segment.releaseId) }
+        }),
+    )
     // Um trecho que passa do fim do período traria medições de depois dele.
     const segments = [...stored, ...(live?.segments ?? [])].filter(({ startAt, endAt }) => startAt >= window.from && endAt <= window.to)
     const missing = new Set<string>()

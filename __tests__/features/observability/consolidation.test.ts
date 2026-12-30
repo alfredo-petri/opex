@@ -86,6 +86,59 @@ describe('consolidação', () => {
     expect((await apiTotal()).count).toBe(4)
   })
 
+  describe('prova que chega depois de a hora sair do reprocessamento', () => {
+    const [A, B] = [sha(1).slice(0, 12), sha(2).slice(0, 12)]
+    const CUT = NOW - 10 * HOUR
+    const release = (commit: string, start: number) => db.releases.docs.push({ _id: `opex|production|${commit}`, project: 'opex', environment: 'production', releaseId: commit, version: null, commit, starts: [at(start)], source: 'github', expiresAt: at(NOW + 400 * DAY) })
+    const read = async (id: string) => {
+      clearLiveCache()
+      const { data, gaps } = await runObservabilityRead({ query: 'operations', project: 'opex', period: '24h', releases: [id] }, { kind: 'owner' }, NOW)
+      return { count: data.items.reduce((sum, { count }) => sum + count, 0), gap: gaps.some(({ message }) => message.includes('fora da separação por versão')) }
+    }
+    beforeEach(async () => {
+      release(A, NOW - 3 * DAY)
+      projectDoc('opex').proofCuts = [{ at: at(CUT), source: 'env-x-0' }]
+      prometheus.request(NOW - 8 * HOUR + 10 * MINUTE, { times: 3 })
+      prometheus.request(NOW - 8 * HOUR + 50 * MINUTE, { times: 4 })
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(NOW - 8 * HOUR)).toMatchObject([{ releaseId: null }])
+      expect((await read(A)).count).toBe(0)
+      expect(db.operations.docs).toMatchObject([{ operation: 'api.tasks' }])
+    })
+    /** A continuou no ar desde o corte. */
+    const proveA = () => (db.releases.docs[0]!.starts as Date[]).push(at(CUT))
+
+    it('a mesma versão recupera a hora, mesmo sem o Prometheus', async () => {
+      db.operations.docs[0]!.firstSeenAt = at(NOW - 8 * HOUR)
+      proveA()
+      prometheus.events = []
+      expect(await read(A)).toEqual({ count: 7, gap: false })
+      await runObservabilityRollup(at(NOW))
+      expect(db.operations.docs[0]).toMatchObject({ firstReleaseId: A })
+    })
+
+    it('a hora que cruza a troca é refeita e dividida', async () => {
+      proveA()
+      release(B, NOW - 8 * HOUR + 30 * MINUTE)
+      expect(await read(A)).toEqual({ count: 0, gap: true })
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(NOW - 8 * HOUR).map(({ releaseId, rows }) => [releaseId, rows[0]?.count])).toEqual([[A, 3], [B, 4]])
+      expect([await read(A), await read(B)]).toEqual([{ count: 3, gap: false }, { count: 4, gap: false }])
+      prometheus.windows = []
+      await runObservabilityRollup(at(NOW))
+      expect(prometheus.windows.every(({ startAt }) => startAt >= NOW - 3 * HOUR)).toBe(true)
+    })
+
+    it('se o Prometheus já apagou a hora da troca, a consulta por versão avisa', async () => {
+      proveA()
+      release(B, NOW - 8 * HOUR + 30 * MINUTE)
+      prometheus.oldest = NOW - 4 * HOUR
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(NOW - 8 * HOUR)).toHaveLength(1)
+      expect([await read(A), await read(B)]).toEqual([{ count: 0, gap: true }, { count: 0, gap: true }])
+    })
+  })
+
   it('quem lê enquanto uma hora é refeita vê a divisão antiga ou a nova, nunca as duas', async () => {
     addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
     addOpexRelease('b2', sha(2), [NOW - 90 * MINUTE])

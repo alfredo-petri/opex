@@ -2,13 +2,14 @@ import { TELEMETRY_OPERATION_METRIC } from "@nandobfer/integracoes/telemetria"
 import { TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusReader } from "@nandobfer/integracoes/telemetria/integration/server"
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { dbConnect } from "@/lib/db"
-import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityState, type IObservabilityState } from "@/lib/db/models/Observability"
+import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityState, type IObservabilityHour, type IObservabilityOperation, type IObservabilityState } from "@/lib/db/models/Observability"
 import { TelemetryRollup } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { loggerFor } from "@/lib/logger"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { CLOSE_GRACE_MS, DAY_MS, HISTORY_RETENTION_DAYS, HOUR_MS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, PROMETHEUS_RETENTION_DAYS, type ObservabilityEnvironment, type ObservabilityPart } from "../constants"
 import { withoutPauses } from "../logic/mapping"
+import { releaseOver, type ReleaseSpan } from "../logic/releases"
 import { OTHER_FEATURE } from "../metric-types"
 import { hourSegments } from "./hour-segments"
 import { collectSegments, observabilityReader, withPrometheusSlot, type CollectedSegment } from "./prometheus-source"
@@ -133,7 +134,37 @@ async function syncSdk(reader: PrometheusReader, project: ObservedProject, now: 
  */
 const claimHistory = async ({ id, doc }: ObservedProject, now: number) => (await ObservabilityProject.updateOne({ _id: id, version: doc.version }, { $set: { historyAt: new Date(now) } })).matchedCount === 1
 
-/** Fecha as horas pendentes de um projeto. Devolve quantas foram gravadas. */
+/**
+ * Uma troca comprovada só depois divide horas que já foram fechadas inteiras: elas são refeitas enquanto o Prometheus as tem. As que
+ * não cruzam troca não precisam: a leitura já usa a versão conhecida agora.
+ */
+async function splitClosedHours(reader: PrometheusReader, observed: ObservedProject, spans: readonly ReleaseSpan[], from: number, now: number, deadline: number): Promise<number> {
+    const { id: project, pauses } = observed
+    const closed = await ObservabilityHour.find({ project, environment: "production", hour: { $gte: new Date(from) } })
+        .select({ hour: 1, "segments.startAt": 1, "segments.endAt": 1 })
+        .lean<Pick<IObservabilityHour, "hour" | "segments">[]>()
+    const divided = closed.filter(({ segments }) => segments.some(({ startAt, endAt }) => releaseOver(spans, startAt.getTime(), endAt.getTime()) === undefined))
+    let saved = 0
+    for (const { hour } of divided) {
+        if (Date.now() >= deadline) break
+        const at = hour.getTime()
+        await saveHours(project, await collectSegments(reader, observed, hourSegments(spans, at, at + HOUR_MS, pauses)), new Date(now))
+        saved++
+    }
+    return saved
+}
+
+/** Operações medidas pela primeira vez sem versão conhecida ganham a que foi comprovada depois. */
+async function nameFirstReleases(project: string, spans: readonly ReleaseSpan[]): Promise<void> {
+    const unnamed = await ObservabilityOperation.find({ project, environment: "production", firstReleaseId: null }).select({ firstSeenAt: 1 }).lean<(Pick<IObservabilityOperation, "firstSeenAt"> & { _id: string })[]>()
+    for (const { _id, firstSeenAt } of unnamed) {
+        const at = firstSeenAt.getTime()
+        const releaseId = releaseOver(spans, at, floorHour(at) + HOUR_MS)
+        if (releaseId) await ObservabilityOperation.updateOne({ _id, firstReleaseId: null }, { $set: { firstReleaseId: releaseId } })
+    }
+}
+
+/** Fecha as horas pendentes de um projeto e refaz as que uma prova tardia dividiu. Devolve quantas foram gravadas. */
 async function consolidateProject(reader: PrometheusReader, observed: ObservedProject, oldest: number | null, now: number, deadline: number): Promise<number> {
     const { id: project, pauses, archivedAt } = observed
     const [state, { spans }] = await Promise.all([ObservabilityState.findById(stateId(project)).lean<IObservabilityState>(), loadReleases(project, "production", now)])
@@ -141,7 +172,8 @@ async function consolidateProject(reader: PrometheusReader, observed: ObservedPr
     // Arquivado, fecha até a hora em que parou.
     const until = Math.min(floorHour(now - CLOSE_GRACE_MS), archivedAt ? ceilHour(archivedAt.getTime()) : Infinity)
     const done = state?.consolidatedUntil?.getTime() ?? null
-    if (archivedAt && done !== null && done >= until) return 0
+    await nameFirstReleases(project, spans)
+    if (archivedAt && done !== null && done >= until) return splitClosedHours(reader, observed, spans, available, now, deadline)
     if (done !== null && done < available) {
         await ObservabilityState.updateOne({ _id: stateId(project) }, { $push: { gaps: { $each: withoutPauses({ from: done, to: available }, pauses).map(({ from, to }) => ({ from: new Date(from), to: new Date(to) })), $slice: -50 } }, $set: { consolidatedUntil: new Date(available) } })
     }
@@ -162,7 +194,7 @@ async function consolidateProject(reader: PrometheusReader, observed: ObservedPr
         saved += Math.round((end - cursor) / HOUR_MS)
         cursor = end
     }
-    return saved
+    return saved + (await splitClosedHours(reader, observed, spans, available, now, deadline))
 }
 
 async function checkUmami(projects: readonly ObservedProject[], now: Date): Promise<void> {
