@@ -135,6 +135,8 @@ class FakePrometheus {
   scrapeEvery: number | null = null
   /** Métricas que o alvo deixou de expor, mesmo respondendo. */
   absent: string[] = []
+  /** Trechos de uma série que a fonte ainda não recuperou: os aumentos não aparecem, e uma janela dentro deles volta sem a série. */
+  late: { metric: string; from: number; to: number }[] = []
   /** O mesmo, só num período. */
   absentIn: { metric: string; from: number; to: number }[] = []
   oldest: number | null = null
@@ -147,7 +149,7 @@ class FakePrometheus {
   sampling: (endAt: number) => number = () => 1
 
   reset(): void {
-    Object.assign(this, { events: [], down: [], scrapeEvery: null, absent: [], absentIn: [], oldest: null, failure: null, windows: [], exposed: {}, sampling: () => 1 })
+    Object.assign(this, { events: [], down: [], scrapeEvery: null, late: [], absent: [], absentIn: [], oldest: null, failure: null, windows: [], exposed: {}, sampling: () => 1 })
     this.targetList = [{ project: 'opex', environment: 'production', instance: 'opex:7000', up: true, lastScrapeAt: null }]
   }
 
@@ -198,12 +200,14 @@ class FakePrometheus {
           return this.ends(windows).flatMap(({ from, to }) => {
             const found = new Map<string, PrometheusSample>()
             if (this.absent.includes(metric) || this.absentIn.some((item) => item.metric === metric && item.from < to && item.to > from) || this.down.some((item) => item.from <= from && item.to >= to)) return []
+            const late = this.late.filter((item) => item.metric === metric)
+            if (late.some((item) => item.from <= from && item.to >= to)) return []
             for (const event of this.events) {
               if (event.project !== scope.project || event.metric !== metric) continue
               const labels = Object.fromEntries(by.map((label) => [label, event.labels[label] ?? '']))
               const key = JSON.stringify(labels)
               const sample = found.get(key) ?? { labels, endAt: to, value: 0 }
-              if (this.sees(event.at, from, to)) sample.value += event.value
+              if (this.sees(event.at, from, to) && !late.some((item) => event.at >= item.from && event.at < item.to)) sample.value += event.value
               found.set(key, sample)
             }
             return [...found.values()].map((sample) => ({ ...sample, value: sample.value * this.extrapolation(from, to) }))

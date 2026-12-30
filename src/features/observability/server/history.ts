@@ -136,10 +136,14 @@ export async function readMeasurements(project: ObservedProject, environment: Ob
     // Um trecho que passa do fim do período traria medições de depois dele.
     const segments = [...stored, ...(live?.segments ?? [])].filter(({ startAt, endAt }) => startAt >= window.from && endAt <= window.to)
     const missing = new Set<string>()
+    const partial = new Set<string>()
     for (const { startAt, endAt, releaseId, coverage, missing: absent, rows } of segments) {
         result.segments.push({ startAt, endAt, ratio: coverage, missing: absent.length > 0 })
         for (const metric of absent) missing.add(metric)
-        for (const row of rows) result.rows.push({ at: startAt, releaseId, row: hydrate(project, row) })
+        for (const { partial: unproven, ...row } of rows) {
+            if (unproven) partial.add(project.describe(row.operation).label)
+            result.rows.push({ at: startAt, releaseId, row: hydrate(project, row) })
+        }
         if (rows.length > 0) result.approximate = true
     }
     for (const gap of state?.gaps ?? []) {
@@ -151,6 +155,7 @@ export async function readMeasurements(project: ObservedProject, environment: Ob
     if (changes.length > 0) result.gaps.push({ kind: "mapping", message: `As métricas deste projeto foram escolhidas de outra forma a partir de ${changes.map((at) => hourFormat.format(at)).join(" e ")}. As horas anteriores ficam como eram: os números de antes e de depois podem não ser comparáveis.` })
     for (const pause of pausesIn(project.pauses, window)) result.gaps.push({ kind: "archived", message: `O projeto esteve arquivado de ${hourFormat.format(pause.from)} a ${hourFormat.format(pause.to)}: nada foi medido nesse trecho.` })
     if (missing.size > 0) result.gaps.push({ kind: "coverage", message: `O alvo respondeu, mas sem ${[...missing].join(", ")} em parte do período: não dá para afirmar que não houve uso.` })
+    if (partial.size > 0) result.gaps.push({ kind: "coverage", message: `Duração e taxa de erro parciais em ${[...partial].slice(0, 5).join(", ")}${partial.size > 5 ? ` e mais ${partial.size - 5}` : ""}: em parte do período, não há como comprovar que elas cobrem todas as medições contadas.` })
     result.prometheus = { state: live?.error ? (stored.length > 0 ? "partial" : "unavailable") : "ok", message: live?.error ?? null }
     if (live?.error) result.gaps.push({ kind: "source", message: `Sem o trecho mais recente: ${live.error}.` })
     if (live?.skipped) result.gaps.push({ kind: "coverage", message: "A consolidação está atrasada: parte do período recente ainda não aparece. Rode a rotina em Integrações › Crons." })
