@@ -181,6 +181,8 @@ class FakePrometheus {
   }
 
   private ends({ startAt, endAt, stepMs = endAt - startAt }: { startAt: number; endAt: number; stepMs?: number }) {
+    // Como o leitor real: o período precisa ter um número inteiro de janelas.
+    if (!Number.isInteger((endAt - startAt) / stepMs)) throw new Error('Intervalo inválido para a consulta')
     const ends: { from: number; to: number }[] = []
     for (let to = startAt + stepMs; to <= endAt; to += stepMs) ends.push({ from: to - stepMs, to })
     return ends

@@ -89,7 +89,7 @@ export interface IObservabilityRow {
     totalMs: number
     buckets: number[] | null
     limits: number[] | null
-    /** A contagem mudou numa releitura, e nada comprova que as durações ou as falhas cobrem todas as medições. */
+    /** Os números mudaram numa releitura, e nada comprova que as durações ou as falhas cobrem todas as medições. */
     partial?: boolean
 }
 

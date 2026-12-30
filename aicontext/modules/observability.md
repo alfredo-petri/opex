@@ -112,10 +112,10 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
 - Hora sem coleta é gravada com zero.
 - **Hora já medida**: uma leitura nova só a substitui se tiver os mesmos trechos e nenhuma medida menor, inclusive a soma das
   durações. Assim ela recupera o que faltou na primeira leitura (operações, durações, resultados) sem perder o que já havia.
-  Se os números de uma operação mudam, a rotina confere em janelas de 2 min, por instância, se as séries de duração e de falhas existem
-  onde a contagem cresceu (`coveredOperations`). Com a prova, a releitura entra inteira. Sem ela, valem a duração e as falhas da amostra
-  anterior, o que passa dela conta só no uso, a operação fica com `partial` e a consulta traz uma lacuna `coverage` com o nome dela. A
-  conferência se repete enquanto a hora é relida. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
+  A soma das durações e as falhas em série à parte não dizem quantas medições cobrem. Se a contagem cresce, valem as da amostra anterior,
+  com o denominador dela, e o que passa conta só no uso, mesmo que as outras séries também cresçam. As faixas trazem o próprio total e
+  entram sempre. Quando a contagem, a duração ou as falhas mudam numa releitura, a operação fica com `partial` até a hora expirar, e a consulta traz uma
+  lacuna `coverage` com o nome dela. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
   também não a divide: o que aconteceu entre as duas coletas que cercam o corte sumiria dos dois trechos, e a extrapolação do `increase`
   esconde essa perda.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.

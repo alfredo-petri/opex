@@ -171,39 +171,3 @@ export async function collectSegments(reader: PrometheusReader, project: Observe
     }
     return segments.map((segment) => ({ ...segment, ...(collected.get(segment.endAt) ?? { coverage: 0, missing: [], rows: [] }) }))
 }
-
-/** Operações cujas durações e falhas foram coletadas onde quer que a contagem tenha crescido. */
-export interface Covered {
-    durations: Set<string>
-    failures: Set<string>
-}
-
-/**
- * Confere se as séries à parte acompanham a contagem, janela a janela e por instância. Uma série com coletas volta mesmo sem aumento;
- * ausente onde houve uso, ela ainda não se recuperou.
- */
-export async function coveredOperations(reader: PrometheusReader, project: ObservedProject, { startAt, endAt }: Pick<TimeSegment, "startAt" | "endAt">): Promise<Covered> {
-    const scope: PrometheusScope = { project: project.id, environment: "production" }
-    const windows = { startAt, endAt, stepMs: (endAt - startAt) / Math.max(1, Math.floor((endAt - startAt) / MIN_SEGMENT_MS)) }
-    const covered: Covered = { durations: new Set(), failures: new Set() }
-    const groups = [...(project.mappingAt(startAt)?.groups ?? NO_GROUPS), ...(project.sdk ? [SDK_METRICS] : [])]
-    await Promise.all(
-        groups.map(async (group) => {
-            const by = [...(group.operationLabel ? [group.operationLabel] : []), "instance"]
-            const read = async (metric: string | null | undefined) => (metric ? withPrometheusSlot(() => reader.increase(scope, { metric, by }, windows)) : null)
-            const [total, failures, buckets, durations] = await Promise.all([read(group.total.metric), read(group.failures?.metric), read(group.histogram && `${group.histogram}_bucket`), read(group.histogram ? `${group.histogram}_sum` : group.durationSum)])
-            const key = ({ labels, endAt: at }: PrometheusSample) => JSON.stringify([...by.map((label) => labels[label] ?? ""), at])
-            const cells = (samples: PrometheusSample[] | null, grew: boolean) => samples && new Set(samples.filter(({ value }) => !grew || value > 0).map(key))
-            // Medição nova sempre soma duração; já a falha pode não ter acontecido, e basta a série existir.
-            const timed = [cells(durations, true), cells(buckets, true)]
-            const failed = [cells(failures, false)]
-            for (const [value, samples] of byOperation(total ?? [], group)) {
-                const used = samples.filter((sample) => sample.value > 0).map(key)
-                const follows = (families: (Set<string> | null)[]) => families.every((family) => !family || used.every((cell) => family.has(cell)))
-                if (follows(timed)) covered.durations.add(`${group.id}.${value}`)
-                if (follows(failed)) covered.failures.add(`${group.id}.${value}`)
-            }
-        }),
-    )
-    return covered
-}

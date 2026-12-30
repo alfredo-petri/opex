@@ -217,38 +217,67 @@ describe('consolidação', () => {
           const { count, averageMs, errorRate } = data.items.find(({ operation }) => operation === `${group.id}.busca`)!
           return { count, averageMs, errorRate, partial: gaps.some(({ message }) => message.includes('Duração e taxa de erro parciais')) }
         }
-        return { late, read, total: group.total.metric as string, sum: group.durationSum as string }
+        return { add, late, read, total: group.total.metric as string, sum: group.durationSum as string }
       }
 
-      it('vale a amostra anterior, com aviso, até as duas séries cobrirem a contagem', async () => {
+      it('valem a duração e as falhas da amostra anterior, com aviso, mesmo quando todas as séries crescem', async () => {
         const { late, read, total, sum } = setup()
         late(total, sum, 'falhas_total')
         expect(await read()).toEqual({ count: 60, averageMs: 200, errorRate: 0.1, partial: false })
-        late(sum, 'falhas_total')
-        for (let run = 0; run < 2; run++) expect(await read()).toEqual({ count: 120, averageMs: 200, errorRate: 0.1, partial: true })
-        // As falhas primeiro: a taxa se completa e a duração continua parcial.
+        const kept = { count: 120, averageMs: 200, errorRate: 0.1, partial: true }
+        for (const metrics of [[sum, 'falhas_total'], [sum, 'falhas_total'], [sum], [], []]) {
+          late(...metrics)
+          expect(await read()).toEqual(kept)
+        }
+      })
+
+      it('uma recuperação parcial na mesma janela e instância não muda a média nem a taxa', async () => {
+        const { add, late, read, total, sum } = setup()
+        late(total, sum, 'falhas_total')
+        await read()
+        // Tudo no mesmo instante da primeira amostra: 60 chamadas a mais, 1 s a mais e nenhuma falha nova.
+        add(total, 10, 60)
+        add(sum, 10, 1)
+        expect(await read()).toEqual({ count: 120, averageMs: 200, errorRate: 0.1, partial: true })
+      })
+
+      it('com a mesma contagem, a duração que cresce entra com aviso', async () => {
+        const { late, read, sum } = setup()
         late(sum)
-        expect(await read()).toEqual({ count: 120, averageMs: 200, errorRate: 0.2, partial: true })
+        expect(await read()).toEqual({ count: 120, averageMs: 100, errorRate: 0.2, partial: false })
         late()
-        for (let run = 0; run < 2; run++) expect(await read()).toEqual({ count: 120, averageMs: 300, errorRate: 0.2, partial: false })
+        for (let run = 0; run < 2; run++) expect(await read()).toEqual({ count: 120, averageMs: 300, errorRate: 0.2, partial: true })
       })
+    })
 
-      it('as três se recuperam juntas', async () => {
-        const { late, read, total, sum } = setup()
-        late(total, sum, 'falhas_total')
-        await read()
-        late()
-        expect(await read()).toEqual({ count: 120, averageMs: 300, errorRate: 0.2, partial: false })
-      })
+    it('sem duração na primeira leitura, a que chega depois de a contagem crescer não é aceita', async () => {
+      const [hour, id] = [NOW - 2 * HOUR, 'engramind']
+      const group = projectDoc(id).mappings[0].groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+      const add = (metric: string, value: number) => prometheus.add(id, metric, { [group.operationLabel]: 'busca' }, hour + 10 * MINUTE, value)
+      add(group.total.metric, 60)
+      await runObservabilityRollup(at(NOW))
+      add(group.total.metric, 60)
+      add(group.durationSum, 12)
+      for (let run = 0; run < 2; run++) {
+        await runObservabilityRollup(at(NOW))
+        const { data, gaps } = await operationsOf(id)
+        expect(data.items.find(({ operation }) => operation === `${group.id}.busca`)).toMatchObject({ count: 120, averageMs: null })
+        expect(gaps.some(({ message }) => message.includes('Duração e taxa de erro parciais'))).toBe(true)
+      }
+    })
 
-      it('uma parte só da duração não basta', async () => {
-        const { late, read, total, sum } = setup()
-        late(total, sum, 'falhas_total')
-        await read()
-        prometheus.late = [{ metric: sum, from: hour + 39 * MINUTE, to: hour + 45 * MINUTE }]
-        prometheus.add(id, sum, { ...prometheus.events.find(({ metric }) => metric === sum)!.labels }, hour + 50 * MINUTE, 1)
-        expect(await read()).toEqual({ count: 120, averageMs: 200, errorRate: 0.2, partial: true })
-      })
+    it('um trecho de 15 min e 18 s com contagem recuperada é gravado, e a rotina avança', async () => {
+      const hour = NOW - 2 * HOUR
+      const cut = hour + 15 * MINUTE + 18_000
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      addOpexRelease('b2', sha(2), [cut])
+      prometheus.request(hour + 5 * MINUTE, { times: 3 })
+      await runObservabilityRollup(at(NOW))
+      prometheus.request(hour + 6 * MINUTE, { times: 2 })
+      prometheus.request(NOW + 10 * MINUTE, { times: 4 })
+      await runObservabilityRollup(at(NOW + HOUR))
+      expect(segmentsOf(hour).map(({ endAt, rows }) => [endAt.getTime(), rows[0]?.count])).toEqual([[cut, 5], [hour + HOUR, undefined]])
+      expect(state().consolidatedUntil).toEqual(at(NOW))
     })
 
     it('a série de falhas que chega depois corrige os resultados', async () => {
