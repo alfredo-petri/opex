@@ -67,6 +67,8 @@ export interface DetailProjectDto {
     releases: ReleaseDetailDto[]
     /** Versões com dados que ficaram de fora do limite. */
     omitted: number
+    /** Por que o histórico de deploys usado pode estar atrasado. */
+    warning: string | null
 }
 
 export interface DetailDataDto {

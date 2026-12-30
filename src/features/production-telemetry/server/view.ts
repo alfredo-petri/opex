@@ -9,7 +9,7 @@ import { detailOf } from "../detail"
 import { productionStatus } from "../status"
 import type { ProductionTelemetryDto, RefusalCountDto, ReleaseDetailDto } from "../types"
 import { credentialBlocker } from "./credential"
-import { readRelease } from "./read"
+import { readRelease, storedTotals } from "./read"
 import { airReleases } from "./releases"
 
 /** Leituras da aba Telemetria (OPE-294). */
@@ -26,11 +26,15 @@ const refusals = (counts: RefusalCounts | undefined): RefusalCountDto[] =>
 export async function getProductionTelemetry(projectId: string, now = new Date()): Promise<ProductionTelemetryDto> {
     await dbConnect()
     const project = await requireObservedProject(projectId)
-    const [source, versions, air] = await Promise.all([
+    const [source, versions, air, totals] = await Promise.all([
         ProductionTelemetrySource.findById(projectId).lean(),
-        ProductionTelemetryRelease.find({ project: projectId }).sort({ lastReceivedAt: -1 }).limit(VERSIONS).lean(),
+        ProductionTelemetryRelease.find({ project: projectId }).select({ catalog: 0 }).lean(),
         airReleases(projectId, Number(now)),
+        storedTotals(projectId),
     ])
+    const lastOf = (releaseId: string) => totals.get(releaseId)?.lastReceivedAt ?? null
+    const lastReceivedAt = [...totals.values()].reduce<Date | null>((last, { lastReceivedAt: at }) => (at && (!last || at > last) ? at : last), null)
+    const recent = [...versions].sort((a, b) => Number(lastOf(b.releaseId) ?? b.firstReceivedAt) - Number(lastOf(a.releaseId) ?? a.firstReceivedAt)).slice(0, VERSIONS)
     const live = air.find(({ current }) => current) ?? null
     const reading = source?.current && live ? await readRelease(projectId, live, { from: Number(now) - DAY_MS, to: Number(now) }, now, { series: false }) : null
     const losses = reading?.losses ?? lossesOf([], 0)
@@ -45,24 +49,24 @@ export async function getProductionTelemetry(projectId: string, now = new Date()
         previousUntil: source?.previous && new Date(source.previous.until) > now ? iso(source.previous.until) : null,
         revokedAt: iso(source?.revokedAt),
         proof: environment && actions ? "both" : environment ? "environment" : actions ? "actions" : null,
-        ...productionStatus({ configured: Boolean(source?.current), provable: environment || actions, lastReceivedAt: time(source?.lastReceivedAt), lastRefusedAt: time(source?.lastRefusal?.at), unprovenAt: time(source?.unproven?.at), losses, coverage }, Number(now)),
+        ...productionStatus({ configured: Boolean(source?.current), provable: environment || actions, lastReceivedAt: time(lastReceivedAt), lastRefusedAt: time(source?.lastRefusal?.at), unprovenAt: time(source?.unproven?.at), losses, coverage }, Number(now)),
         onAir: live && { id: live.id, label: live.label, since: new Date(live.spans.at(-1)!.startAt).toISOString() },
         unproven: source?.unproven ? { commit: source.unproven.commit, at: iso(source.unproven.at)! } : null,
-        lastReceivedAt: iso(source?.lastReceivedAt),
+        lastReceivedAt: iso(lastReceivedAt),
         period: reading?.period ?? null,
         coverage,
         losses,
-        batches: { accepted: source?.accepted ?? 0, duplicated: source?.duplicated ?? 0, refused: refusals(source?.refused) },
+        batches: { accepted: [...totals.values()].reduce((sum, { accepted }) => sum + accepted, 0), duplicated: source?.duplicated ?? 0, refused: refusals(source?.refused) },
         refusal: source?.lastRefusal ? { ...source.lastRefusal, at: iso(source.lastRefusal.at)! } : null,
-        versions: versions.map((version) => {
+        versions: recent.map((version) => {
             const release = air.find(({ id }) => id === version.releaseId)
             return {
                 id: version.releaseId,
                 label: release?.label ?? version.commit.slice(0, 7),
                 current: release?.current ?? false,
                 startedAt: (release?.spans ?? []).map(({ startAt }) => new Date(startAt).toISOString()),
-                lastReceivedAt: iso(version.lastReceivedAt),
-                accepted: version.accepted,
+                lastReceivedAt: iso(lastOf(version.releaseId)),
+                accepted: totals.get(version.releaseId)?.accepted ?? 0,
                 duplicated: version.duplicated,
                 refused: refusals(version.refused),
             }

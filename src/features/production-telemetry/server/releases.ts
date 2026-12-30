@@ -55,7 +55,7 @@ export async function provenRelease(project: ObservedProject, commit: string, no
 }
 
 /** A versão nova responde antes de o deploy terminar e a antiga ainda envia o que mediu: as pontas têm folga. */
-const onAir = ({ spans }: AirRelease, window: { from: Date; to: Date }) => spans.some(({ startAt, endAt }) => Number(window.from) >= startAt - SWAP_MARGIN_MS && Number(window.to) <= endAt + SWAP_MARGIN_MS)
+export const onAir = ({ spans }: AirRelease, window: { from: Date; to: Date }) => spans.some(({ startAt, endAt }) => Number(window.from) >= startAt - SWAP_MARGIN_MS && Number(window.to) <= endAt + SWAP_MARGIN_MS)
 
 /** Confere se a janela cabe no período em que a versão esteve no ar. Uma versão que já saiu pode ter voltado num rollback ainda sem prova. */
 export async function requireOnAir(project: ObservedProject, release: AirRelease, window: { from: Date; to: Date }, now: Date): Promise<void> {

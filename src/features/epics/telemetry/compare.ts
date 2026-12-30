@@ -17,6 +17,8 @@ export interface TestComparison {
     metric: string
     kind: DistributionMeasurement["kind"]
     unit: DistributionMeasurement["unit"]
+    /** Faixas dos dois lados: outras faixas da mesma medida formam outra comparação. */
+    limits: number[]
     /** Demais dimensões, iguais nos dois lados. */
     context: Record<string, string>
     a: ComparisonSide
@@ -70,8 +72,8 @@ export function compareSeries(series: readonly Measurement[], dimensions: readon
             const side = (item: DistributionMeasurement): ComparisonSide => ({ value: item.dimensions[id]!, sample: item.count, stats: statsOfMeasurement(item) })
             for (const [index, first] of sides.entries()) {
                 for (const second of sides.slice(index + 1)) {
-                    const { operation, metric, kind, unit } = first
-                    found.push({ dimension: { id, label }, operation, metric, kind, unit, context: without(first.dimensions, id), a: side(first), b: side(second) })
+                    const { operation, metric, kind, unit, limits } = first
+                    found.push({ dimension: { id, label }, operation, metric, kind, unit, limits, context: without(first.dimensions, id), a: side(first), b: side(second) })
                 }
             }
         }
@@ -85,12 +87,30 @@ export function compareSeries(series: readonly Measurement[], dimensions: readon
     return { items: items.sort((x, y) => Math.min(y.a.sample, y.b.sample) - Math.min(x.a.sample, x.b.sample)), gaps }
 }
 
+/** Medidas (`operação|métrica`) que chegaram com mais de um conjunto de faixas: cada conjunto é lido e comparado sozinho. */
+export function mixedLimits(series: readonly Measurement[]): Set<string> {
+    const found = new Map<string, Set<string>>()
+    for (const item of series) {
+        if (item.kind !== "distribution") continue
+        const key = `${item.operation}|${item.metric}`
+        found.set(key, (found.get(key) ?? new Set()).add(item.limits.join()))
+    }
+    return new Set([...found].flatMap(([key, limits]) => (limits.size > 1 ? [key] : [])))
+}
+
+export const mixedLimitsGaps = (series: readonly Measurement[], labelOf: (operation: string) => string): string[] =>
+    [...mixedLimits(series)].map((key) => {
+        const [operation, metric] = key.split("|") as [string, string]
+        return `${labelOf(operation)}: ${metric} chegou com faixas diferentes. Cada conjunto de faixas aparece e é comparado separado.`
+    })
+
 /** Uma comparação que ainda não tem medições suficientes nos dois lados. */
 export interface MissingPair {
     dimension: { id: string; label: string }
     operation: string
     metric: string
     unit: DistributionMeasurement["unit"]
+    limits: number[]
     context: Record<string, string>
     sides: { value: string; sample: number }[]
 }
@@ -107,7 +127,7 @@ export function missingPairs(series: readonly Measurement[], dimensions: readonl
                 samples.slice(index + 1).flatMap((b) => {
                     const [least, most] = [Math.min(a.sample, b.sample), Math.max(a.sample, b.sample)]
                     if (least >= MIN_SAMPLE_COMPARE || most === 0) return []
-                    return [{ dimension: { id, label }, operation: first!.operation, metric: first!.metric, unit: first!.unit, context: without(first!.dimensions, id), sides: [a, b] }]
+                    return [{ dimension: { id, label }, operation: first!.operation, metric: first!.metric, unit: first!.unit, limits: first!.limits, context: without(first!.dimensions, id), sides: [a, b] }]
                 }),
             )
         })

@@ -49,7 +49,7 @@ export async function previewRun(input: Request, now = Date.now()): Promise<Prev
     }
 }
 
-/** Dados detalhados das entregas escolhidas, antes de qualquer gasto. Não usa IA nem grava. */
+/** Dados detalhados das entregas escolhidas, antes de qualquer gasto. Não usa IA; só atualiza o histórico de deploys. */
 export async function previewDetail(input: Request, now = Date.now()): Promise<DetailDataDto> {
     await dbConnect()
     if (input.publicationId) throw new DomainError(422, "O ambiente de teste não lê a produção", "TEST_ORIGIN")

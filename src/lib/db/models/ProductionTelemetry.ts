@@ -39,10 +39,8 @@ export interface IProductionTelemetrySource {
     configuredAt: Date | null
     revokedAt: Date | null
     rate: { hour: Date; count: number } | null
-    accepted: number
     duplicated: number
     refused: RefusalCounts
-    lastReceivedAt: Date | null
     lastRefusal: IProductionRefusal | null
     /** Último commit recebido sem deploy comprovado. */
     unproven: { commit: string; at: Date } | null
@@ -51,7 +49,8 @@ export interface IProductionTelemetrySource {
     notifiedAt: Date | null
 }
 
-const counters = { accepted: { type: Number, default: 0 }, duplicated: { type: Number, default: 0 }, refused: { type: Schema.Types.Mixed, default: () => ({}) } }
+/** Os aceitos não têm contador: são os recibos das horas. */
+const counters = { duplicated: { type: Number, default: 0 }, refused: { type: Schema.Types.Mixed, default: () => ({}) } }
 
 const ProductionTelemetrySourceSchema = new Schema<IProductionTelemetrySource>(
     {
@@ -63,7 +62,6 @@ const ProductionTelemetrySourceSchema = new Schema<IProductionTelemetrySource>(
         revokedAt: { type: Date, default: null },
         rate: { type: Schema.Types.Mixed, default: null },
         ...counters,
-        lastReceivedAt: { type: Date, default: null },
         lastRefusal: { type: Schema.Types.Mixed, default: null },
         unproven: { type: Schema.Types.Mixed, default: null },
         proofAt: { type: Date, default: null },
@@ -83,11 +81,9 @@ export interface IProductionTelemetryRelease {
     commit: string
     catalog: TelemetryCatalog
     catalogRevision: number
-    accepted: number
     duplicated: number
     refused: RefusalCounts
     firstReceivedAt: Date
-    lastReceivedAt: Date | null
     expiresAt: Date
 }
 
@@ -101,12 +97,11 @@ const ProductionTelemetryReleaseSchema = new Schema<IProductionTelemetryRelease>
         catalogRevision: { type: Number, default: 0 },
         ...counters,
         firstReceivedAt: { type: Date, required: true },
-        lastReceivedAt: { type: Date, default: null },
         expiresAt: { type: Date, required: true },
     },
     { collection: "production_telemetry_releases", versionKey: false, minimize: false },
 )
-ProductionTelemetryReleaseSchema.index({ project: 1, lastReceivedAt: -1 })
+ProductionTelemetryReleaseSchema.index({ project: 1, firstReceivedAt: -1 })
 ProductionTelemetryReleaseSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 
 export interface IProductionTelemetryHour {

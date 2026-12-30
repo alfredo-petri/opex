@@ -28,6 +28,7 @@ vi.mock("@/lib/logger", () => {
 vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(async () => undefined), recordAudit: mocks.audit, AcaoAuditoria: { CRIAR: "CRIAR", ATUALIZAR: "ATUALIZAR", EXCLUIR: "EXCLUIR", EXECUTAR: "EXECUTAR", ABORTAR: "ABORTAR" } }))
 vi.mock("@/lib/pusher/channels", () => ({ publishAppEvent: mocks.publish }))
 vi.mock("@/lib/db/models/Prognostic", async () => (await import("../../helpers/prognostic")).prognosticModels())
+vi.mock("@/lib/db/models/ProductionTelemetry", async () => (await import("../../helpers/production-telemetry")).productionModels())
 vi.mock("@/lib/db/models/DevTask", async () => ({ DevTask: (await import("../../helpers/memory-model")).memoryModel() }))
 vi.mock("@/lib/db/models/Epic", async () => {
     const { memoryModel } = await import("../../helpers/memory-model")

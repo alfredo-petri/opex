@@ -1,11 +1,11 @@
-import { TELEMETRY_LIMITS } from "@/features/epics/telemetry/contract"
+import { hourOf, TELEMETRY_LIMITS } from "@/features/epics/telemetry/contract"
 import { collectionEnd, coverageOf, EMPTY_CATALOG, lossesOf, type CoverageSummary } from "@/features/epics/telemetry/merge"
 import { readHours } from "@/features/epics/telemetry/server/read"
 import { SILENT_AFTER_MS } from "@/features/epics/telemetry/status"
 import { ProductionTelemetryBatch, ProductionTelemetryHour, ProductionTelemetryRelease, ProductionTelemetrySource } from "@/lib/db/models/ProductionTelemetry"
 import { HOURS_RETENTION_MS, SWAP_MARGIN_MS } from "../contract"
 import type { ReleaseReading } from "../detail"
-import { airReleases, type AirRelease } from "./releases"
+import { airReleases, onAir, type AirRelease } from "./releases"
 
 /** Leitura dos agregados de uma versão em produção (OPE-294). Projeto e versão chegam resolvidos: quem lê não os escolhe aqui. */
 
@@ -34,13 +34,17 @@ function coverageIn(spans: readonly Period[], windows: readonly { from: Date; to
     return { ratio: total ? measured.reduce((sum, { ratio, length }) => sum + ratio! * length, 0) / total : null, holes: parts.flatMap(({ holes }) => holes) }
 }
 
+/**
+ * Só entram os lotes de quando a versão esteve comprovadamente no ar. Um deploy descoberto depois encurta o período dela: os lotes que
+ * ficaram fora saem, e a hora é refeita com os que estão guardados.
+ */
 export async function readRelease(project: string, release: AirRelease, period: Period, now = new Date(), { series: withSeries = true }: { series?: boolean } = {}): Promise<ReleaseReading> {
     const releaseId = release.id
     const [saved, source] = await Promise.all([ProductionTelemetryRelease.findById(`${project}|${releaseId}`).lean(), ProductionTelemetrySource.findById(project).lean()])
     const born = release.spans[0]!.startAt - SWAP_MARGIN_MS
     // Desde o começo da versão, com tudo ainda guardado, a sequência de cada emissor parte de 1.
     const fromStart = period.from <= release.spans[0]!.startAt && born > Number(now) - HOURS_RETENTION_MS
-    const { series, batches, seen, cut } = await readHours(
+    const { series, batches, seen, cut, refused, expired } = await readHours(
         {
             hours: (from, to) =>
                 ProductionTelemetryHour.find({ project, releaseId, hour: { $gte: from, $lt: to } })
@@ -49,7 +53,7 @@ export async function readRelease(project: string, release: AirRelease, period: 
             batches: (ids) => ProductionTelemetryBatch.find({ project, releaseId, batch: { $in: ids } }).lean(),
         },
         period,
-        { start: fromStart ? born : Math.max(period.from, Number(now) - HOURS_RETENTION_MS), until: Math.min(period.to, Number(now) + TELEMETRY_LIMITS.windowAheadMs), before: fromStart, withSeries },
+        { start: fromStart ? born : Math.max(period.from, Number(now) - HOURS_RETENTION_MS), until: Math.min(period.to, Number(now) + TELEMETRY_LIMITS.windowAheadMs), before: fromStart, withSeries, accepts: (batch) => onAir(release, batch) },
     )
     // Antes de configurar não havia coleta a esperar.
     const configuredAt = source?.configuredAt ? Number(source.configuredAt) : period.from
@@ -63,11 +67,26 @@ export async function readRelease(project: string, release: AirRelease, period: 
         losses: lossesOf(batches, Number(now), fromStart ? born : null, seen, period.from),
         coverage: coverageIn(spans, batches),
         cut,
+        offAir: refused,
+        expired,
     }
+}
+
+export interface StoredTotals {
+    accepted: number
+    lastReceivedAt: Date | null
+}
+
+/** Quantos lotes de cada versão estão gravados e quando chegou o último. */
+export async function storedTotals(project: string): Promise<Map<string, StoredTotals>> {
+    const found = await ProductionTelemetryHour.aggregate<StoredTotals & { _id: string }>([{ $match: { project } }, { $group: { _id: "$releaseId", accepted: { $sum: { $size: "$batches" } }, lastReceivedAt: { $max: { $max: "$batches.at" } } } }])
+    return new Map(found.map(({ _id, ...totals }) => [_id, totals]))
 }
 
 /** Versões no ar em algum momento do período que enviaram dados, da mais recente para a mais antiga. */
 export async function releasesWithData(project: string, period: Period, now = new Date()): Promise<AirRelease[]> {
-    const saved = new Set((await ProductionTelemetryRelease.find({ project, accepted: { $gt: 0 } }).select({ releaseId: 1 }).lean()).map(({ releaseId }) => releaseId))
+    // Pelos recibos gravados com as medições, e não por um contador que pode ter falhado.
+    const saved = new Set(await ProductionTelemetryHour.distinct("releaseId", { project, hour: { $gte: hourOf(new Date(period.from - SWAP_MARGIN_MS)), $lt: new Date(period.to) }, "batches.0": { $exists: true } }))
+    if (saved.size === 0) return []
     return (await airReleases(project, Number(now))).filter((release) => saved.has(release.id) && inside(release, period).length > 0)
 }

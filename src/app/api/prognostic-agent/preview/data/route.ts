@@ -7,7 +7,7 @@ import { previewDetail } from "@/features/prognostic-agent/server/plan"
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-/** POST /api/prognostic-agent/preview/data — dados detalhados de produção das entregas escolhidas. Não usa IA nem grava. */
+/** POST /api/prognostic-agent/preview/data — dados detalhados de produção das entregas escolhidas. Não usa IA; só atualiza o histórico de deploys. */
 export const POST = withRoute(async ({ req }) => {
     await requireAdminSession(req)
     const body = await parseBody(req, previewRunSchema)

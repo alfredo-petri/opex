@@ -1,4 +1,4 @@
-import { compareSeries, missingPairs, optionLabel, timeSpent } from "@/features/epics/telemetry/compare"
+import { compareSeries, missingPairs, mixedLimitsGaps, optionLabel, timeSpent } from "@/features/epics/telemetry/compare"
 import type { Measurement } from "@/features/epics/telemetry/contract"
 import { collapse, statsOfMeasurement, type BatchReceipt, type CatalogDimension, type CoverageSummary, type LossSummary, type TelemetryCatalog } from "@/features/epics/telemetry/merge"
 import { describeLosses } from "@/features/epics/telemetry/status"
@@ -15,8 +15,12 @@ export interface ReleaseReading {
     batches: BatchReceipt[]
     losses: LossSummary
     coverage: CoverageSummary
-    /** Lotes que cruzam uma ponta do período, ou cujas medições já venceram. */
+    /** Lotes que cruzam uma ponta do período. */
     cut: number
+    /** Lotes recebidos de quando os deploys mostram que outra versão estava no ar. */
+    offAir: number
+    /** Lotes certos de uma hora que não dá mais para refazer: as medições deles já venceram. */
+    expired: number
 }
 
 export interface DetailLimits {
@@ -67,19 +71,27 @@ function rowsOf({ series, catalog }: Pick<ReleaseReading, "series" | "catalog">)
 }
 
 /** O que a coleta não cobriu, em frases. */
-export function collectionGaps({ batches, coverage, losses, cut }: Pick<ReleaseReading, "batches" | "coverage" | "losses" | "cut">): string[] {
-    if (batches.length === 0) return ["Nenhum lote desta versão no período."]
+export function collectionGaps({ batches, coverage, losses, cut, offAir, expired }: Pick<ReleaseReading, "batches" | "coverage" | "losses" | "cut" | "offAir" | "expired">): string[] {
+    const left = [
+        ...(offAir ? [`${offAir} ${offAir === 1 ? "lote ficou" : "lotes ficaram"} de fora: os deploys mostram que outra versão estava no ar.`] : []),
+        ...(expired ? [`${expired} ${expired === 1 ? "lote ficou" : "lotes ficaram"} de fora: a hora precisava ser refeita, e as medições de cada lote só ficam guardadas por 7 dias.`] : []),
+    ]
+    if (batches.length === 0) return ["Nenhum lote desta versão no período.", ...left]
     const lost = describeLosses(losses)
     return [
         ...(coverage.ratio !== null && coverage.ratio < MIN_COVERAGE ? [`A coleta cobriu ${Math.floor(coverage.ratio * 100)}% do tempo em que a versão esteve no ar.`] : []),
         ...(lost ? [`Perdas na coleta: ${lost}.`] : []),
         ...(losses.sampling !== null && losses.sampling < 1 ? [`Parte do uso foi medida: a menor amostragem foi de ${Math.round(losses.sampling * 100)}%.`] : []),
         ...(cut ? [`${cut} ${cut === 1 ? "lote ficou" : "lotes ficaram"} de fora por cruzar o começo ou o fim do período.`] : []),
+        ...left,
     ]
 }
 
 /** Medições que sustentam uma operação sozinhas, sem somar métricas nem lados. */
-export const hasBasis = (series: readonly Measurement[]) => collapse(series).some((item) => item.kind === "distribution" && item.count >= MIN_SAMPLE_COMPARE)
+export function hasBasis({ series, catalog }: Pick<ReleaseReading, "series" | "catalog">): boolean {
+    const apart = new Set(catalog.dimensions.filter(({ comparable }) => comparable).map(({ id }) => id))
+    return collapse(series, (id) => apart.has(id)).some((item) => item.kind === "distribution" && item.count >= MIN_SAMPLE_COMPARE)
+}
 
 export function detailOf(reading: ReleaseReading, limits: DetailLimits = SCREEN_LIMITS): ReleaseDetailDto {
     const { series, catalog } = reading
@@ -97,20 +109,21 @@ export function detailOf(reading: ReleaseReading, limits: DetailLimits = SCREEN_
         losses: reading.losses,
         operations: rows.slice(0, limits.operations),
         time: timeSpent(series, catalog.dimensions, limits.time).map(({ side, operation, ...item }) => ({ ...item, operation, label: operationLabel(catalog, operation), side: by && side !== null ? optionLabel(by, side) : null })),
-        pairs: items.slice(0, limits.pairs).map(({ dimension, operation, metric, unit, context, a, b }) => {
+        pairs: items.slice(0, limits.pairs).map(({ dimension, operation, metric, unit, limits, context, a, b }) => {
             const side = ({ value, sample, stats }: typeof a) => ({ value: optionLabel(dimensionOf(dimension.id), value), sample, average: stats.value, p50: stats.p50, p95: stats.p95 })
-            return { operation, label: operationLabel(catalog, operation), metric, unit, dimension: dimension.label, context: namedValues(catalog, context), sides: [side(a), side(b)] }
+            return { operation, label: operationLabel(catalog, operation), metric, unit, limits, dimension: dimension.label, context: namedValues(catalog, context), sides: [side(a), side(b)] }
         }),
-        missing: missingPairs(series, catalog.dimensions, limits.missing).map(({ dimension, operation, metric, context, sides }) => ({
+        missing: missingPairs(series, catalog.dimensions, limits.missing).map(({ dimension, operation, metric, limits, context, sides }) => ({
             operation,
             label: operationLabel(catalog, operation),
             metric,
+            limits,
             dimension: dimension.label,
             context: namedValues(catalog, context),
             sides: sides.map(({ value, sample }) => ({ value: optionLabel(dimensionOf(dimension.id), value), sample })),
             need: MIN_SAMPLE_COMPARE,
         })),
-        gaps: [...collectionGaps(reading), ...(reading.batches.length ? gaps : []), ...cutRows, ...cutPairs],
-        ready: hasBasis(series),
+        gaps: [...collectionGaps(reading), ...(reading.batches.length ? [...gaps, ...mixedLimitsGaps(series, (id) => operationLabel(catalog, id))] : []), ...cutRows, ...cutPairs],
+        ready: hasBasis(reading),
     }
 }

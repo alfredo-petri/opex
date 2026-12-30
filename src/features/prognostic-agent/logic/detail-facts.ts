@@ -23,10 +23,12 @@ const STATES = { empty: "envia telemetria, e nada chegou no período", failed: "
 /** O que há em cada versão, no texto entregue ao agente. Os valores vão nos fatos. */
 export function detailBlock({ projects }: DetailDataDto): string {
     return projects
-        .flatMap(({ id, name, state, releases, omitted }) => {
-            if (state !== "data") return [`Projeto ${id} (${name}): ${STATES[state]}`]
+        .flatMap(({ id, name, state, releases, omitted, warning }) => {
+            const late = warning ? [`  lacuna | ${warning}`] : []
+            if (state !== "data") return [`Projeto ${id} (${name}): ${STATES[state]}`, ...late]
             return [
                 `Projeto ${id} (${name})${omitted ? ` | mais ${omitted} versões com dados ficaram de fora` : ""}`,
+                ...late,
                 ...releases.flatMap(({ release, period, coverage, time, missing, gaps }) => [
                     `Versão ${release.id} (${release.label}) | ${period.from} a ${period.to} | cobertura ${coverage.ratio === null ? "desconhecida" : formatValue(coverage.ratio, "fração")}`,
                     ...time.slice(0, 10).map(({ operation, label, metric, side, totalMs, count }) => `  tempo acumulado | ${operation} | ${label} | ${metric}${side ? ` | ${side}` : ""} | ${formatValue(totalMs, "ms")} em ${count} medições`),

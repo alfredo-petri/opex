@@ -1,7 +1,7 @@
 import { MIN_COVERAGE, MIN_SAMPLE_COMPARE } from "@/features/observability/constants"
 import type { CoverageDto } from "@/features/observability/types"
 import { formatMoment } from "@/features/observability/format"
-import { compareSeries, optionLabel, type ComparisonSide } from "@/features/epics/telemetry/compare"
+import { compareSeries, mixedLimits, mixedLimitsGaps, optionLabel, type ComparisonSide } from "@/features/epics/telemetry/compare"
 import { seriesKey, type Measurement } from "@/features/epics/telemetry/contract"
 import { collapse, discardedCount, statsOfMeasurement, type CoverageSummary, type MeasureStats, type TelemetryCatalog } from "@/features/epics/telemetry/merge"
 import type { TestReading } from "@/features/epics/telemetry/server/read"
@@ -73,7 +73,7 @@ export function testDataOf(reading: TestReading, context: TestFactContext): Test
         coverage: reading.coverage,
         losses: reading.losses,
         operations,
-        gaps: [...lossGaps(reading), ...(reading.series.length > 0 ? compareSeries(reading.series, reading.catalog.dimensions).gaps : [])],
+        gaps: [...lossGaps(reading), ...(reading.series.length > 0 ? [...compareSeries(reading.series, reading.catalog.dimensions).gaps, ...mixedLimitsGaps(reading.series, (id) => reading.catalog.operations.find((item) => item.id === id)?.label ?? id)] : [])],
         ready: operations.some(({ gap }) => gap === null),
     }
 }
@@ -119,6 +119,8 @@ function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading,
     const evidenceId = "release" in origin ? `detail:${origin.projectId}:${origin.release.id}` : `test:${origin.publicationId}`
     const subject = `${operation?.label ?? item.operation}${shown.length ? ` (${shown.map(({ label, value }) => `${label}: ${value}`).join(", ")})` : ""}${release ? ` · versão ${release.label}` : ""}`
     const measured = measuredWindow(reading, context)
+    // Dois fatos com o mesmo nome só se distinguem pelas faixas.
+    const ranges = item.kind === "distribution" && mixedLimits(reading.series).has(`${item.operation}|${item.metric}`) ? [`Há medições com outras faixas. Aqui, só as de faixas ${item.limits.join(", ")}.`] : []
     const make = (metric: FactMetric, value: number, unit: FactUnit, denominator: number | null, before: { value: number | null; denominator: number | null } | null, gaps: string[] = []): FactDraft => ({
         key: [evidenceId, query, options.id, metric, window.from, window.to].join("|"),
         metric,
@@ -138,7 +140,7 @@ function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading,
         sampling: reading.losses.sampling,
         approximate: false,
         source: "mongodb",
-        gaps: release && reference && before ? [...gaps, OBSERVATIONAL] : gaps,
+        gaps: [...gaps, ...ranges, ...(release && reference && before ? [OBSERVATIONAL] : [])],
         evidenceId,
         query,
         view: { tab: release ? "telemetria" : "geral", ...measured, releases: [], features: [], operations: [item.operation], tasks: [], epics: [], versions: null, kind: null },
@@ -184,10 +186,10 @@ export function factsFromTestOperations(reading: TestReading, context: TestFactC
 /** Os dois lados de uma dimensão comparável, com todo o resto igual. */
 export function factsFromTestComparison(reading: TestReading, context: TestFactContext, compareBy?: string): { facts: FactDraft[]; gaps: string[] } {
     const { items, gaps } = compareSeries(reading.series, compareBy ? reading.catalog.dimensions.filter(({ id }) => id === compareBy) : reading.catalog.dimensions)
-    const facts = items.flatMap(({ dimension, operation, metric, kind, unit, context: rest, a, b }) => {
+    const facts = items.flatMap(({ dimension, operation, metric, kind, unit, limits, context: rest, a, b }) => {
         const side = ({ value }: ComparisonSide) => ({ ...rest, [dimension.id]: value })
-        const item = { operation, metric, kind, unit, dimensions: side(b) } as Measurement
-        const id = JSON.stringify([operation, metric, kind, unit, dimension.id, a.value, b.value, Object.entries(rest).sort(([x], [y]) => (x < y ? -1 : 1)), a.stats.count, b.stats.count])
+        const item = { operation, metric, kind, unit, limits, dimensions: side(b) } as Measurement
+        const id = JSON.stringify([operation, metric, kind, unit, limits, dimension.id, a.value, b.value, Object.entries(rest).sort(([x], [y]) => (x < y ? -1 : 1)), a.stats.count, b.stats.count])
         return itemFacts(item, b.stats, reading, context, { usage: null, query: "compare", reference: { label: `${dimension.label}: ${optionLabel(reading.catalog.dimensions.find((known) => known.id === dimension.id) ?? {}, a.value)}`, stats: a.stats, sample: a.sample }, dimensions: side(b), id })
     })
     return { facts, gaps }

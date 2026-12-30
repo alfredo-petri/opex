@@ -43,30 +43,47 @@ export interface HoursReading {
     batches: BatchReceipt[]
     /** Os de dentro e, com `before`, os anteriores a ele. */
     seen: BatchReceipt[]
+    /** Lotes que cruzam uma ponta do trecho. */
     cut: number
+    /** Lotes do trecho que `accepts` recusou. */
+    refused: number
+    /** Lotes de uma hora que precisava ser refeita, com as medições já vencidas. */
+    expired: number
+}
+
+interface HoursOptions {
+    start: number
+    until: number
+    before: boolean
+    withSeries: boolean
+    /** Condição a mais para um lote inteiro dentro do trecho entrar na leitura. */
+    accepts?: (batch: BatchReceipt) => boolean
 }
 
 /**
  * Soma as horas guardadas entre `start` e `until`. Só entram os lotes com a janela inteira em `bounds`; a hora que ele corta é somada
- * de novo, lote a lote. Um lote cujas medições já venceram fica de fora, como os cortados.
+ * de novo, lote a lote. Um lote cujas medições já venceram fica de fora.
  */
-export async function readHours(source: HourSource, bounds: { from: number; to: number }, { start, until, before, withSeries }: { start: number; until: number; before: boolean; withSeries: boolean }): Promise<HoursReading> {
-    const found: HoursReading = { series: [], batches: [], seen: [], cut: 0 }
+export async function readHours(source: HourSource, bounds: { from: number; to: number }, { start, until, before, withSeries, accepts = () => true }: HoursOptions): Promise<HoursReading> {
+    const found: HoursReading = { series: [], batches: [], seen: [], cut: 0, refused: 0, expired: 0 }
     for (let at = Number(hourOf(new Date(start))); at < until; at += CHUNK_HOURS * HOUR) {
         for (const hour of await source.hours(new Date(at), new Date(Math.min(until, at + CHUNK_HOURS * HOUR)))) {
-            let inside = hour.batches.filter(({ from, to }) => Number(from) >= bounds.from && Number(to) <= bounds.to)
+            const whole = hour.batches.filter(({ from, to }) => Number(from) >= bounds.from && Number(to) <= bounds.to)
+            let inside = whole.filter(accepts)
+            found.refused += whole.length - inside.length
             if (withSeries && inside.length) {
                 if (inside.length === hour.batches.length) found.series = mergeSeries(found.series, hour.series ?? [])
                 else {
                     const kept = await source.batches(inside.map(({ id }) => id))
                     const ids = new Set(kept.map(({ batch }) => batch))
+                    found.expired += inside.filter(({ id }) => !ids.has(id)).length
                     inside = inside.filter(({ id }) => ids.has(id))
                     found.series = mergeSeries(found.series, ...kept.map(({ measurements }) => measurements))
                 }
             }
-            found.cut += hour.batches.filter((item) => !inside.includes(item) && Number(item.to) > bounds.from && Number(item.from) < bounds.to).length
+            found.cut += hour.batches.filter((item) => !whole.includes(item) && Number(item.to) > bounds.from && Number(item.from) < bounds.to).length
             found.batches.push(...inside)
-            found.seen.push(...(before ? hour.batches.filter(({ from }) => Number(from) < bounds.to) : inside))
+            found.seen.push(...(before ? hour.batches.filter(({ from }) => Number(from) < bounds.to) : whole))
         }
     }
     return found
@@ -92,7 +109,7 @@ export async function readPublication(publication: Publication, period: { from: 
                 .lean(),
         batches: (ids) => EpicTestTelemetryBatch.find({ publicationId, batch: { $in: ids } }).lean(),
     }
-    const { series, batches, seen, cut } = await readHours(source, bounds, { start: fromStart ? born : bounds.from, until, before: fromStart, withSeries })
+    const { series, batches, seen, cut, expired } = await readHours(source, bounds, { start: fromStart ? born : bounds.from, until, before: fromStart, withSeries })
     const last = Math.min(bounds.to, end ?? Number(now), Number(now))
     const first = Math.max(bounds.from, live)
     return {
@@ -102,6 +119,6 @@ export async function readPublication(publication: Publication, period: { from: 
         batches: batches.length,
         losses: lossesOf(batches, Number(now), fromStart ? born : null, seen, bounds.from),
         coverage: coverageOf(batches, first, collectionEnd(batches, last, SILENT_AFTER_MS)),
-        cut,
+        cut: cut + expired,
     }
 }

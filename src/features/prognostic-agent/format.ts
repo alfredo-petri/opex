@@ -1,6 +1,6 @@
 import { EMPTY_METRIC, formatMetricValue } from "@/components/metrics/format"
 import { formatCount, formatMoment, formatMs, formatRate } from "@/features/observability/format"
-import { DAY_MS, EVIDENCE_RETENTION_DAYS, HISTORY_RETENTION_DAYS, observabilityProjectPath } from "@/features/observability/constants"
+import { DAY_MS, EVIDENCE_RETENTION_DAYS, HISTORY_RETENTION_DAYS, observabilityProjectPath, VERSION_PARAM } from "@/features/observability/constants"
 import { TELEMETRY_RETENTION_DAYS } from "@/features/epics/telemetry/contract"
 import { HOURS_RETENTION_MS } from "@/features/production-telemetry/contract"
 import { formatValue } from "./logic/facts"
@@ -50,7 +50,7 @@ export function formatRunCost({ effectiveUsd, estimatedUsd }: RunCostDto): strin
 
 /** Painel da observabilidade com a mesma consulta que devolveu a medição. */
 export function factPath({ projectId, environment, layer, detail, view }: Pick<FactDto, "projectId" | "environment" | "layer" | "detail"> & { view: FactView }): string {
-    if (detail) return observabilityProjectPath(projectId, { aba: "telemetria", detalhe: detail.releaseId })
+    if (detail) return observabilityProjectPath(projectId, { aba: "telemetria", [VERSION_PARAM]: detail.releaseId })
     const lists = { versoes: view.releases, funcionalidades: view.features, operacoes: view.operations, tarefas: view.tasks, epicos: view.epics }
     return observabilityProjectPath(projectId, {
         aba: view.tab,

@@ -1,5 +1,7 @@
 import { detailOf, type DetailLimits } from "@/features/production-telemetry/detail"
 import { readRelease, releasesWithData } from "@/features/production-telemetry/server/read"
+import { findObservedProject } from "@/features/observability/server/registry"
+import { refreshDeploys } from "@/features/observability/server/releases"
 import { airReleases } from "@/features/production-telemetry/server/releases"
 import { DomainError } from "@/lib/api/route"
 import { ProductionTelemetrySource } from "@/lib/db/models/ProductionTelemetry"
@@ -25,6 +27,11 @@ interface Period {
 export const projectsOf = (deliveries: readonly DeliveryScopeDto[]): { id: string; name: string }[] => [...new Map(deliveries.flatMap(({ project }) => (project ? [[project.id, project] as const] : []))).values()]
 
 async function collectProject({ id, name }: { id: string; name: string }, period: Period, now: Date): Promise<{ project: DetailProjectDto; pairs: FactDraft[]; operations: FactDraft[] }> {
+    const configured = Boolean((await ProductionTelemetrySource.findById(id).lean())?.current)
+    if (!configured && (await releasesWithData(id, period, now)).length === 0) return { project: { id, name, state: "off", releases: [], omitted: 0, warning: null }, pairs: [], operations: [] }
+    // Uma troca de versão ainda não lida deixaria dados na versão errada.
+    const observed = await findObservedProject(id)
+    const warning = observed && (await refreshDeploys(observed, now))
     const found = await releasesWithData(id, period, now)
     const pairs: FactDraft[] = []
     const operations: FactDraft[] = []
@@ -38,8 +45,7 @@ async function collectProject({ id, name }: { id: string; name: string }, period
         pairs.push(...facts.pairs)
         operations.push(...facts.operations)
     }
-    const configured = releases.length > 0 || Boolean((await ProductionTelemetrySource.findById(id).lean())?.current)
-    return { project: { id, name, state: releases.length ? "data" : configured ? "empty" : "off", releases, omitted: Math.max(0, found.length - DETAIL_RELEASES) }, pairs, operations }
+    return { project: { id, name, state: releases.length ? "data" : configured ? "empty" : "off", releases, omitted: Math.max(0, found.length - DETAIL_RELEASES), warning }, pairs, operations }
 }
 
 /** Lê cada versão separada. A falha de um projeto vira lacuna. As comparações vêm antes das demais medições. */
@@ -55,7 +61,7 @@ export async function collectDetail(projects: readonly { id: string; name: strin
             operations.push(...read.operations)
         } catch (error) {
             log.warn({ ...errorForLog(error), project: project.id }, "[prognostic] dados detalhados não lidos")
-            found.push({ ...project, state: "failed", releases: [], omitted: 0 })
+            found.push({ ...project, state: "failed", releases: [], omitted: 0, warning: null })
         }
     }
     return { data: { projects: found, ready: found.some(({ releases }) => releases.some(({ ready }) => ready)) }, facts: [...pairs, ...operations] }

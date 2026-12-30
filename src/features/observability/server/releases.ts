@@ -8,6 +8,7 @@ import { ObservabilityDiff, ObservabilityProject, ObservabilityRelease, Observab
 import { TelemetryRelease, type ITelemetryRelease } from "@/lib/db/models/Telemetry"
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { DAY_MS, HISTORY_RETENTION_DAYS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
+import { formatMoment } from "../format"
 import { commitPair, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ReleaseSpan } from "../logic/releases"
 import type { DeliveriesState, DeliveryDto, ReleaseChangeDto, ReleaseDto } from "../types"
 import { isMissingWorkflow, readDeploys, readDeploysOf, readLiveDeploy, type DeploySource, type ProvenDeploy } from "./deploy-runs"
@@ -103,6 +104,27 @@ async function syncActions(project: ObservedProject, now: Date): Promise<boolean
 export async function syncDeployChoice(id: string, now = new Date()): Promise<void> {
     const project = await findObservedProject(id)
     if (project && (await syncActions(project, now))) await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: id, part: "releases" })
+}
+
+const FRESH_MS = 60_000
+
+/**
+ * Confere os deploys antes de uma leitura que depende deles. Devolve o que impede confiar no histórico até agora, ou `null`. O GitHub
+ * fora do ar não é erro: vale o que já se sabe.
+ */
+export async function refreshDeploys(project: ObservedProject, now: Date): Promise<string | null> {
+    let changed = await saveReleases(await deployedReleases(project), now)
+    const read = () => ObservabilityState.findById(stateId(project.id)).lean<IObservabilityState | null>()
+    let warning: string | null = null
+    if (deploySourceOf(project)) {
+        const known = await read()
+        if (!known?.deploysReadAt || Number(now) - Number(known.deploysReadAt) > FRESH_MS || known.deploys?.state === "unavailable") changed = (await syncActions(project, now)) || changed
+        const state = await read()
+        if (state?.deploys?.state === "missing") warning = state.deploys.message
+        else if (state?.deploys?.state === "unavailable") warning = `${state.deploysReadAt ? `Os deploys foram conferidos no GitHub até ${formatMoment(new Date(state.deploysReadAt).toISOString())}` : "Os deploys ainda não foram conferidos no GitHub"}: uma troca de versão mais recente pode não estar considerada.`
+    }
+    if (changed) await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: project.id, part: "releases" })
+    return warning
 }
 
 /** Grava as versões sem duplicar: a mesma, publicada pelo Opex e pelo GitHub, é uma só. Devolve se algo mudou. */

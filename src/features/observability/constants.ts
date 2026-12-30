@@ -101,4 +101,6 @@ export const LAYER_LABELS = { operation: "Ações do produto", request: "Chamada
 
 /** Parâmetro com a operação aberta em detalhe e o de volta na página da tarefa. */
 export const DETAIL_PARAM = "detalhe"
+/** Versão aberta na aba Telemetria. */
+export const VERSION_PARAM = "versao"
 export const RETURN_PARAM = "voltar"

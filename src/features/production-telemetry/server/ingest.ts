@@ -30,7 +30,7 @@ const countBatch = (project: string, now: Date) =>
 async function openRelease(project: string, release: AirRelease, now: Date): Promise<void> {
     await ProductionTelemetryRelease.updateOne(
         { _id: releaseKey(project, release.id) },
-        { $setOnInsert: { project, releaseId: release.id, commit: release.commit, catalog: { operations: [], dimensions: [] }, catalogRevision: 0, accepted: 0, duplicated: 0, refused: {}, firstReceivedAt: now, lastReceivedAt: null }, $max: { expiresAt: new Date(Number(now) + HOURS_RETENTION_MS) } },
+        { $setOnInsert: { project, releaseId: release.id, commit: release.commit, catalog: { operations: [], dimensions: [] }, catalogRevision: 0, duplicated: 0, refused: {}, firstReceivedAt: now }, $max: { expiresAt: new Date(Number(now) + HOURS_RETENTION_MS) } },
         { upsert: true },
     )
 }
@@ -85,6 +85,19 @@ async function recordRefusal(project: string, refusal: BatchRefused, { commit, r
     await notifyReception(project, now)
 }
 
+/** O lote já está gravado: uma falha aqui não pode fazer o emissor reenviá-lo. Os aceitos são contados pelos próprios recibos. */
+async function settle(project: string, release: AirRelease, status: AcceptedBatch["status"], commit: string): Promise<void> {
+    const repeated = { $inc: { duplicated: 1 } }
+    try {
+        await Promise.all([
+            ...(status === "duplicate" ? [ProductionTelemetrySource.updateOne({ _id: project }, repeated), ProductionTelemetryRelease.updateOne({ _id: releaseKey(project, release.id) }, repeated)] : []),
+            ProductionTelemetrySource.updateOne({ _id: project, "unproven.commit": commit }, { $set: { unproven: null } }),
+        ])
+    } catch (error) {
+        log.warn({ reason: error instanceof Error ? error.name : "unknown" }, "[production-telemetry] Situação não atualizada")
+    }
+}
+
 async function receive(req: Request, sender: Sender, progress: Progress, now: Date): Promise<AcceptedBatch> {
     const projectId = sender.source._id
     const project = await findObservedProject(projectId)
@@ -100,12 +113,7 @@ async function receive(req: Request, sender: Sender, progress: Progress, now: Da
     await openRelease(projectId, release, now)
     const receipt: BatchReceipt = { id: batch.batch, hash: hashOfBatch(batch), emitter: batch.emitter, sequence: batch.sequence, from, to, at: now, received: batch.collection.received, discarded: batch.collection.discarded, sampling: batch.collection.sampling }
     const { status, at } = await store(sender, release.id, batch, hour, receipt)
-    const counted = { $set: { lastReceivedAt: now }, $inc: { [status === "accepted" ? "accepted" : "duplicated"]: 1 } }
-    await Promise.all([
-        ProductionTelemetrySource.updateOne({ _id: projectId }, counted),
-        ProductionTelemetryRelease.updateOne({ _id: releaseKey(projectId, release.id) }, counted),
-        ProductionTelemetrySource.updateOne({ _id: projectId, "unproven.commit": commit }, { $set: { unproven: null } }),
-    ])
+    await settle(projectId, release, status, commit)
     runAfterResponse("production-telemetry-received", () => notifyReception(projectId, now))
     return { status, batch: batch.batch, receivedAt: at.toISOString() }
 }

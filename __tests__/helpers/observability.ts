@@ -238,9 +238,12 @@ export const github = {
   size: 0,
   failure: null as Error | null,
   calls: 0,
+  /** Responde às rotas do GitHub Actions. */
+  actions: null as ((path: string) => unknown) | null,
   async get(path: string): Promise<unknown> {
     github.calls++
     if (github.failure) throw github.failure
+    if (path.includes('/actions/') && github.actions) return github.actions(path)
     const main = Array.from({ length: github.size }, (_, index) => sha(index + 1))
     const indexOf = (commit: string) => main.findIndex((item) => item.startsWith(commit) || commit.startsWith(item))
     const compare = /\/compare\/(\w+)\.\.\.(\w+)/.exec(path)
@@ -259,7 +262,7 @@ export function resetObservability(): void {
   for (const model of Object.values(db)) model.docs.length = 0
   db.projects.docs.push(...seededProjects())
   prometheus.reset()
-  Object.assign(github, { size: 0, failure: null, calls: 0 })
+  Object.assign(github, { size: 0, failure: null, calls: 0, actions: null })
   Object.assign(umami, { failure: null, sites: [OPEX_WEBSITE], visits: null })
   // Gravação do SDK em dia. O teste que precisa de atraso usa `confirmFlush`.
   for (const environment of ['production', 'preview', 'development']) confirmFlush(Infinity, environment)

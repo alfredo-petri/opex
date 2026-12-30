@@ -61,6 +61,8 @@ export interface PairDto {
     label: string
     metric: string
     unit: Unit
+    /** Faixas iguais nos dois lados. */
+    limits: number[]
     dimension: string
     /** Condições iguais nos dois lados. */
     context: NamedValue[]
@@ -71,6 +73,7 @@ export interface MissingPairDto {
     operation: string
     label: string
     metric: string
+    limits: number[]
     dimension: string
     context: NamedValue[]
     /** Quantas medições cada lado já tem; são precisas `need`. */

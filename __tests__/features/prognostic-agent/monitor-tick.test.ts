@@ -23,6 +23,7 @@ vi.mock("@/lib/db", () => ({ dbConnect: vi.fn(async () => undefined), recordAudi
 vi.mock("@/lib/pusher/channels", () => ({ publishAppEvent: mocks.publish }))
 vi.mock("@/lib/db/models/Prognostic", async () => (await import("../../helpers/prognostic")).prognosticModels())
 vi.mock("@/lib/db/models/PrognosticMonitor", async () => (await import("../../helpers/prognostic")).monitorModels())
+vi.mock("@/lib/db/models/ProductionTelemetry", async () => (await import("../../helpers/production-telemetry")).productionModels())
 vi.mock("@/lib/db/models/DevTask", async () => ({ DevTask: (await import("../../helpers/memory-model")).memoryModel() }))
 vi.mock("@/lib/db/models/Epic", async () => {
     const { memoryModel } = await import("../../helpers/memory-model")
