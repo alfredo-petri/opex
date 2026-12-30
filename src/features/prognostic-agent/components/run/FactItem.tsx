@@ -13,7 +13,7 @@ const outOf = (denominator: number | null) => (denominator === null ? "" : ` em 
 
 /** Uma medição usada na análise. O link repete a consulta na observabilidade; `expired` = o original já não está inteiro lá. */
 export function FactItem({ fact, code, expired }: { fact: FactDto; code?: string; expired?: "partial" | "full" }) {
-    const { id, label, value, unit, denominator, reference, verdict, window, coverage, sampling, approximate, gaps, test } = fact
+    const { id, label, value, unit, denominator, reference, verdict, window, coverage, sampling, approximate, gaps, test, detail } = fact
     const withReturn = useWithReturn()
     return (
         <div className="space-y-1 py-2.5 text-sm">
@@ -49,7 +49,7 @@ export function FactItem({ fact, code, expired }: { fact: FactDto; code?: string
                 )}
             </p>
             <p className="break-words text-xs text-muted-foreground">
-                {[code ?? "Nível do épico", formatExactWindow(window), COVERAGE_LABELS[coverage.state], sampling !== null && sampling < 1 ? `amostra de ${Math.round(sampling * 100)}%` : null, expired === "full" ? "original expirado: cópia guardada na análise" : null, expired === "partial" ? "original expirado em parte: cópia guardada na análise" : null].filter(Boolean).join(" · ")}
+                {[code ?? "Nível do épico", detail ? `versão ${detail.releaseLabel}` : null, formatExactWindow(window), COVERAGE_LABELS[coverage.state], sampling !== null && sampling < 1 ? `amostra de ${Math.round(sampling * 100)}%` : null, expired === "full" ? "original expirado: cópia guardada na análise" : null, expired === "partial" ? "original expirado em parte: cópia guardada na análise" : null].filter(Boolean).join(" · ")}
             </p>
             {gaps.map((gap) => (
                 <p key={gap} className="text-xs text-(--chart-negative-3)">

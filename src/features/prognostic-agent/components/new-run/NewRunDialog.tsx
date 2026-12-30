@@ -10,10 +10,11 @@ import { useNewRun, type NewRunOptions } from "../../hooks/useNewRun"
 import { EngineStep } from "./EngineStep"
 import { LinksStep } from "./LinksStep"
 import { PeriodStep } from "./PeriodStep"
+import { ProductionDataStep } from "./ProductionDataStep"
 import { ScopeStep } from "./ScopeStep"
 import { TestDataStep } from "./TestDataStep"
 
-const STEPS = { production: [ScopeStep, PeriodStep, LinksStep, EngineStep], test: [ScopeStep, PeriodStep, TestDataStep, EngineStep] }
+const STEPS = { production: [ScopeStep, PeriodStep, LinksStep, ProductionDataStep, EngineStep], test: [ScopeStep, PeriodStep, TestDataStep, EngineStep] }
 
 interface NewRunDialogProps extends NewRunOptions {
     open: boolean

@@ -1,6 +1,7 @@
 import valid from '../fixtures/production-telemetry/v1/valid.json'
 import { memoryModel, type Doc, type MemoryModel } from './memory-model'
 import { db, github, MINUTE } from './observability'
+import { lightDuration } from './production-detail'
 
 /** Telemetria de produção (OPE-294): coleções em memória com os índices únicos, deploys do GitHub Actions e lotes de exemplo. */
 
@@ -102,18 +103,4 @@ export function batchAt(from: number, change?: (copy: Json) => void): Json {
   return copy
 }
 
-/** Medição de tempo da etapa de luz, com todas as amostras na segunda faixa. */
-export const duration = (engine: string, count: number, change: Json = {}): Json => ({
-  operation: 'campaigns.table.compose.light',
-  metric: 'duration',
-  kind: 'distribution',
-  unit: 'ms',
-  dimensions: { engine, gesture: 'pan', complexity: 'high' },
-  count,
-  sum: count * 7,
-  min: 5,
-  max: 8,
-  limits: [4, 8, 16],
-  buckets: [0, count, 0, 0],
-  ...change,
-})
+export const duration = (engine: string, count: number, change: Json = {}): Json => lightDuration(engine, count, change)

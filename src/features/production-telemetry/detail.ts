@@ -113,10 +113,11 @@ export function detailOf(reading: ReleaseReading, limits: DetailLimits = SCREEN_
             const side = ({ value, sample, stats }: typeof a) => ({ value: optionLabel(dimensionOf(dimension.id), value), sample, average: stats.value, p50: stats.p50, p95: stats.p95 })
             return { operation, label: operationLabel(catalog, operation), metric, unit, limits, dimension: dimension.label, context: namedValues(catalog, context), sides: [side(a), side(b)] }
         }),
-        missing: missingPairs(series, catalog.dimensions, limits.missing).map(({ dimension, operation, metric, limits, context, sides }) => ({
+        missing: missingPairs(series, catalog.dimensions, limits.missing).map(({ dimension, operation, metric, unit, limits, context, sides }) => ({
             operation,
             label: operationLabel(catalog, operation),
             metric,
+            unit,
             limits,
             dimension: dimension.label,
             context: namedValues(catalog, context),

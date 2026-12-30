@@ -1,31 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import valid from '../../fixtures/production-telemetry/v1/valid.json'
-import { duration, type Json } from '../../helpers/production-telemetry'
-import type { Measurement } from '@/features/epics/telemetry/contract'
+import { lightDuration as duration, releaseDetail as detail } from '../../helpers/production-detail'
+import type { Json } from '../../helpers/production-telemetry'
 import { compareSeries } from '@/features/epics/telemetry/compare'
-import { EMPTY_CATALOG, extendCatalog, lossesOf, type BatchReceipt } from '@/features/epics/telemetry/merge'
-import { parseProductionBatch } from '@/features/production-telemetry/contract'
-import { detailOf, type ReleaseReading } from '@/features/production-telemetry/detail'
 import { factsOfRelease } from '@/features/prognostic-agent/logic/detail-facts'
 
 /** Comparações entre lados na mesma versão (OPE-294): mesma etapa, faixas e condições, com 30 medições de cada lado. */
-
-const detail = (...measurements: Json[]) => {
-  const batch = parseProductionBatch({ ...valid, measurements })
-  const reading: ReleaseReading = {
-    release: { id: 'v1', label: 'c1bb1fa' },
-    period: { from: '2026-12-29T18:00:00.000Z', to: '2026-12-29T19:00:00.000Z' },
-    series: batch.measurements as Measurement[],
-    catalog: extendCatalog(EMPTY_CATALOG, batch)!,
-    batches: [{} as BatchReceipt],
-    losses: lossesOf([], 0),
-    coverage: { ratio: 1, holes: [] },
-    cut: 0,
-    offAir: 0,
-    expired: 0,
-  }
-  return { reading, ...detailOf(reading) }
-}
 
 it('compara com 30 medições de cada lado e mostra as duas amostras', () => {
   const { pairs, missing, ready } = detail(duration('classic', 30), duration('rust', 210))

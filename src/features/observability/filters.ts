@@ -1,5 +1,5 @@
 import { urlFilterCodecs, type UrlFilterCodec, type UrlFilterSchema } from "@/hooks/useUrlFilters"
-import { OBSERVABILITY_ENVIRONMENTS, OBSERVABILITY_PERIODS, OBSERVABILITY_TABS, type ObservabilityTab, type ObservabilityEnvironment, type ObservabilityPeriod } from "./constants"
+import { OBSERVABILITY_ENVIRONMENTS, OBSERVABILITY_PERIODS, OBSERVABILITY_TABS, VERSION_PARAM, type ObservabilityTab, type ObservabilityEnvironment, type ObservabilityPeriod } from "./constants"
 import type { MetricLayer } from "./metric-types"
 import type { ObservabilityReadInput } from "./schemas"
 
@@ -44,9 +44,11 @@ export interface ViewState {
     tipo: "todas" | "error" | "slow"
     ordem: OperationOrder
     pagina: string
+    /** Versão aberta na aba Telemetria. */
+    versao: string
 }
 
-export const DEFAULT_VIEW: ViewState = { camada: "", comparar: "periodo", a: "", b: "", tipo: "todas", ordem: "uso", pagina: "1" }
+export const DEFAULT_VIEW: ViewState = { camada: "", comparar: "periodo", a: "", b: "", tipo: "todas", ordem: "uso", pagina: "1", versao: "" }
 
 export const VIEW_SCHEMA: UrlFilterSchema<ViewState> = {
     camada: urlFilterCodecs.string(["", "operation", "request"]),
@@ -56,6 +58,7 @@ export const VIEW_SCHEMA: UrlFilterSchema<ViewState> = {
     tipo: urlFilterCodecs.string(["todas", "error", "slow"]),
     ordem: urlFilterCodecs.string(["uso", "erro", "tempo"]),
     pagina: { parse: (raw, fallback) => (raw && /^[1-9]\d{0,2}$/.test(raw) ? raw : fallback), serialize: (value) => value },
+    [VERSION_PARAM]: urlFilterCodecs.string(),
 }
 
 /** Tudo o que a página do projeto guarda na URL. Um estado só: trocar o filtro e a página na mesma ação não perde nenhum. */

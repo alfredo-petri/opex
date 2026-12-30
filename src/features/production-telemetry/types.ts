@@ -73,6 +73,7 @@ export interface MissingPairDto {
     operation: string
     label: string
     metric: string
+    unit: Unit
     limits: number[]
     dimension: string
     context: NamedValue[]

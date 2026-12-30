@@ -5,6 +5,7 @@ import { AnimatePresence } from "framer-motion"
 import { Activity, Archive } from "lucide-react"
 import { FormNotice } from "@/components/form-page/FormNotice"
 import { AgentPageFrame } from "@/components/list/AgentPageFrame"
+import { TelemetryTab } from "@/features/production-telemetry/components/TelemetryTab"
 import { useUrlFilters } from "@/hooks/useUrlFilters"
 import { OBSERVABILITY_PATH, OBSERVABILITY_TABS, TAB_LABELS, type ObservabilityTab } from "../constants"
 import { formatMoment } from "../format"
@@ -22,7 +23,7 @@ import { useProjectActions } from "./ProjectActions"
 import { ProjectFiltersBar } from "./ProjectFiltersBar"
 import type { ProjectTabProps } from "./tab"
 
-const TABS: Record<ObservabilityTab, ComponentType<ProjectTabProps>> = { geral: OverviewTab, operacoes: OperationsTab, comparar: CompareTab, evidencias: EvidenceTab, associacoes: AssociationsTab }
+const TABS: Record<ObservabilityTab, ComponentType<ProjectTabProps>> = { geral: OverviewTab, operacoes: OperationsTab, comparar: CompareTab, evidencias: EvidenceTab, associacoes: AssociationsTab, telemetria: TelemetryTab }
 const TAB_OPTIONS = OBSERVABILITY_TABS.map((value) => ({ value, label: TAB_LABELS[value] }))
 
 /** `/observabilidade/[projeto]`: abas, filtros e detalhe, todos na URL. */
@@ -65,7 +66,8 @@ export function ProjectPage({ project, name: initialName, archivedAt: initialArc
                 tabs={TAB_OPTIONS}
                 tab={state.aba}
                 onTabChange={(aba) => restart({ aba: aba as ObservabilityTab })}
-                filters={<ProjectFiltersBar filters={state} options={options} onChange={restart} onClear={() => restart(DEFAULT_PROJECT_FILTERS)} />}
+                // A telemetria detalhada é lida por versão: os filtros da página não se aplicam a ela.
+                filters={state.aba !== "telemetria" && <ProjectFiltersBar filters={state} options={options} onChange={restart} onClear={() => restart(DEFAULT_PROJECT_FILTERS)} />}
             >
                 <Tab project={project} archived={archived} environment={state.ambiente} filters={filters} filtering={hasFilters(state)} view={state} onView={patch} options={options} onOpen={open} onRange={range} />
             </AgentPageFrame>
