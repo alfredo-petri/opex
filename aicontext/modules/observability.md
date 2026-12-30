@@ -117,7 +117,7 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
   contagem não cresceu sem ela. As faixas trazem o próprio total e
   entram sempre. Quando a contagem, a duração ou as falhas mudam numa releitura, a operação fica com `partial` (`durations` e/ou
   `outcomes`, uma marca por série) até a hora expirar, e a consulta traz uma
-  lacuna `coverage` com o nome dela. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
+  lacuna `coverage` por métrica afetada (duração média ou taxa de erro) com o nome dela. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
   também não a divide: o que aconteceu entre as duas coletas que cercam o corte sumiria dos dois trechos, e a extrapolação do `increase`
   esconde essa perda.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.

@@ -92,6 +92,10 @@ export async function unsavedStretches(environment: ObservabilityEnvironment, wi
     return { stretches, gaps }
 }
 
+type PartialSeries = NonNullable<IObservabilityRow["partial"]>[number]
+/** O que cada série incompleta afeta na consulta. */
+const PARTIAL_METRICS: Record<PartialSeries, string> = { durations: "Duração média", outcomes: "Taxa de erro" }
+
 /**
  * Medições de um projeto no período. O histórico vale até `consolidatedUntil` e o Prometheus só depois dele: a mesma hora
  * nunca vem das duas fontes, mesmo que a rotina avance durante a leitura.
@@ -136,12 +140,12 @@ export async function readMeasurements(project: ObservedProject, environment: Ob
     // Um trecho que passa do fim do período traria medições de depois dele.
     const segments = [...stored, ...(live?.segments ?? [])].filter(({ startAt, endAt }) => startAt >= window.from && endAt <= window.to)
     const missing = new Set<string>()
-    const partial = new Set<string>()
+    const partial: Record<PartialSeries, Set<string>> = { durations: new Set(), outcomes: new Set() }
     for (const { startAt, endAt, releaseId, coverage, missing: absent, rows } of segments) {
         result.segments.push({ startAt, endAt, ratio: coverage, missing: absent.length > 0 })
         for (const metric of absent) missing.add(metric)
-        for (const { partial: unproven, ...row } of rows) {
-            if (unproven) partial.add(project.describe(row.operation).label)
+        for (const { partial: unproven = [], ...row } of rows) {
+            for (const series of unproven) partial[series].add(project.describe(row.operation).label)
             result.rows.push({ at: startAt, releaseId, row: hydrate(project, row) })
         }
         if (rows.length > 0) result.approximate = true
@@ -155,7 +159,10 @@ export async function readMeasurements(project: ObservedProject, environment: Ob
     if (changes.length > 0) result.gaps.push({ kind: "mapping", message: `As métricas deste projeto foram escolhidas de outra forma a partir de ${changes.map((at) => hourFormat.format(at)).join(" e ")}. As horas anteriores ficam como eram: os números de antes e de depois podem não ser comparáveis.` })
     for (const pause of pausesIn(project.pauses, window)) result.gaps.push({ kind: "archived", message: `O projeto esteve arquivado de ${hourFormat.format(pause.from)} a ${hourFormat.format(pause.to)}: nada foi medido nesse trecho.` })
     if (missing.size > 0) result.gaps.push({ kind: "coverage", message: `O alvo respondeu, mas sem ${[...missing].join(", ")} em parte do período: não dá para afirmar que não houve uso.` })
-    if (partial.size > 0) result.gaps.push({ kind: "coverage", message: `Duração e taxa de erro parciais em ${[...partial].slice(0, 5).join(", ")}${partial.size > 5 ? ` e mais ${partial.size - 5}` : ""}: em parte do período, não há como comprovar que elas cobrem todas as medições contadas.` })
+    for (const [series, metric] of Object.entries(PARTIAL_METRICS) as [PartialSeries, string][]) {
+        const names = [...partial[series]]
+        if (names.length > 0) result.gaps.push({ kind: "coverage", message: `${metric} parcial em ${names.slice(0, 5).join(", ")}${names.length > 5 ? ` e mais ${names.length - 5}` : ""}: em parte do período, não há como comprovar que ela cobre todas as medições contadas.` })
+    }
     result.prometheus = { state: live?.error ? (stored.length > 0 ? "partial" : "unavailable") : "ok", message: live?.error ?? null }
     if (live?.error) result.gaps.push({ kind: "source", message: `Sem o trecho mais recente: ${live.error}.` })
     if (live?.skipped) result.gaps.push({ kind: "coverage", message: "A consolidação está atrasada: parte do período recente ainda não aparece. Rode a rotina em Integrações › Crons." })

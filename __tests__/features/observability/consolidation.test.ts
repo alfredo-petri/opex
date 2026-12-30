@@ -199,6 +199,8 @@ describe('consolidação', () => {
       expect(await read()).toEqual(after)
     })
 
+    const partialIn = (gaps: { message: string }[]) => ['Duração média', 'Taxa de erro'].filter((metric) => gaps.some(({ message }) => message.startsWith(`${metric} parcial em`)))
+
     describe('a contagem se recupera antes das durações e das falhas', () => {
       const [hour, id] = [NOW - 2 * HOUR, 'engramind']
       const setup = () => {
@@ -215,7 +217,7 @@ describe('consolidação', () => {
           await runObservabilityRollup(at(NOW))
           const { data, gaps } = await operationsOf(id)
           const { count, averageMs, errorRate } = data.items.find(({ operation }) => operation === `${group.id}.busca`)!
-          return { count, averageMs, errorRate, partial: gaps.some(({ message }) => message.includes('Duração e taxa de erro parciais')) }
+          return { count, averageMs, errorRate, partial: partialIn(gaps) }
         }
         return { add, late, read, total: group.total.metric as string, sum: group.durationSum as string }
       }
@@ -223,8 +225,8 @@ describe('consolidação', () => {
       it('valem a duração e as falhas da amostra anterior, com aviso, mesmo quando todas as séries crescem', async () => {
         const { late, read, total, sum } = setup()
         late(total, sum, 'falhas_total')
-        expect(await read()).toEqual({ count: 60, averageMs: 200, errorRate: 0.1, partial: false })
-        const kept = { count: 120, averageMs: 200, errorRate: 0.1, partial: true }
+        expect(await read()).toEqual({ count: 60, averageMs: 200, errorRate: 0.1, partial: [] })
+        const kept = { count: 120, averageMs: 200, errorRate: 0.1, partial: ['Duração média', 'Taxa de erro'] }
         for (const metrics of [[sum, 'falhas_total'], [sum, 'falhas_total'], [sum], [], []]) {
           late(...metrics)
           expect(await read()).toEqual(kept)
@@ -238,15 +240,15 @@ describe('consolidação', () => {
         // Tudo no mesmo instante da primeira amostra: 60 chamadas a mais, 1 s a mais e nenhuma falha nova.
         add(total, 10, 60)
         add(sum, 10, 1)
-        expect(await read()).toEqual({ count: 120, averageMs: 200, errorRate: 0.1, partial: true })
+        expect(await read()).toEqual({ count: 120, averageMs: 200, errorRate: 0.1, partial: ['Duração média', 'Taxa de erro'] })
       })
 
       it('com a mesma contagem, a duração que cresce entra com aviso', async () => {
         const { late, read, sum } = setup()
         late(sum)
-        expect(await read()).toEqual({ count: 120, averageMs: 100, errorRate: 0.2, partial: false })
+        expect(await read()).toEqual({ count: 120, averageMs: 100, errorRate: 0.2, partial: [] })
         late()
-        for (let run = 0; run < 2; run++) expect(await read()).toEqual({ count: 120, averageMs: 300, errorRate: 0.2, partial: true })
+        for (let run = 0; run < 2; run++) expect(await read()).toEqual({ count: 120, averageMs: 300, errorRate: 0.2, partial: ['Duração média'] })
       })
     })
 
@@ -272,14 +274,15 @@ describe('consolidação', () => {
       const add = (metric: string, value: number) => prometheus.add(id, metric, { [group.operationLabel]: 'busca' }, hour + 10 * MINUTE, value)
       add(group.total.metric, 60)
       await runObservabilityRollup(at(NOW))
-      expect((await operationsOf(id)).gaps.some(({ message }) => message.includes('Duração e taxa de erro parciais'))).toBe(false)
+      expect(partialIn((await operationsOf(id)).gaps)).toEqual([])
       add(group.total.metric, 60)
       for (const seconds of [0, 12, 0]) {
         if (seconds > 0) add(group.durationSum, seconds)
         await runObservabilityRollup(at(NOW))
         const { data, gaps } = await operationsOf(id)
         expect(data.items.find(({ operation }) => operation === `${group.id}.busca`)).toMatchObject({ count: 120, averageMs: null })
-        expect(gaps.some(({ message }) => message.includes('Duração e taxa de erro parciais'))).toBe(true)
+        // Os resultados vêm da própria contagem: a taxa de erro não é afetada.
+        expect(partialIn(gaps)).toEqual(['Duração média'])
       }
     })
 
