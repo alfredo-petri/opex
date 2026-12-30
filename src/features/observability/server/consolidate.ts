@@ -10,7 +10,7 @@ import { publishAppEvent } from "@/lib/pusher/channels"
 import { CLOSE_GRACE_MS, DAY_MS, HISTORY_RETENTION_DAYS, HOUR_MS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, PROMETHEUS_RETENTION_DAYS, type ObservabilityEnvironment, type ObservabilityPart } from "../constants"
 import { withoutPauses } from "../logic/mapping"
 import { releaseOver, type ReleaseSpan } from "../logic/releases"
-import { OTHER_FEATURE } from "../metric-types"
+import { OTHER_FEATURE, SDK_GROUP } from "../metric-types"
 import { hourSegments } from "./hour-segments"
 import { collectSegments, observabilityReader, withPrometheusSlot, type CollectedSegment } from "./prometheus-source"
 import { listObservedProjects, ObservedProject } from "./registry"
@@ -70,28 +70,40 @@ const keepsHour = (saved: IObservabilityHour["segments"], next: readonly Collect
  * recuperar antes ou depois da contagem. Quando a contagem cresce, valem as da amostra anterior, com o denominador dela, e o que passa
  * conta só no uso. Sempre que elas ou a contagem mudam, a operação fica marcada como parcial. As faixas trazem o próprio total.
  */
-function mergeRow(saved: IObservabilityRow, next: IObservabilityRow, separateFailures: boolean): IObservabilityRow {
+function mergeRow(saved: IObservabilityRow, next: IObservabilityRow, group: SeparateSeries): IObservabilityRow {
     const sameCount = same(saved.count, next.count)
-    // Primeira amostra de uma série que faltava: só vale se a contagem nunca passou à frente dela.
-    const first = sameCount && !saved.partial
     const [before, after] = [measuresOf(saved), measuresOf(next)]
     const changed = (matches: (name: string) => boolean) => [...new Set([...Object.keys(before), ...Object.keys(after)])].some((name) => matches(name) && !same(before[name] ?? 0, after[name] ?? 0))
-    const { timed, totalMs } = (saved.timed > 0 ? same(saved.timed, next.timed) : first) ? next : saved
+    const behind = (series: "durations" | "outcomes") => saved.partial?.includes(series) ?? false
+    // A primeira amostra de uma série que faltava só vale se a contagem nunca passou à frente dela.
+    const { timed, totalMs } = (saved.timed > 0 ? same(saved.timed, next.timed) : sameCount && !behind("durations")) ? next : saved
     // Com o resultado na própria contagem, os dois vêm da mesma série e andam juntos.
-    const { ok, cancelled, errors } = !separateFailures || (before.classified === 0 ? first : sameCount && same(before.classified, saved.count)) ? next : saved
-    const unproven =
-        ((saved.timed > 0 || next.timed > 0) && (!sameCount || changed((name) => name === "timed" || name === "totalMs"))) ||
-        (separateFailures && (!sameCount || changed((name) => name === "classified" || name === "cancelled" || name.startsWith("error|"))))
-    return { ...next, timed, totalMs, ok, cancelled, errors, ...(saved.partial || unproven ? { partial: true } : {}) }
+    const { ok, cancelled, errors } = !group.failures || (sameCount && (before.classified === 0 ? !behind("outcomes") : same(before.classified, saved.count))) ? next : saved
+    const partial: NonNullable<IObservabilityRow["partial"]> = []
+    if (behind("durations") || (group.durations && (!sameCount || changed((name) => name === "timed" || name === "totalMs")))) partial.push("durations")
+    if (behind("outcomes") || (group.failures && (!sameCount || changed((name) => name === "classified" || name === "cancelled" || name.startsWith("error|"))))) partial.push("outcomes")
+    return { ...next, timed, totalMs, ok, cancelled, errors, ...(partial.length > 0 ? { partial } : {}) }
+}
+
+/** O que o grupo de métricas lê fora da contagem, mesmo que a série ainda não tenha aparecido. */
+interface SeparateSeries {
+    durations: boolean
+    failures: boolean
+}
+
+function separateSeries(observed: ObservedProject, at: number, operation: string): SeparateSeries {
+    const id = operation.slice(0, operation.indexOf("."))
+    if (id === SDK_GROUP) return { durations: true, failures: false }
+    const group = observed.mappingAt(at)?.groups.find((item) => item.id === id)
+    return { durations: Boolean(group?.histogram || group?.durationSum), failures: Boolean(group?.failures) }
 }
 
 const rowIn = (rows: readonly IObservabilityRow[], { layer, operation }: IObservabilityRow) => rows.find((row) => row.layer === layer && row.operation === operation)
 
 function mergeSegment(observed: ObservedProject, before: readonly IObservabilityRow[], segment: CollectedSegment): CollectedSegment {
-    const separate = (observed.mappingAt(segment.startAt)?.groups ?? []).filter(({ failures }) => failures).map(({ id }) => `${id}.`)
     const rows = segment.rows.map((row) => {
         const saved = rowIn(before, row)
-        return saved ? mergeRow(saved, row, separate.some((prefix) => row.operation.startsWith(prefix))) : row
+        return saved ? mergeRow(saved, row, separateSeries(observed, segment.startAt, row.operation)) : row
     })
     return { ...segment, rows }
 }

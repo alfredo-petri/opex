@@ -250,15 +250,32 @@ describe('consolidação', () => {
       })
     })
 
+    it.each([['a duração', 0], ['as falhas', 1]])('com a contagem estável, %s primeiro não impede a outra série', async (_name, first) => {
+      const [hour, id] = [NOW - 2 * HOUR, 'engramind']
+      const group = projectDoc(id).mappings[0].groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+      group.failures = { metric: 'falhas_total', outcomeLabel: null, outcomes: [], outcome: 'unknown' }
+      const add = (metric: string, value: number) => prometheus.add(id, metric, { [group.operationLabel]: 'busca' }, hour + 10 * MINUTE, value)
+      const late = [[group.durationSum, 36], ['falhas_total', 24]] as [string, number][]
+      add(group.total.metric, 120)
+      await runObservabilityRollup(at(NOW))
+      for (const index of [first, 1 - first]) {
+        add(...late[index]!)
+        await runObservabilityRollup(at(NOW))
+      }
+      expect((await operationsOf(id)).data.items.find(({ operation }) => operation === `${group.id}.busca`)).toMatchObject({ count: 120, averageMs: 300, errorRate: 0.2 })
+    })
+
     it('sem duração na primeira leitura, a que chega depois de a contagem crescer não é aceita', async () => {
       const [hour, id] = [NOW - 2 * HOUR, 'engramind']
       const group = projectDoc(id).mappings[0].groups.find(({ durationSum }: { durationSum: string | null }) => durationSum)
+      group.failures = null
       const add = (metric: string, value: number) => prometheus.add(id, metric, { [group.operationLabel]: 'busca' }, hour + 10 * MINUTE, value)
       add(group.total.metric, 60)
       await runObservabilityRollup(at(NOW))
+      expect((await operationsOf(id)).gaps.some(({ message }) => message.includes('Duração e taxa de erro parciais'))).toBe(false)
       add(group.total.metric, 60)
-      add(group.durationSum, 12)
-      for (let run = 0; run < 2; run++) {
+      for (const seconds of [0, 12, 0]) {
+        if (seconds > 0) add(group.durationSum, seconds)
         await runObservabilityRollup(at(NOW))
         const { data, gaps } = await operationsOf(id)
         expect(data.items.find(({ operation }) => operation === `${group.id}.busca`)).toMatchObject({ count: 120, averageMs: null })

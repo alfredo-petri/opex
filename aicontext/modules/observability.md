@@ -113,8 +113,10 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
 - **Hora já medida**: uma leitura nova só a substitui se tiver os mesmos trechos e nenhuma medida menor, inclusive a soma das
   durações. Assim ela recupera o que faltou na primeira leitura (operações, durações, resultados) sem perder o que já havia.
   A soma das durações e as falhas em série à parte não dizem quantas medições cobrem. Se a contagem cresce, valem as da amostra anterior,
-  com o denominador dela, e o que passa conta só no uso, mesmo que as outras séries também cresçam. As faixas trazem o próprio total e
-  entram sempre. Quando a contagem, a duração ou as falhas mudam numa releitura, a operação fica com `partial` até a hora expirar, e a consulta traz uma
+  com o denominador dela, e o que passa conta só no uso, mesmo que as outras séries também cresçam. Uma série que ainda não apareceu entra depois se a
+  contagem não cresceu sem ela. As faixas trazem o próprio total e
+  entram sempre. Quando a contagem, a duração ou as falhas mudam numa releitura, a operação fica com `partial` (`durations` e/ou
+  `outcomes`, uma marca por série) até a hora expirar, e a consulta traz uma
   lacuna `coverage` com o nome dela. Com o Prometheus recriado ou incompleto, vale a gravada. Um deploy comprovado depois
   também não a divide: o que aconteceu entre as duas coletas que cercam o corte sumiria dos dois trechos, e a extrapolação do `increase`
   esconde essa perda.
