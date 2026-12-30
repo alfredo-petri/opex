@@ -1,6 +1,6 @@
 import '../../helpers/observability-mocks'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { db, github, HOUR, MINUTE, resetObservability } from '../../helpers/observability'
+import { addDelivery, addTask, db, github, HOUR, MINUTE, resetObservability, taskId } from '../../helpers/observability'
 import { addRelease, COMMIT, NEXT, OLD, PROJECT, resetProduction, runs, type FakeRun } from '../../helpers/production-telemetry'
 
 /** Prova da versão pelo GitHub Actions (OPE-294): só um job de deploy com sucesso põe uma versão no ar. */
@@ -11,10 +11,10 @@ import { GithubError } from '@/features/github/client'
 import { BatchRefused } from '@/features/epics/telemetry/contract'
 import { updateObservabilityProjectSchema } from '@/features/observability/project-schemas'
 import { updateObservabilityProject } from '@/features/observability/server/registry-write'
-import { actionsProof, proofEntry } from '@/features/observability/logic/releases'
 import { requireObservedProject } from '@/features/observability/server/registry'
-import { refreshDeploys, syncDeployChoice } from '@/features/observability/server/releases'
+import { refreshDeploys, ReleaseHistory, syncDeployChoice } from '@/features/observability/server/releases'
 import { airReleases, provenRelease, requireOnAir } from '@/features/production-telemetry/server/releases'
+import { loadEpicScope } from '@/features/prognostic-agent/server/scope'
 import { store } from '../../helpers/production-telemetry'
 
 const NOW = Date.parse('2026-12-29T18:00:00Z')
@@ -224,11 +224,68 @@ describe('troca da fonte de deploy', () => {
     expect(await spans()).toEqual([{ commit: COMMIT, current: false, spans: [[NOW - 5 * HOUR, CHANGED]] }])
   })
 
-  it('a gravação que passou junto com a retirada também não vale na leitura', async () => {
-    await edit({ deploy: null })
-    addRelease(COMMIT, [CHANGED + MINUTE])
-    Object.assign(db.releases.docs[0]!, { proofs: [proofEntry(actionsProof(new Date(SINCE)), new Date(CHANGED + MINUTE))] })
-    expect(await spans()).toEqual([])
+  it('a gravação que passou junto com a retirada não vale em nenhuma leitura', async () => {
+    const [task, late] = [taskId(1), CHANGED + 10 * MINUTE]
+    addTask(task, 'DND-1', { epicId: 'epico' })
+    addDelivery(task, NEXT, 'nandobfer/dndicas')
+    db.diffs.docs.push({ _id: `${PROJECT}|${COMMIT}..${NEXT}`, project: PROJECT, state: 'ok', added: [NEXT.slice(0, 12)], removed: [], truncated: false })
+    addRelease(COMMIT, [NOW - 5 * HOUR])
+    runs.push(deploy({ sha: NEXT, at: late }))
+    // A retirada acontece depois da leitura dos cortes e antes da gravação.
+    const write = db.releases.bulkWrite
+    const racing = vi.spyOn(db.releases, 'bulkWrite').mockImplementationOnce(async (...args) => {
+      await edit({ deploy: null })
+      return write.apply(db.releases, args)
+    })
+    await syncDeployChoice(PROJECT, now)
+    racing.mockRestore()
+    expect(db.releases.docs.find(({ commit }) => commit === NEXT)).toMatchObject({ starts: [new Date(late)] })
+
+    expect(await spans()).toEqual([{ commit: COMMIT, current: false, spans: [[NOW - 5 * HOUR, CHANGED]] }])
+    const history = await ReleaseHistory.load(await requireObservedProject(PROJECT), 'production', NOW)
+    expect(history.list.map(({ commit }) => commit)).toEqual([COMMIT])
+    expect(history.spans.map(({ commit }) => commit)).toEqual([COMMIT])
+    expect(await ReleaseHistory.current(PROJECT, 'production', NOW)).toMatchObject({ commit: COMMIT })
+    expect((await loadEpicScope('epico', null, NOW)).deliveries).toMatchObject([{ taskId: task, releases: [], exposure: [], project: null }])
+
+    // Com a fonte ainda valendo, a mesma gravação associa a entrega.
+    Object.assign(db.projects.docs.find(({ _id }) => _id === PROJECT)!, { proofCuts: [] })
+    expect((await loadEpicScope('epico', null, NOW)).deliveries).toMatchObject([{ taskId: task, publishedAt: new Date(late).toISOString(), project: { id: PROJECT } }])
+  })
+
+  it.each(['antes', 'durante'] as const)('a leitura antiga que termina %s da parcial da fonte nova não empresta a marca dela', async (when) => {
+    const old = await requireObservedProject(PROJECT)
+    await edit({ deploy: { workflow: 'ci-cd.yml', job: 'Deploy production', branch: 'release' } })
+    const current = await requireObservedProject(PROJECT)
+    runs.push(...Array.from({ length: 60 }, (_, index) => ({ ...deploy({ id: index + 1, at: CHANGED + (index + 1) * MINUTE, conclusion: 'failure' }), branch: 'release' })))
+    if (when === 'antes') await refreshDeploys(old, now)
+    else {
+      const reply = github.actions!
+      let pending = true
+      github.actions = async (path) => {
+        if (pending && path.includes('/jobs')) {
+          pending = false
+          await refreshDeploys(old, now)
+        }
+        return reply(path)
+      }
+    }
+    expect(await refreshDeploys(current, now)).toMatch(/ainda não foram conferidos/)
+    const state = db.states.docs.find(({ project: id }) => id === PROJECT)!
+    expect(state).toMatchObject({ deploysReadAt: null, deploysScan: { startedAt: now } })
+    // A falha do GitHub também não traz de volta a marca de outra fonte.
+    github.failure = new GithubError('GitHub indisponível', 'NETWORK' as never)
+    expect(await refreshDeploys(await requireObservedProject(PROJECT), now)).toMatch(/ainda não foram conferidos/)
+    expect(state.deploysReadAt).toBeNull()
+  })
+
+  it('com varredura pendente, a marca recente não cala o aviso', async () => {
+    const project = await requireObservedProject(PROJECT)
+    await refreshDeploys(project, now)
+    const state = db.states.docs.find(({ project: id }) => id === PROJECT)!
+    Object.assign(state, { deploysScan: { startedAt: now, before: new Date(NOW - HOUR), seen: [] } })
+    runs.push(...Array.from({ length: 60 }, (_, index) => deploy({ id: index + 1, created: NOW - 2 * HOUR - index * MINUTE, at: NOW - MINUTE, conclusion: 'failure' })))
+    expect(await refreshDeploys(await requireObservedProject(PROJECT), now)).toMatch(/conferidos no GitHub até/)
   })
 
   it('a situação gravada pela fonte anterior não faz a nova pular deploys', async () => {

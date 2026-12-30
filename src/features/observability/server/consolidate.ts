@@ -2,7 +2,7 @@ import { TELEMETRY_OPERATION_METRIC } from "@nandobfer/integracoes/telemetria"
 import { TelemetrySourceError, umamiAccessOf, umamiReader, type PrometheusReader } from "@nandobfer/integracoes/telemetria/integration/server"
 import { TELEMETRY_CATALOG } from "@/features/telemetry/catalog"
 import { dbConnect } from "@/lib/db"
-import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityRelease, ObservabilityState, type IObservabilityRelease, type IObservabilityState } from "@/lib/db/models/Observability"
+import { ObservabilityHour, ObservabilityOperation, ObservabilityProject, ObservabilityState, type IObservabilityState } from "@/lib/db/models/Observability"
 import { TelemetryRollup } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { loggerFor } from "@/lib/logger"
@@ -15,7 +15,7 @@ import { hourSegments } from "./hour-segments"
 import { collectSegments, observabilityReader, withPrometheusSlot, type CollectedSegment } from "./prometheus-source"
 import { listObservedProjects, ObservedProject } from "./registry"
 import { prometheusSignal, signal, stateId, websiteSignal } from "./signals"
-import { syncDiffs, syncReleases } from "./releases"
+import { loadReleases, syncDiffs, syncReleases } from "./releases"
 
 /**
  * Consolidação (rotina `observability-rollup`): copia para o MongoDB as horas fechadas antes que o Prometheus as apague.
@@ -137,7 +137,7 @@ const claimHistory = async ({ id, doc }: ObservedProject, now: number) => (await
 /** Fecha as horas pendentes de um projeto. Devolve quantas foram gravadas. */
 async function consolidateProject(reader: PrometheusReader, observed: ObservedProject, oldest: number | null, now: number, deadline: number): Promise<number> {
     const { id: project, pauses, archivedAt } = observed
-    const [state, releases] = await Promise.all([ObservabilityState.findById(stateId(project)).lean<IObservabilityState>(), ObservabilityRelease.find({ project, environment: "production" }).lean<IObservabilityRelease[]>()])
+    const [state, { releases }] = await Promise.all([ObservabilityState.findById(stateId(project)).lean<IObservabilityState>(), loadReleases(project, "production")])
     const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
     const available = ceilHour(Math.max(oldest ?? 0, now - PROMETHEUS_RETENTION_DAYS * DAY_MS))
     // Arquivado, fecha até a hora em que parou.

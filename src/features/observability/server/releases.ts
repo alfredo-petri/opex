@@ -9,7 +9,7 @@ import { TelemetryRelease, type ITelemetryRelease } from "@/lib/db/models/Teleme
 import { publishAppEvent } from "@/lib/pusher/channels"
 import { DAY_MS, HISTORY_RETENTION_DAYS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
 import { formatMoment } from "../format"
-import { actionsProof, commitPair, environmentProof, proofEntry, provenBy, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ReleaseSpan } from "../logic/releases"
+import { actionsProof, commitPair, environmentProof, proofEntry, provenBy, provenStarts, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ProofCut, type ReleaseSpan } from "../logic/releases"
 import type { DeliveriesState, DeliveryDto, ReleaseChangeDto, ReleaseDto } from "../types"
 import { isMissingWorkflow, readDeploys, readDeploysOf, readLiveDeploy, REREAD_MS, type DeploySource, type ProvenDeploy } from "./deploy-runs"
 import { findObservedProject, listObservedProjects, type ObservedProject } from "./registry"
@@ -21,6 +21,18 @@ const COMMIT_LENGTH = 12
 const COMPARE_PAGES = 5
 const BASELINE_PAGES = 3
 const DIFFS_PER_RUN = 10
+
+/**
+ * Versões registradas de um projeto, só com os inícios que ainda têm prova. A gravação e a retirada da fonte não são atômicas: por isso
+ * toda leitura de versões passa por aqui, e os cortes são lidos depois das versões.
+ */
+export async function loadReleases(project: string, environment: ObservabilityEnvironment): Promise<{ releases: IObservabilityRelease[]; cuts: ProofCut[] }> {
+    const saved = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
+    const cuts = environment === "production" ? await proofCutsOf(project) : []
+    return { releases: cuts.length === 0 ? saved : saved.map((release) => ({ ...release, starts: provenStarts(release.starts, release.proofs ?? [], cuts).map((at) => new Date(at)) })).filter(({ starts }) => starts.length > 0), cuts }
+}
+
+const proofCutsOf = async (project: string): Promise<ProofCut[]> => (await ObservabilityProject.findById(project).select({ proofCuts: 1 }).lean<Pick<IObservabilityProject, "proofCuts"> | null>())?.proofCuts ?? []
 
 type FoundRelease = Pick<IObservabilityRelease, "project" | "environment" | "releaseId" | "version" | "commit" | "starts" | "source"> & {
     /** Fonte que comprova os inícios. */
@@ -90,9 +102,11 @@ async function syncActions(project: ObservedProject, now: Date): Promise<boolean
     const { deploy } = project.doc
     if (!source || !deploy) return false
     const since = new Date(deploy.since)
-    const save = (change: Partial<IObservabilityState>) => ObservabilityState.updateOne({ _id: stateId(project.id) }, { $set: { project: project.id, environment: "production", deploysSince: since, ...change } }, { upsert: true })
+    const state = await deployState(project)
+    // Os campos de deploy são gravados juntos: um que ficasse de outra fonte passaria a valer para esta.
+    const save = (change: Pick<IObservabilityState, "deploys"> & Partial<Pick<IObservabilityState, "deploysReadAt" | "deploysScan">>) =>
+        ObservabilityState.updateOne({ _id: stateId(project.id) }, { $set: { project: project.id, environment: "production", deploysSince: since, deploysReadAt: state?.deploysReadAt ?? null, deploysScan: state?.deploysScan ?? null, ...change } }, { upsert: true })
     try {
-        const state = await deployState(project)
         const scan = state?.deploysScan ?? null
         const from = deploy.baselineAt && state?.deploysReadAt ? new Date(Number(state.deploysReadAt) - REREAD_MS) : since
         const anchored: ProvenDeploy[] = []
@@ -142,7 +156,7 @@ export async function refreshDeploys(project: ObservedProject, now: Date): Promi
     let warning: string | null = null
     if (deploySourceOf(project)) {
         const known = await read()
-        const isLate = (state: IObservabilityState | null) => !state?.deploysReadAt || Number(now) - Number(state.deploysReadAt) > FRESH_MS
+        const isLate = (state: IObservabilityState | null) => !state?.deploysReadAt || Boolean(state.deploysScan) || Number(now) - Number(state.deploysReadAt) > FRESH_MS
         if (isLate(known) || known?.deploys?.state === "unavailable" || missingAnchors(project.doc.deploy!).length > 0) changed = (await syncActions(project, now)) || changed
         const state = await read()
         if (state?.deploys?.state === "missing") warning = state.deploys.message
@@ -156,7 +170,7 @@ export async function refreshDeploys(project: ObservedProject, now: Date): Promi
 async function saveReleases(found: readonly FoundRelease[], now: Date): Promise<boolean> {
     if (found.length === 0) return false
     // A fonte pode ter saído durante a leitura: o que ela diz ter publicado depois disso não entra.
-    const cuts = found.some(({ proof }) => proof) ? ((await ObservabilityProject.findById(found[0]!.project).select({ proofCuts: 1 }).lean<Pick<IObservabilityProject, "proofCuts"> | null>())?.proofCuts ?? []) : []
+    const cuts = found.some(({ proof }) => proof) ? await proofCutsOf(found[0]!.project) : []
     const releases = found.map((release) => ({ ...release, starts: release.starts.filter((at) => !release.proof || provenBy(cuts, release.proof, Number(new Date(at)))) })).filter(({ starts }) => starts.length > 0)
     if (releases.length === 0) return false
     const result = await ObservabilityRelease.bulkWrite(
@@ -272,7 +286,7 @@ export async function syncDiffs(now: Date): Promise<string[]> {
     let left = DIFFS_PER_RUN
     for (const project of await listObservedProjects()) {
         if (project.repositories.length === 0) continue
-        const releases = await ObservabilityRelease.find({ project: project.id, environment: "production" }).lean<IObservabilityRelease[]>()
+        const { releases } = await loadReleases(project.id, "production")
         const pairs = pairsOf(releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now.getTime())).reverse()
         if (pairs.length === 0) continue
         const known = new Map((await ObservabilityDiff.find({ project: project.id }).select({ state: 1, attempts: 1, checkedAt: 1 }).lean<Pick<IObservabilityDiff, "_id" | "state" | "attempts" | "checkedAt">[]>()).map((diff) => [diff._id, diff]))
@@ -367,7 +381,7 @@ export class ReleaseHistory {
 
     static async load(observed: ObservedProject, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseHistory> {
         const project = observed.id
-        const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
+        const { releases } = await loadReleases(project, environment)
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
         // Só a produção tem trocas conferidas: a prévia roda código que ainda não foi mergeado.
         const [diffs, deliveries] = await Promise.all([environment === "production" ? ObservabilityDiff.find({ project }).lean<IObservabilityDiff[]>() : [], spans.length > 0 ? deliveriesIn(observed.repositories) : []])
@@ -381,7 +395,7 @@ export class ReleaseHistory {
 
     /** Só a versão no ar (no fim do período, quando o acesso tem um), sem as entregas. */
     static async current(project: string, environment: ObservabilityEnvironment, now = Date.now(), range: ReadWindow | null = null): Promise<ReleaseDto | null> {
-        const releases = await ObservabilityRelease.find({ project, environment }).lean<IObservabilityRelease[]>()
+        const { releases } = await loadReleases(project, environment)
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
         return new ReleaseHistory(releases, spans, new Map(), [], new Map(), range).current
     }

@@ -97,10 +97,11 @@ O commit do lote é só uma alegação. A versão vem de `observability_releases
 - **A prova vale enquanto a fonte vale.** Trocar ou retirar o ambiente ou o workflow encerra, naquele instante, o que a fonte comprovava
   (`proofCuts`). Os períodos anteriores ficam. Daí em diante só conta a versão que a fonte nova, ou a que ficou, disser que estava no ar.
   Sem nenhuma, os lotes seguintes não entram. Cada início guarda a fonte que o comprovou (`proofs`), então uma leitura que termina depois da
-  retirada não reabre nada.
+  retirada não reabre nada. Toda leitura de versões passa por `loadReleases` (`observability/server/releases.ts`), que tira os inícios sem
+  prova: vale também para o histórico da Observabilidade e para as entregas do Prognóstico.
 - A leitura do GitHub percorre todas as páginas, incluindo execuções criadas até 31 dias antes, que podem ter sido reexecutadas. Cada
   leitura confere até 40 execuções novas e 50 páginas. O que não couber continua de onde parou (`deploysScan`); `deploysReadAt` só avança
-  quando a varredura termina, e a análise avisa.
+  quando a varredura termina, e a análise avisa enquanto houver parte pendente.
 
 ## Leitura (`server/read.ts`)
 

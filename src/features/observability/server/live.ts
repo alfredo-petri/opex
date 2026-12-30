@@ -1,9 +1,9 @@
 import { TelemetrySourceError } from "@nandobfer/integracoes/telemetria/integration/server"
-import { ObservabilityRelease, type IObservabilityRelease } from "@/lib/db/models/Observability"
 import { HOUR_MS, LIVE_MAX_HOURS, MIN_SEGMENT_MS } from "../constants"
 import { releaseSpans } from "../logic/releases"
 import { hourSegments } from "./hour-segments"
 import type { ObservedProject } from "./registry"
+import { loadReleases } from "./releases"
 import { collectSegments, observabilityReader, type CollectedSegment } from "./prometheus-source"
 
 export interface LiveRead {
@@ -25,7 +25,7 @@ async function load(project: ObservedProject, until: number | null, now: number)
     const from = Math.max(until ?? 0, oldest)
     const skipped = until !== null && until < oldest
     try {
-        const releases = await ObservabilityRelease.find({ project: project.id, environment: "production" }).lean<IObservabilityRelease[]>()
+        const { releases } = await loadReleases(project.id, "production")
         const spans = releaseSpans(releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts })), now)
         const segments = await collectSegments(await observabilityReader(), project, hourSegments(spans, from, minute, project.pauses), AbortSignal.timeout(TIMEOUT_MS))
         const last = segments.at(-1)
