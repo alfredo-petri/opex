@@ -45,7 +45,7 @@ let detail: ObservabilityProjectDetailDto | Error
 let check: ProjectCheckDto
 
 const projectOf = (change: Partial<ObservabilityProjectDetailDto> = {}): ObservabilityProjectDetailDto => ({
-  id: 'loja', name: 'Loja', website: { id: WEBSITE, name: 'loja', domain: 'loja.com' }, websiteHint: null, environment: null, repository: null,
+  id: 'loja', name: 'Loja', website: { id: WEBSITE, name: 'loja', domain: 'loja.com' }, websiteHint: null, environment: null, repository: null, deploy: null,
   groups: suggestGroups(LOJA.slice(0, 1)).map((group) => ({ ...group, id: 'requests' })), sdkNames: [], sdk: null, mappingSince: null, mappingLocked: null,
   consolidated: true, archivable: true, archivedAt: null, version: 7, updatedAt: '2026-12-24T12:00:00Z', updatedBy: { name: 'Dono', via: 'screen' }, ...change,
 })
@@ -72,7 +72,8 @@ beforeEach(() => {
     versions: { state: 'missing', message: 'Sem ambiente.' },
     repository: { state: 'missing', message: 'Sem repositório.' },
   }
-  mocks.get.mockImplementation(async (url: string, config?: { params?: { project?: string } }) => answer(url === '/observability/sources' ? (config?.params?.project ? metrics : sources) : detail))
+  const deploys = { workflows: [{ file: 'ci-cd.yml', name: 'CI/CD' }], branches: ['main', 'dev'], jobs: ['Build', 'Deploy production'], defaultBranch: 'main' }
+  mocks.get.mockImplementation(async (url: string, config?: { params?: { project?: string } }) => answer(url === '/observability/sources/deploys' ? deploys : url === '/observability/sources' ? (config?.params?.project ? metrics : sources) : detail))
   mocks.post.mockImplementation(async (url: string) => answer(url.endsWith('/check') ? check : projectOf({ version: 1 })))
   mocks.put.mockImplementation(async () => answer(projectOf({ version: 8, updatedAt: '2026-12-24T12:05:00Z' })))
 })
@@ -145,6 +146,22 @@ describe('editar projeto', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Salvar' })[0])
     await waitFor(() => expect(mocks.put).toHaveBeenCalledWith('/observability/projects/loja', { version: 7, name: 'Loja nova' }))
     expect(await screen.findByText(/Salvo\. A próxima leitura/)).toBeTruthy()
+  })
+
+  it('escolhe o workflow e o job que comprovam o deploy; sem o job, não salva', async () => {
+    detail = projectOf({ repository: 'nandobfer/loja' })
+    show({ id: 'loja' })
+    const pick = async (field: RegExp, option: RegExp) => {
+      fireEvent.click(await screen.findByRole('button', { name: field }))
+      fireEvent.click(await screen.findByRole('option', { name: option }))
+    }
+    await pick(/^Workflow de deploy/, /CI\/CD/)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Salvar' })[0])
+    expect(await screen.findByText('Escolha o job')).toBeTruthy()
+    expect(mocks.put).not.toHaveBeenCalled()
+    await pick(/^Job que publica/, /Deploy production/)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Salvar' })[0])
+    await waitFor(() => expect(mocks.put).toHaveBeenCalledWith('/observability/projects/loja', { version: 7, deploy: { workflow: 'ci-cd.yml', job: 'Deploy production', branch: 'main' } }))
   })
 
   it('mudar o significado de um valor avisa desde quando vale; mudar um nome, não', async () => {

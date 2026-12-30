@@ -14,6 +14,7 @@ const Conditions = ({ context, limits, unit }: Pick<PairDto, "context" | "limits
 export const PairList = ({ pairs }: { pairs: readonly PairDto[] }) => (
     <section className="space-y-2">
         <h4 className="text-sm font-medium">Comparações</h4>
+        <p className="text-xs text-muted-foreground">Observacional: mostra a diferença entre os lados nas mesmas condições medidas, não o que a causou. Máquinas e cargas podem ser diferentes.</p>
         <ul className="max-h-[32rem] space-y-3 overflow-y-auto" aria-label="Comparações da versão">
             {pairs.map((pair, index) => (
                 <li key={index} className="space-y-1.5 rounded-lg border p-3">

@@ -404,6 +404,7 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 | `GET` e `PATCH /proposals/[id]` | Proposta com evidência e descrição final (`?dependencies=` = as marcadas) · edita |
 | `POST /proposals/[id]/discard` e `/reopen` | Descarta com motivo · reabre |
 | `POST /preview` | Entregas, dependentes, vínculos e bloqueios de um recorte; com `publicationId`, os dados da publicação de teste |
+| `POST /preview/data` | Dados detalhados de produção das entregas escolhidas, sem IA |
 | `POST /check` | Situação do motor, da cota e do preço, sem iniciar |
 | `GET` e `POST /runs` | Listar e iniciar |
 | `GET /runs/[id]`, `POST /runs/[id]/cancel` e `/retry` | Ler, cancelar e tentar de novo |
@@ -413,7 +414,7 @@ Tempo real em `private-app`: `prognostic-run-updated` (`{ id, epicId, status, st
 (`{ epicId }`), `prognostic-proposals-updated` (`{ epicId }`, a cada decisão e passo da criação) e `prognostic-settings-updated`
 (`{ epicId }`, `null` para o padrão do agente) e `prognostic-monitor-updated` (`{ epicId, notice? }`; `notice` é a chave de um aviso novo).
 A saúde aberta também é relida em `observability-updated` com `part` `releases` ou
-`project`: uma publicação nova muda a situação sem nenhuma análise.
+`project`: uma publicação nova muda a situação sem nenhuma análise. A etapa Dados é relida com `part` `telemetry`.
 
 Auditoria: `PrognosticoAnalise` (iniciar, com o disparo, e encerrar), `PrognosticoProposta` (editar, descartar, reabrir e aprovar),
 `PrognosticoConfiguracao` e `PrognosticoAcompanhamento` (ativar, editar, autorizar, pausar, retomar e desativar).
@@ -447,5 +448,5 @@ republicação e zero), `cycle` (disparo, corrida, cancelamento, queda e nova te
 `metrics` e `screens`. Do acompanhamento: `monitor-rules` (agenda, esperas e orçamento), `monitor-tick` (rotina, corrida e queda),
 `monitor-billing`, `monitor-notices`, `monitor-screen`, `comparison`, `lineage` e `evolution-cycles`; `cycle` cobre a reavaliação de ponta a
 ponta. Da publicação de teste: `test-origin` (separação da produção), `test-origin-flow` (do `.env` publicado ao relatório, nos dois motores) e
-`test-origin-screen`. A criação das tarefas é testada em `__tests__/features/epics/epic-lifecycle.test.ts`. `__tests__/helpers/prognostic.ts` tem os dados de
+`test-origin-screen`. Dos dados detalhados: `production-detail` e `production-detail-screen`. A criação das tarefas é testada em `__tests__/features/epics/epic-lifecycle.test.ts`. `__tests__/helpers/prognostic.ts` tem os dados de
 exemplo. Provedores e host são simulados: **o isolamento no host precisa ser conferido com uma análise real na prévia**.
