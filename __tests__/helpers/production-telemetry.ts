@@ -82,7 +82,7 @@ function actions(path: string): unknown {
     .map((run) => ({ ...run, created: Math.floor((run.created ?? run.at ?? Date.now()) / 1000) * 1000 }))
     .filter(({ sha, created }) => (!head || sha === head) && (!from || created >= Date.parse(from)) && (!to || created <= Date.parse(to)))
     .sort((a, b) => b.created - a.created)
-    .slice(0, Number(query.get('per_page')))
+    .slice((Number(query.get('page') ?? 1) - 1) * Number(query.get('per_page')), Number(query.get('page') ?? 1) * Number(query.get('per_page')))
   return { workflow_runs: found.map(({ id, sha, at, created, event = 'push', branch = 'main', repo = REPO }) => ({ id, head_sha: sha, head_branch: branch, event, head_repository: { full_name: repo }, created_at: time(created), updated_at: time((at ?? Date.now()) + 2 * MINUTE) })) }
 }
 

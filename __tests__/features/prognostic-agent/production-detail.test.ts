@@ -82,6 +82,7 @@ import type { IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { issueCredential } from "@/features/production-telemetry/server/credential"
 import { factPath } from "@/features/prognostic-agent/format"
 import type { StartRunData } from "@/features/prognostic-agent/schemas"
+import { collectDetail } from "@/features/prognostic-agent/server/detail"
 import { previewDetail } from "@/features/prognostic-agent/server/plan"
 import { getRun, startRun } from "@/features/prognostic-agent/server/runs"
 import { saveAgentSettings } from "@/features/prognostic-agent/server/settings"
@@ -272,6 +273,23 @@ describe("coleta", () => {
         const { projects } = await previewDetail({ epicId: EPIC, taskIds: [], period: "7d" }, NOW)
         expect(projects[0]).toMatchObject({ omitted: 1 })
         expect(projects[0]!.releases).toHaveLength(5)
+    })
+
+    it("versão além do limite cuja hora não dá mais para refazer não conta como omitida", async () => {
+        db.releases.docs.length = 0
+        // O trecho começa no meio de uma hora: um lote dela fica antes e o outro dentro. A tela arredonda o começo; a coleta não depende disso.
+        const first = NOW - 7 * DAY
+        addRelease(OLD, [first - DAY])
+        for (const minutes of [10, 45]) await send(first + minutes * 60_000, OLD, { rust: [40, 7] })
+        const commits = "12345".split("").map((digit) => digit.repeat(40))
+        for (const [index, commit] of commits.entries()) addRelease(commit, [LIVE + index * 5 * HOUR])
+        for (const [index, commit] of commits.entries()) await send(LIVE + (index * 5 + 2) * HOUR, commit, { rust: [40, 7] })
+        const read = async () => (await collectDetail([{ id: PROJECT, name: "Dndicas" }], { from: first + HOUR / 2, to: NOW }, new Date(NOW))).data.projects[0]!
+        expect(await read()).toMatchObject({ omitted: 1, excluded: [] })
+        store.batches.docs.splice(0, Infinity, ...store.batches.docs.filter(({ releaseId }) => releaseId !== OLD_ID))
+        const { omitted, releases, excluded } = await read()
+        expect([omitted, releases.length]).toEqual([0, 5])
+        expect(excluded.join()).toContain("precisava ser refeita")
     })
 
     it("sem dados no período, diz a situação da recepção, o último recebimento e o que fazer", async () => {

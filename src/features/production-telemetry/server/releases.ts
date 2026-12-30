@@ -1,6 +1,6 @@
 import { BatchRefused } from "@/features/epics/telemetry/contract"
 import { OBSERVABILITY_UPDATED_EVENT } from "@/features/observability/constants"
-import { releaseName, releaseSpans, sameCommit, type ReleaseSpan } from "@/features/observability/logic/releases"
+import { provenStarts, releaseName, releaseSpans, sameCommit, type ProofCut, type ReleaseSpan } from "@/features/observability/logic/releases"
 import type { ObservedProject } from "@/features/observability/server/registry"
 import { proveRelease } from "@/features/observability/server/releases"
 import { ObservabilityProject, ObservabilityRelease, type IObservabilityProject, type IObservabilityRelease } from "@/lib/db/models/Observability"
@@ -26,8 +26,8 @@ export interface AirRelease {
 const UNPROVEN = ""
 
 /** Trechos no ar. A saída de uma fonte de deploy encerra o que ela comprovou, até outra fonte dizer que versão estava no ar. */
-function provenSpans(releases: readonly IObservabilityRelease[], cuts: readonly Date[], now: number): AirSpan[] {
-    const all = releaseSpans([{ id: UNPROVEN, commit: null, starts: cuts }, ...releases.map(({ releaseId, commit, starts }) => ({ id: releaseId, commit, starts }))], now)
+function provenSpans(releases: readonly IObservabilityRelease[], cuts: readonly ProofCut[], now: number): AirSpan[] {
+    const all = releaseSpans([{ id: UNPROVEN, commit: null, starts: cuts.map(({ at }) => at) }, ...releases.map(({ releaseId, commit, starts, proofs }) => ({ id: releaseId, commit, starts: provenStarts(starts, proofs ?? [], cuts) }))], now)
     const spans: AirSpan[] = []
     for (const span of all) {
         const last = spans.at(-1)

@@ -18,7 +18,8 @@ import { DELETE, GET as STATUS, POST as ISSUE } from '@/app/api/observability/pr
 import { POST as TEST_POST } from '@/app/api/v1/test-telemetry/batches/route'
 import { TELEMETRY_LIMITS } from '@/features/epics/telemetry/contract'
 import { PRODUCTION_TELEMETRY_PATH } from '@/features/production-telemetry/contract'
-import { archiveObservabilityProject } from '@/features/observability/server/registry-write'
+import { updateObservabilityProjectSchema } from '@/features/observability/project-schemas'
+import { archiveObservabilityProject, updateObservabilityProject } from '@/features/observability/server/registry-write'
 import { revokeCredential } from '@/features/production-telemetry/server/credential'
 import { getProductionTelemetry } from '@/features/production-telemetry/server/view'
 
@@ -196,6 +197,18 @@ describe('credencial', () => {
     expect(source()).toEqual(before)
     expect(db.projects.docs.find(({ _id }) => _id === PROJECT)!.archivedAt).toBeNull()
     expect(await getProductionTelemetry(PROJECT, new Date(NOW))).toMatchObject({ configured: true, revokeBlocked: expect.stringContaining('prévia') })
+    vi.stubEnv('OPEX_PREVIEW', '')
+    expect(await answer(fresh())).toEqual([200, 'accepted'])
+  })
+
+  it('na prévia, trocar a fonte de deploy de quem está enviando é recusado e a coleta segue', async () => {
+    const project = db.projects.docs.find(({ _id }) => _id === PROJECT)! as Json
+    const before = structuredClone(project)
+    const edit = (change: object) => updateObservabilityProject(PROJECT, updateObservabilityProjectSchema.parse({ version: project.version, ...change }), { id: 'dono', name: 'Dono', via: 'screen' }, new Date(NOW - 30 * MINUTE))
+    vi.stubEnv('OPEX_PREVIEW', '1')
+    for (const change of [{ deploy: null }, { repository: 'nandobfer/outro' }, { deploy: { workflow: 'ci-cd.yml', job: 'Outro', branch: 'main' } }]) await expect(edit(change)).rejects.toMatchObject({ code: 'PREVIEW_LOCKED' })
+    expect(project).toEqual(before)
+    await edit({ name: 'Dndicas VTT' })
     vi.stubEnv('OPEX_PREVIEW', '')
     expect(await answer(fresh())).toEqual([200, 'accepted'])
   })

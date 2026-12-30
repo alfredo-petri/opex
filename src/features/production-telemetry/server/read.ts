@@ -45,7 +45,7 @@ export async function readRelease(project: string, release: AirRelease, period: 
     const born = release.spans[0]!.startAt - SWAP_MARGIN_MS
     // Desde o começo da versão, com tudo ainda guardado, a sequência de cada emissor parte de 1.
     const fromStart = period.from <= release.spans[0]!.startAt && born > Number(now) - HOURS_RETENTION_MS
-    const { series, batches, seen, cut, refused, expired } = await readHours(
+    const { series, batches, seen, cut, refused, expired, rebuilt } = await readHours(
         {
             hours: (from, to) =>
                 ProductionTelemetryHour.find({ project, releaseId, hour: { $gte: from, $lt: to } })
@@ -70,6 +70,7 @@ export async function readRelease(project: string, release: AirRelease, period: 
         cut,
         offAir: refused,
         expired,
+        rebuilt,
     }
 }
 

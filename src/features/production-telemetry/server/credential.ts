@@ -41,6 +41,11 @@ export async function requireRevocable(projectId: string): Promise<void> {
     if (blocked) throw new DomainError(409, blocked, "TELEMETRY_BLOCKED")
 }
 
+/** Recusa, na prévia, trocar a fonte de deploy de quem está enviando: a produção passaria a recusar os lotes. */
+export async function requireSourceChange(projectId: string): Promise<void> {
+    if (isPreviewInstance() && (await ProductionTelemetrySource.findById(projectId).lean())?.current) throw new DomainError(409, "Não dá para mudar o ambiente nem o workflow de deploy na prévia: o projeto está enviando telemetria, e ela usa o banco da produção. Altere no Opex publicado.", "PREVIEW_LOCKED")
+}
+
 const conflict = () => new DomainError(409, "A credencial mudou em outro lugar. Confira a situação antes de tentar de novo.", "VERSION_CONFLICT")
 
 /** Gera a credencial (ou outra, no lugar da atual). O segredo sai só daqui, uma vez. `revision` é a que a pessoa viu. */

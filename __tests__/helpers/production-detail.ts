@@ -18,6 +18,7 @@ export function releaseDetail(...measurements: object[]) {
     cut: 0,
     offAir: 0,
     expired: 0,
+    rebuilt: 0,
   }
   return { reading, ...detailOf(reading) }
 }

@@ -11,6 +11,7 @@ import { GithubError } from '@/features/github/client'
 import { BatchRefused } from '@/features/epics/telemetry/contract'
 import { updateObservabilityProjectSchema } from '@/features/observability/project-schemas'
 import { updateObservabilityProject } from '@/features/observability/server/registry-write'
+import { actionsProof, proofEntry } from '@/features/observability/logic/releases'
 import { requireObservedProject } from '@/features/observability/server/registry'
 import { refreshDeploys, syncDeployChoice } from '@/features/observability/server/releases'
 import { airReleases, provenRelease, requireOnAir } from '@/features/production-telemetry/server/releases'
@@ -124,14 +125,42 @@ describe('muitas execuções desde a última leitura', () => {
     ])
   })
 
-  it('a leitura que não coube avisa, marca só até onde conferiu e continua dali', async () => {
+  const stateOf = () => db.states.docs.find(({ project: id }) => id === PROJECT)!
+
+  it('a leitura que não coube avisa, não avança a marca e continua de onde parou', async () => {
     const project = await requireObservedProject(PROJECT)
-    runs.push(...Array.from({ length: 60 }, (_, index) => failed(index + 1, NOW - 5 * HOUR + index * MINUTE)), deploy({ id: 1000, at: NOW - HOUR }))
-    expect(await refreshDeploys(project, now)).toMatch(/conferidos no GitHub até/)
-    expect(Number(db.states.docs.find(({ project: id }) => id === PROJECT)!.deploysReadAt)).toBeLessThan(NOW - 4 * HOUR)
+    runs.push(...Array.from({ length: 60 }, (_, index) => failed(index + 1, NOW - 5 * HOUR + index * MINUTE)), deploy({ id: 1000, at: NOW - 6 * HOUR }))
+    expect(await refreshDeploys(project, now)).toMatch(/ainda não foram conferidos/)
+    expect(stateOf().deploysReadAt ?? null).toBeNull()
     expect(db.releases.docs).toHaveLength(0)
     expect(await refreshDeploys(project, now)).toBeNull()
+    expect(stateOf()).toMatchObject({ deploysReadAt: now, deploysScan: null })
     expect(await spans()).toMatchObject([{ commit: COMMIT, current: true }])
+  })
+
+  it('o deploy além do teto de páginas é achado na leitura seguinte, sem repetir as primeiras', async () => {
+    const project = await requireObservedProject(PROJECT)
+    addRelease(OLD, [NOW - 9 * HOUR])
+    runs.push(...Array.from({ length: 5_050 }, (_, index) => failed(index + 1, SINCE - HOUR - index * 1_000)), deploy({ id: 9_000, created: SINCE - 5 * 24 * HOUR }))
+    expect(await refreshDeploys(project, now)).toMatch(/ainda não foram conferidos/)
+    expect(await spans()).toMatchObject([{ commit: OLD, current: true }])
+    const { calls } = github
+    expect(await refreshDeploys(project, now)).toBeNull()
+    expect(github.calls - calls).toBeLessThan(5)
+    expect((await spans())[0]).toMatchObject({ commit: COMMIT, current: true, spans: [[NOW - HOUR, NOW]] })
+  })
+
+  it('o que mudou no meio da varredura fica para a próxima, e a marca volta ao começo dela', async () => {
+    const project = await requireObservedProject(PROJECT)
+    runs.push(...Array.from({ length: 60 }, (_, index) => failed(index + 1, NOW - 5 * HOUR + index * MINUTE)))
+    await refreshDeploys(project, now)
+    const later = new Date(NOW + 5 * MINUTE)
+    vi.setSystemTime(later)
+    runs.push(deploy({ id: 1000, at: NOW + 2 * MINUTE }))
+    expect(await refreshDeploys(project, later)).toMatch(/conferidos no GitHub até/)
+    expect(stateOf().deploysReadAt).toEqual(now)
+    expect(await refreshDeploys(project, later)).toBeNull()
+    expect(db.releases.docs).toMatchObject([{ commit: COMMIT }])
   })
 
   it('muitas execuções no mesmo instante não param a leitura', async () => {
@@ -168,6 +197,48 @@ describe('troca da fonte de deploy', () => {
     expect(await receives(COMMIT, CHANGED - HOUR)).toBe('ok')
     expect(await receives(COMMIT, CHANGED + MINUTE)).toBe('RELEASE_ENDED')
     expect(await spans()).toEqual([{ commit: COMMIT, current: false, spans: [[NOW - 5 * HOUR, CHANGED]] }])
+  })
+
+  it('a leitura que termina depois da retirada não reabre a vigência da fonte', async () => {
+    addRelease(COMMIT, [NOW - 5 * HOUR])
+    runs.push(deploy({ sha: NEXT, at: CHANGED + 10 * MINUTE }))
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const reply = github.actions!
+    const asked = new Promise<void>((resolve) => {
+      github.actions = async (path) => {
+        if (path.includes('/jobs')) {
+          resolve()
+          await held
+        }
+        return reply(path)
+      }
+    })
+    const reading = syncDeployChoice(PROJECT, now)
+    await asked
+    await edit({ deploy: null })
+    release()
+    await reading
+    expect(db.releases.docs.map(({ commit }) => commit)).toEqual([COMMIT])
+    expect(await receives(NEXT, CHANGED + 20 * MINUTE)).toBe('RELEASE_PENDING')
+    expect(await spans()).toEqual([{ commit: COMMIT, current: false, spans: [[NOW - 5 * HOUR, CHANGED]] }])
+  })
+
+  it('a gravação que passou junto com a retirada também não vale na leitura', async () => {
+    await edit({ deploy: null })
+    addRelease(COMMIT, [CHANGED + MINUTE])
+    Object.assign(db.releases.docs[0]!, { proofs: [proofEntry(actionsProof(new Date(SINCE)), new Date(CHANGED + MINUTE))] })
+    expect(await spans()).toEqual([])
+  })
+
+  it('a situação gravada pela fonte anterior não faz a nova pular deploys', async () => {
+    const before = await requireObservedProject(PROJECT)
+    await edit({ deploy: { workflow: 'ci-cd.yml', job: 'Deploy production', branch: 'release' } })
+    await syncDeployChoice(PROJECT, new Date(CHANGED + MINUTE))
+    await refreshDeploys(before, now)
+    runs.push(deploy({ at: CHANGED + 5 * MINUTE, branch: 'release' }))
+    expect(await refreshDeploys(await requireObservedProject(PROJECT), now)).toBeNull()
+    expect(await spans()).toMatchObject([{ commit: COMMIT, current: true }])
   })
 
   it('a fonte nova comprova a versão que estava no ar na troca', async () => {

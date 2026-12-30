@@ -80,7 +80,8 @@ endereço público (`APP_URL`).
 - **Trocar** mantém a anterior por 24 horas. Trocar de novo antes disso encerra a mais antiga na hora.
 - **Revogar** vale na hora para as duas. Um lote já conferido perde a gravação, porque a revisão das horas muda. O que já chegou fica.
 - **Arquivar** o projeto revoga. Restaurar não a devolve: gere outra.
-- **Na prévia** não dá para revogar, nem arquivar um projeto com credencial em uso: o banco é o da produção, e a coleta real pararia.
+- **Na prévia**, com credencial em uso, não dá para revogar, arquivar o projeto nem trocar o ambiente ou o workflow de deploy: o banco é o
+  da produção, e a coleta real pararia.
 - Gerar, trocar e revogar levam a `revision` que a pessoa viu; se outra janela mudou antes, a resposta é 409. As três são auditadas.
 
 ## Versões no ar (`server/releases.ts`)
@@ -95,9 +96,11 @@ O commit do lote é só uma alegação. A versão vem de `observability_releases
   entrar antes de o deploy seguinte ser descoberto. Quem corrige é a leitura.
 - **A prova vale enquanto a fonte vale.** Trocar ou retirar o ambiente ou o workflow encerra, naquele instante, o que a fonte comprovava
   (`proofCuts`). Os períodos anteriores ficam. Daí em diante só conta a versão que a fonte nova, ou a que ficou, disser que estava no ar.
-  Sem nenhuma, os lotes seguintes não entram.
-- A leitura do GitHub percorre todas as páginas, incluindo execuções criadas até 31 dias antes, que podem ter sido reexecutadas. São até 40
-  execuções novas por vez, das mais antigas para as novas; `deploysReadAt` só avança até onde tudo foi conferido, e a análise avisa.
+  Sem nenhuma, os lotes seguintes não entram. Cada início guarda a fonte que o comprovou (`proofs`), então uma leitura que termina depois da
+  retirada não reabre nada.
+- A leitura do GitHub percorre todas as páginas, incluindo execuções criadas até 31 dias antes, que podem ter sido reexecutadas. Cada
+  leitura confere até 40 execuções novas e 50 páginas. O que não couber continua de onde parou (`deploysScan`); `deploysReadAt` só avança
+  quando a varredura termina, e a análise avisa.
 
 ## Leitura (`server/read.ts`)
 

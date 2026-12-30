@@ -49,6 +49,8 @@ export interface HoursReading {
     refused: number
     /** Lotes de uma hora que precisava ser refeita, com as medições já vencidas. */
     expired: number
+    /** Horas em que só parte dos lotes entra: as medições precisam ser refeitas. */
+    rebuilt: number
 }
 
 interface HoursOptions {
@@ -65,12 +67,13 @@ interface HoursOptions {
  * de novo, lote a lote. Um lote cujas medições já venceram fica de fora.
  */
 export async function readHours(source: HourSource, bounds: { from: number; to: number }, { start, until, before, withSeries, accepts = () => true }: HoursOptions): Promise<HoursReading> {
-    const found: HoursReading = { series: [], batches: [], seen: [], cut: 0, refused: 0, expired: 0 }
+    const found: HoursReading = { series: [], batches: [], seen: [], cut: 0, refused: 0, expired: 0, rebuilt: 0 }
     for (let at = Number(hourOf(new Date(start))); at < until; at += CHUNK_HOURS * HOUR) {
         for (const hour of await source.hours(new Date(at), new Date(Math.min(until, at + CHUNK_HOURS * HOUR)))) {
             const whole = hour.batches.filter(({ from, to }) => Number(from) >= bounds.from && Number(to) <= bounds.to)
             let inside = whole.filter(accepts)
             found.refused += whole.length - inside.length
+            if (inside.length && inside.length < hour.batches.length) found.rebuilt += 1
             if (withSeries && inside.length) {
                 if (inside.length === hour.batches.length) found.series = mergeSeries(found.series, hour.series ?? [])
                 else {

@@ -27,6 +27,31 @@ export function releaseSpans(releases: readonly ReleaseStarts[], until: number):
     return spans
 }
 
+/** Fonte de deploy na configuração em que valeu: a mesma fonte escolhida de novo é outra. */
+export const environmentProof = (id: string, since: Date | string | null) => `env-${id}-${since ? new Date(since).getTime() : 0}`
+export const actionsProof = (since: Date | string) => `github-${new Date(since).getTime()}`
+
+/** Quando uma fonte foi trocada ou retirada. */
+export interface ProofCut {
+    at: Date
+    source: string
+}
+
+/** O que uma fonte comprova só vale até ela sair, mesmo que a leitura dela termine depois. */
+export const provenBy = (cuts: readonly ProofCut[], source: string, at: number) => !cuts.some((cut) => cut.source === source && at >= new Date(cut.at).getTime())
+
+/** Como a prova de um início fica guardada na versão. */
+export const proofEntry = (source: string, at: Date | string) => `${source}|${new Date(at).getTime()}`
+
+/** Inícios que ainda têm uma fonte que os comprove. Os gravados antes de a fonte ser registrada valem. */
+export function provenStarts(starts: readonly (Date | string)[], proofs: readonly string[], cuts: readonly ProofCut[]): (Date | string)[] {
+    return starts.filter((start) => {
+        const at = new Date(start).getTime()
+        const sources = proofs.filter((entry) => entry.endsWith(`|${at}`)).map((entry) => entry.slice(0, entry.lastIndexOf("|")))
+        return sources.length === 0 || sources.some((source) => provenBy(cuts, source, at))
+    })
+}
+
 export interface TimeSegment {
     startAt: number
     endAt: number

@@ -58,19 +58,23 @@ interface RunPage {
 }
 
 /** Execuções da mais nova para a mais antiga. Cada página começa onde a anterior parou: uma execução nova no meio da leitura não desloca as outras. */
-async function* runPages(source: DeploySource, { commit = null, from = null, to = null }: { commit?: string | null; from?: number | null; to?: number | null }, signal?: AbortSignal): AsyncGenerator<RunPage> {
-    const seen = new Set<number>()
+async function* runPages(source: DeploySource, { commit = null, from = null, to = null, known = [] }: { commit?: string | null; from?: number | null; to?: number | null; known?: readonly number[] }, signal?: AbortSignal): AsyncGenerator<RunPage> {
+    const seen = new Set<number>(known)
     let before = to
-    for (let page = 0; page < MAX_PAGES; page++) {
+    let page = 1
+    for (let read = 0; read < MAX_PAGES; read++) {
         const created = from !== null && before !== null ? `${stamp(from)}..${stamp(before)}` : from !== null ? `>=${stamp(from)}` : before !== null ? `<=${stamp(before)}` : null
-        const params = new URLSearchParams({ branch: source.branch, per_page: String(PAGE), ...(commit ? { head_sha: commit } : {}), ...(created ? { created } : {}) })
+        const params = new URLSearchParams({ branch: source.branch, per_page: String(PAGE), ...(page > 1 ? { page: String(page) } : {}), ...(commit ? { head_sha: commit } : {}), ...(created ? { created } : {}) })
         const { workflow_runs: found } = await githubGetWithPublicFallback<{ workflow_runs: Run[] }>(`/repos/${source.repository}/actions/workflows/${encodeURIComponent(source.workflow)}/runs?${params}`, { signal })
         const fresh = found.filter(({ id }) => !seen.has(id))
         for (const { id } of fresh) seen.add(id)
-        before = Math.min(before ?? Infinity, ...found.map((run) => Date.parse(run.created_at)))
+        const oldest = Math.min(before ?? Infinity, ...found.map((run) => Date.parse(run.created_at)))
+        // Uma página inteira criada no mesmo segundo: o intervalo não encolhe, então segue pela numeração.
+        page = oldest === before ? page + 1 : 1
+        before = oldest
         const end = found.length < PAGE
         yield { runs: fresh.filter((run) => isOwn(run, source) && (!commit || run.head_sha === commit)), oldest: before, end }
-        if (end || fresh.length === 0) return
+        if (end) return
     }
 }
 
@@ -94,34 +98,45 @@ export interface DeployScan {
     runs: number
     /** Havia jobs concluídos com sucesso e nenhum tinha o nome escolhido. */
     jobMissing: boolean
-    /** Até onde a leitura conferiu tudo; `null` = até agora. */
-    readUntil: Date | null
+    /** Onde continuar; `null` = conferiu tudo. */
+    next: ScanCursor | null
+}
+
+/** Ponto de uma varredura: já foi lido o que foi criado depois de `before` e, naquele segundo, as execuções de `seen`. */
+export interface ScanCursor {
+    before: Date
+    seen: number[]
 }
 
 /** Execuções que mudaram pouco antes da última leitura são relidas: a lista do GitHub pode chegar atrasada. */
 export const REREAD_MS = 10 * 60_000
 
-/** Deploys das execuções que mudaram desde `since`, das mais antigas para as novas: o que não couber continua daí na próxima leitura. */
-export async function readDeploys(source: DeploySource, since: Date, signal?: AbortSignal): Promise<DeployScan> {
-    const changed: Run[] = []
-    let complete = false
-    for await (const { runs, end } of runPages(source, { from: Number(since) - RERUN_MS }, signal)) {
-        changed.push(...runs.filter((run) => new Date(run.updated_at) >= since))
-        complete = end
-    }
-    changed.sort((a, b) => a.updated_at.localeCompare(b.updated_at))
-    // As relidas não contam no limite: sozinhas, elas impediriam a leitura de avançar.
-    const reread = changed.filter((run) => Date.parse(run.updated_at) <= Number(since) + REREAD_MS).length
-    const batch = changed.slice(0, reread + JOB_READS)
+/** Deploys das execuções que mudaram desde `since`, das criadas por último para as mais antigas. O que não couber continua em `next`. */
+export async function readDeploys(source: DeploySource, since: Date, cursor: ScanCursor | null, signal?: AbortSignal): Promise<DeployScan> {
     const deploys: ProvenDeploy[] = []
-    let [named, succeeded] = [false, false]
-    for (const run of batch) {
-        const jobs = await jobsOf(source.repository, run.id, signal)
-        named ||= jobs.some(({ name }) => name === source.job)
-        succeeded ||= jobs.some(({ conclusion }) => conclusion === "success")
-        deploys.push(...provenIn(run, jobs, source))
+    let [named, succeeded, reads] = [false, false, 0]
+    let next: ScanCursor | null = cursor
+    /** Avança o ponto. As execuções do mesmo segundo se acumulam. */
+    const advance = (before: number, ids: readonly number[]) => {
+        next = { before: new Date(before), seen: next && Number(next.before) === before ? [...new Set([...next.seen, ...ids])] : [...ids] }
     }
-    return { deploys, runs: batch.length, jobMissing: succeeded && !named, readUntil: !complete ? since : batch.length < changed.length ? new Date(batch.at(-1)!.updated_at) : null }
+    const scan = (pending: ScanCursor | null): DeployScan => ({ deploys, runs: reads, jobMissing: succeeded && !named, next: pending })
+    for await (const { runs, oldest, end } of runPages(source, { from: Number(since) - RERUN_MS, to: cursor && Number(new Date(cursor.before)), known: cursor?.seen }, signal)) {
+        for (const run of [...runs].sort((a, b) => b.created_at.localeCompare(a.created_at))) {
+            if (new Date(run.updated_at) >= since) {
+                if (reads >= JOB_READS) return scan(next)
+                const jobs = await jobsOf(source.repository, run.id, signal)
+                reads += 1
+                named ||= jobs.some(({ name }) => name === source.job)
+                succeeded ||= jobs.some(({ conclusion }) => conclusion === "success")
+                deploys.push(...provenIn(run, jobs, source))
+            }
+            advance(Date.parse(run.created_at), [run.id])
+        }
+        if (end) return scan(null)
+        advance(oldest, [])
+    }
+    return scan(next)
 }
 
 /** O deploy concluído mais recente até `until`: a versão que estava no ar naquele momento. */

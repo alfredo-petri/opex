@@ -21,6 +21,8 @@ export interface ReleaseReading {
     offAir: number
     /** Lotes certos de uma hora que não dá mais para refazer: as medições deles já venceram. */
     expired: number
+    /** Horas que só dá para somar com as medições de cada lote. */
+    rebuilt: number
 }
 
 export interface DetailLimits {

@@ -2,7 +2,7 @@ import { TelemetrySourceError } from "@nandobfer/integracoes/telemetria/integrat
 import { Environment } from "@/features/environments/server/models"
 import { GithubError, githubGetWithPublicFallback } from "@/features/github/client"
 import { runAfterResponse } from "@/lib/after-response"
-import { requireRevocable, revokeCredential } from "@/features/production-telemetry/server/credential"
+import { requireRevocable, requireSourceChange, revokeCredential } from "@/features/production-telemetry/server/credential"
 import { DomainError } from "@/lib/api/route"
 import { recordAudit } from "@/lib/audit/record"
 import { dbConnect } from "@/lib/db"
@@ -13,6 +13,7 @@ import { telemetry } from "@/lib/telemetry/server"
 import { OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, PANEL_FEATURE } from "../constants"
 import { groupOf, newGroupId, resolveGroups } from "../logic/groups"
 import { mappingAt, sameGroups, withMapping } from "../logic/mapping"
+import { actionsProof, environmentProof } from "../logic/releases"
 import { MAX_FEATURE_ID, OTHER_FEATURE, SDK_GROUP, type MetricGroup } from "../metric-types"
 import type { CreateObservabilityProjectValues, MetricGroupOutput, UpdateObservabilityProjectValues } from "../project-schemas"
 import type { ObservabilityProjectDetailDto, ProjectIssue } from "../types"
@@ -247,7 +248,7 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
         await requireEnvironment(input.environmentId)
         change.environmentId = input.environmentId
         // Sem nenhuma versão registrada, não há nada a preservar: entram todos os deploys guardados.
-        change.environmentSince = (await ObservabilityRelease.exists({ project: id })) ? now : null
+        change.environmentSince = doc.proofCuts?.length || (await ObservabilityRelease.exists({ project: id })) ? now : null
     }
     const repository = input.repository === undefined ? doc.repository : (input.repository?.toLowerCase() ?? null)
     if (repository !== doc.repository) {
@@ -261,8 +262,10 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
         if (next || doc.deploy) change.deploy = next
     }
     const deployChanged = "deploy" in change
-    if ((doc.environmentId && "environmentId" in change) || (doc.deploy && deployChanged)) {
-        change.proofCuts = [...(doc.proofCuts ?? []), now]
+    if (deployChanged || "environmentId" in change) await requireSourceChange(id)
+    const ended = [...(doc.environmentId && "environmentId" in change ? [environmentProof(doc.environmentId, doc.environmentSince)] : []), ...(doc.deploy && deployChanged ? [actionsProof(doc.deploy.since)] : [])]
+    if (ended.length > 0) {
+        change.proofCuts = [...(doc.proofCuts ?? []), ...ended.map((source) => ({ at: now, source }))]
         // A fonte que ficou precisa dizer qual versão estava no ar neste momento.
         if (doc.deploy && !deployChanged) change.deploy = { ...doc.deploy, recheckAt: now }
     }
@@ -282,7 +285,7 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
     if (Object.keys(change).length === 0 && !mapping) return detailOf(observed)
     const saved = await save(observed, input.version, change, actor, now, mapping)
     if ("website" in change) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { umami: websiteSignal(saved.website, now) } })
-    if (deployChanged) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { deploys: null, deploysReadAt: null } })
+    if (deployChanged) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { deploys: null, deploysReadAt: null, deploysSince: null, deploysScan: null } })
     // As comparações concluídas valem por commit; as que falharam podem dar certo no repositório novo.
     if ("repository" in change) await ObservabilityDiff.deleteMany({ project: id, state: "failed" })
     return finish(doc, saved, actor)

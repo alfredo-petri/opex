@@ -42,10 +42,10 @@ async function receptionOf(id: string, now: Date): Promise<DetailReceptionDto | 
     }
 }
 
-/** Há lotes que dá para usar no período? Só uma hora cortada precisa das medições para saber. */
+/** Há lotes que dá para usar no período? Só uma hora refeita precisa das medições para saber. */
 async function readable(id: string, release: AirRelease, period: Period, now: Date): Promise<ReleaseReading> {
     const receipts = await readRelease(id, release, period, now, { series: false })
-    return receipts.batches.length > 0 && receipts.cut + receipts.offAir > 0 ? readRelease(id, release, period, now) : receipts
+    return receipts.batches.length > 0 && receipts.rebuilt > 0 ? readRelease(id, release, period, now) : receipts
 }
 
 async function collectProject({ id, name }: { id: string; name: string }, period: Period, now: Date): Promise<{ project: DetailProjectDto; pairs: FactDraft[]; operations: FactDraft[] }> {
