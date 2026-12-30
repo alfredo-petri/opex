@@ -26,6 +26,7 @@ interface Run {
     head_sha: string
     head_branch: string | null
     head_repository: { full_name: string } | null
+    created_at: string
     updated_at: string
 }
 
@@ -35,19 +36,54 @@ interface Job {
     completed_at: string | null
 }
 
-const RUNS = 30
+const PAGE = 100
+/** Travas de segurança de uma leitura. O que passar delas fica para a próxima. */
+const MAX_PAGES = 50
+const JOB_READS = 40
+const LIVE_JOB_READS = 100
 const OPTION_RUNS = 3
+/** O GitHub deixa reexecutar por 30 dias, e a lista segue a criação: uma volta a um deploy antigo está no meio dela. */
+const RERUN_MS = 31 * 24 * 60 * 60_000
 
 const isOwn = (run: Run, { repository, branch }: DeploySource) => !run.event.startsWith("pull_request") && run.head_branch === branch && run.head_repository?.full_name.toLowerCase() === repository.toLowerCase()
 
-async function runsOf(source: DeploySource, commit: string | null, signal?: AbortSignal): Promise<Run[]> {
-    const params = new URLSearchParams({ branch: source.branch, per_page: String(RUNS), ...(commit ? { head_sha: commit } : {}) })
-    const { workflow_runs: runs } = await githubGetWithPublicFallback<{ workflow_runs: Run[] }>(`/repos/${source.repository}/actions/workflows/${encodeURIComponent(source.workflow)}/runs?${params}`, { signal })
-    return runs.filter((run) => isOwn(run, source) && (!commit || run.head_sha === commit)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+const stamp = (at: number) => `${new Date(at).toISOString().slice(0, 19)}Z`
+
+interface RunPage {
+    runs: Run[]
+    /** Criação da execução mais antiga já lida. */
+    oldest: number
+    /** Não há mais nada depois desta página. */
+    end: boolean
+}
+
+/** Execuções da mais nova para a mais antiga. Cada página começa onde a anterior parou: uma execução nova no meio da leitura não desloca as outras. */
+async function* runPages(source: DeploySource, { commit = null, from = null, to = null }: { commit?: string | null; from?: number | null; to?: number | null }, signal?: AbortSignal): AsyncGenerator<RunPage> {
+    const seen = new Set<number>()
+    let before = to
+    for (let page = 0; page < MAX_PAGES; page++) {
+        const created = from !== null && before !== null ? `${stamp(from)}..${stamp(before)}` : from !== null ? `>=${stamp(from)}` : before !== null ? `<=${stamp(before)}` : null
+        const params = new URLSearchParams({ branch: source.branch, per_page: String(PAGE), ...(commit ? { head_sha: commit } : {}), ...(created ? { created } : {}) })
+        const { workflow_runs: found } = await githubGetWithPublicFallback<{ workflow_runs: Run[] }>(`/repos/${source.repository}/actions/workflows/${encodeURIComponent(source.workflow)}/runs?${params}`, { signal })
+        const fresh = found.filter(({ id }) => !seen.has(id))
+        for (const { id } of fresh) seen.add(id)
+        before = Math.min(before ?? Infinity, ...found.map((run) => Date.parse(run.created_at)))
+        const end = found.length < PAGE
+        yield { runs: fresh.filter((run) => isOwn(run, source) && (!commit || run.head_sha === commit)), oldest: before, end }
+        if (end || fresh.length === 0) return
+    }
 }
 
 /** Jobs de todas as tentativas: reexecutar um deploy antigo é uma volta a ele. */
-const jobsOf = async (repository: string, run: number, signal?: AbortSignal) => (await githubGetWithPublicFallback<{ jobs: Job[] }>(`/repos/${repository}/actions/runs/${run}/jobs?filter=all&per_page=100`, { signal })).jobs
+async function jobsOf(repository: string, run: number, signal?: AbortSignal): Promise<Job[]> {
+    const jobs: Job[] = []
+    for (let page = 1; page <= MAX_PAGES; page++) {
+        const { jobs: found } = await githubGetWithPublicFallback<{ jobs: Job[] }>(`/repos/${repository}/actions/runs/${run}/jobs?filter=all&per_page=${PAGE}&page=${page}`, { signal })
+        jobs.push(...found)
+        if (found.length < PAGE) break
+    }
+    return jobs
+}
 
 const provenIn = (run: Run, jobs: readonly Job[], { job }: DeploySource): ProvenDeploy[] =>
     jobs.flatMap(({ name, conclusion, completed_at: at }) => (name === job && conclusion === "success" && at ? [{ commit: run.head_sha, finishedAt: new Date(at) }] : []))
@@ -58,37 +94,57 @@ export interface DeployScan {
     runs: number
     /** Havia jobs concluídos com sucesso e nenhum tinha o nome escolhido. */
     jobMissing: boolean
+    /** Até onde a leitura conferiu tudo; `null` = até agora. */
+    readUntil: Date | null
 }
 
-/** Deploys das execuções que mudaram desde `since`. */
+/** Execuções que mudaram pouco antes da última leitura são relidas: a lista do GitHub pode chegar atrasada. */
+export const REREAD_MS = 10 * 60_000
+
+/** Deploys das execuções que mudaram desde `since`, das mais antigas para as novas: o que não couber continua daí na próxima leitura. */
 export async function readDeploys(source: DeploySource, since: Date, signal?: AbortSignal): Promise<DeployScan> {
+    const changed: Run[] = []
+    let complete = false
+    for await (const { runs, end } of runPages(source, { from: Number(since) - RERUN_MS }, signal)) {
+        changed.push(...runs.filter((run) => new Date(run.updated_at) >= since))
+        complete = end
+    }
+    changed.sort((a, b) => a.updated_at.localeCompare(b.updated_at))
+    // As relidas não contam no limite: sozinhas, elas impediriam a leitura de avançar.
+    const reread = changed.filter((run) => Date.parse(run.updated_at) <= Number(since) + REREAD_MS).length
+    const batch = changed.slice(0, reread + JOB_READS)
     const deploys: ProvenDeploy[] = []
-    let [named, succeeded, read] = [false, false, 0]
-    for (const run of await runsOf(source, null, signal)) {
-        if (new Date(run.updated_at) < since) break
+    let [named, succeeded] = [false, false]
+    for (const run of batch) {
         const jobs = await jobsOf(source.repository, run.id, signal)
-        read += 1
         named ||= jobs.some(({ name }) => name === source.job)
         succeeded ||= jobs.some(({ conclusion }) => conclusion === "success")
         deploys.push(...provenIn(run, jobs, source))
     }
-    return { deploys, runs: read, jobMissing: succeeded && !named }
+    return { deploys, runs: batch.length, jobMissing: succeeded && !named, readUntil: !complete ? since : batch.length < changed.length ? new Date(batch.at(-1)!.updated_at) : null }
 }
 
 /** O deploy concluído mais recente até `until`: a versão que estava no ar naquele momento. */
 export async function readLiveDeploy(source: DeploySource, until: Date, signal?: AbortSignal): Promise<ProvenDeploy | null> {
     let live: ProvenDeploy | null = null
-    for (const run of await runsOf(source, null, signal)) {
-        // As execuções seguintes pararam de mudar antes deste deploy.
-        if (live && live.finishedAt >= new Date(run.updated_at)) break
-        for (const deploy of provenIn(run, await jobsOf(source.repository, run.id, signal), source)) if (deploy.finishedAt <= until && (!live || deploy.finishedAt > live.finishedAt)) live = deploy
+    let reads = 0
+    for await (const { runs, oldest } of runPages(source, { to: Number(until) }, signal)) {
+        for (const run of [...runs].sort((a, b) => b.updated_at.localeCompare(a.updated_at))) {
+            // As execuções seguintes pararam de mudar antes deste deploy.
+            if (live && live.finishedAt >= new Date(run.updated_at)) break
+            if (reads++ >= LIVE_JOB_READS) return live
+            for (const deploy of provenIn(run, await jobsOf(source.repository, run.id, signal), source)) if (deploy.finishedAt <= until && (!live || deploy.finishedAt > live.finishedAt)) live = deploy
+        }
+        // Nem reexecutada, uma execução mais antiga que estas teria terminado depois.
+        if (live && oldest + RERUN_MS < Number(live.finishedAt)) break
     }
     return live
 }
 
 export async function readDeploysOf(source: DeploySource, commit: string, signal?: AbortSignal): Promise<ProvenDeploy[]> {
-    const runs = await runsOf(source, commit, signal)
-    return (await Promise.all(runs.map(async (run) => provenIn(run, await jobsOf(source.repository, run.id, signal), source)))).flat()
+    const deploys: ProvenDeploy[] = []
+    for await (const { runs } of runPages(source, { commit }, signal)) deploys.push(...(await Promise.all(runs.map(async (run) => provenIn(run, await jobsOf(source.repository, run.id, signal), source)))).flat())
+    return deploys
 }
 
 export const isMissingWorkflow = (error: unknown) => error instanceof GithubError && error.code === "NOT_FOUND"

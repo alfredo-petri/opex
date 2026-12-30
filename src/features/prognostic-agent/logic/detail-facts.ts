@@ -1,3 +1,4 @@
+import { PRODUCTION_STATUS } from "@/features/production-telemetry/status"
 import { formatValue } from "./facts"
 import type { ReleaseReading } from "@/features/production-telemetry/detail"
 import type { TestReading } from "@/features/epics/telemetry/server/read"
@@ -23,9 +24,9 @@ const STATES = { empty: "envia telemetria, e nada chegou no período", failed: "
 /** O que há em cada versão, no texto entregue ao agente. Os valores vão nos fatos. */
 export function detailBlock({ projects }: DetailDataDto): string {
     return projects
-        .flatMap(({ id, name, state, releases, omitted, warning }) => {
-            const late = warning ? [`  lacuna | ${warning}`] : []
-            if (state !== "data") return [`Projeto ${id} (${name}): ${STATES[state]}`, ...late]
+        .flatMap(({ id, name, state, releases, omitted, warning, excluded, reception }) => {
+            const late = [...(warning ? [warning] : []), ...excluded].map((gap) => `  lacuna | ${gap}`)
+            if (state !== "data") return [`Projeto ${id} (${name}): ${STATES[state]}${reception ? ` | coleta agora: ${PRODUCTION_STATUS[reception.status].label}` : ""}`, ...late]
             return [
                 `Projeto ${id} (${name})${omitted ? ` | mais ${omitted} versões com dados ficaram de fora` : ""}`,
                 ...late,

@@ -28,7 +28,7 @@ function situationOf({ configured, credentialSince, previousUntil, revokedAt }: 
 
 /** Gerar, trocar e revogar a credencial. O segredo existe só no estado desta tela, até fechar a janela. */
 export function CredentialCard({ project, data }: { project: string; data: ProductionTelemetryDto }) {
-    const { configured, blocked, revision } = data
+    const { configured, blocked, revokeBlocked, revision } = data
     // A revisão que a pessoa viu ao abrir: uma mudança feita em outra janela é recusada pelo servidor.
     const [asking, setAsking] = useState<{ action: Asking; revision: number } | null>(null)
     const [issued, setIssued] = useState<IssuedCredentialDto | null>(null)
@@ -65,9 +65,9 @@ export function CredentialCard({ project, data }: { project: string; data: Produ
                         <KeyRound aria-hidden /> {configured ? "Trocar credencial" : "Gerar credencial"}
                     </ReasonButton>
                     {configured && (
-                        <Button type="button" size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => ask("revoke")}>
+                        <ReasonButton size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabledReason={revokeBlocked} onClick={() => ask("revoke")}>
                             Revogar
-                        </Button>
+                        </ReasonButton>
                     )}
                 </div>
             </CardContent>

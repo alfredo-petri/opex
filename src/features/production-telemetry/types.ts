@@ -122,6 +122,8 @@ export interface ProductionTelemetryDto {
     configured: boolean
     /** Por que não dá para gerar uma credencial aqui. */
     blocked: string | null
+    /** Por que não dá para revogar a credencial aqui. */
+    revokeBlocked: string | null
     /** Vai de volta ao gerar ou revogar: uma mudança feita em outro lugar é recusada. */
     revision: number
     credentialSince: string | null

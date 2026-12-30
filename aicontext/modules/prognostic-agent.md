@@ -31,6 +31,8 @@ Somam-se às outras fontes, sem substituí-las.
 
 - **Coleta** (`server/detail.ts`): antes de ler, atualiza o histórico de deploys do projeto. Se o GitHub falhar, segue e avisa até quando os
   deploys foram conferidos. Lê até 5 versões por projeto que estiveram no ar no período, cada uma sozinha; as que ficam de fora são citadas.
+  Só ocupam o limite as versões com lote que possa ser usado. As outras aparecem com o motivo (`excluded`), e as omitidas são só as que têm
+  dados.
 - **Fatos**: os pares comparáveis primeiro, depois as operações, sempre de uma versão só. A chave inclui versão, condições e **limites das
   faixas**: dois conjuntos de faixas nunca viram o mesmo fato. O fato abre a versão na aba Telemetria (`versao`).
 - **Base mínima**: 30 medições de uma operação num mesmo lado. Só com dados detalhados a análise já pode rodar. Faltar dado aqui não impede
@@ -39,6 +41,8 @@ Somam-se às outras fontes, sem substituí-las.
 - **Ferramenta**: `read_operation_details`, nos dois motores, só quando há dados. Projeto, versão e período fora da análise são recusados.
 - **Etapa Dados** da nova análise de Produção, entre Vínculos e Motor (`POST /api/prognostic-agent/preview/data`): projeto, versões, período,
   operações, cobertura, perdas e o motivo quando faltam dados. Não usa IA, e uma falha não impede de seguir.
+  Mostra também a recepção no momento da leitura, igual à da aba Telemetria: situação, último recebimento, última recusa ou versão sem prova
+  e o que fazer. A tela diz a hora dela, porque não depende do período escolhido.
 - **Página da análise**: o mesmo resumo, congelado na coleta (`detailData`). Análises antigas não o têm e abrem normalmente.
 
 ## Análise de uma publicação de teste (OPE-293)

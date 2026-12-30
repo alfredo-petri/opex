@@ -11,7 +11,7 @@ import { DAY_MS, HISTORY_RETENTION_DAYS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJE
 import { formatMoment } from "../format"
 import { commitPair, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ReleaseSpan } from "../logic/releases"
 import type { DeliveriesState, DeliveryDto, ReleaseChangeDto, ReleaseDto } from "../types"
-import { isMissingWorkflow, readDeploys, readDeploysOf, readLiveDeploy, type DeploySource, type ProvenDeploy } from "./deploy-runs"
+import { isMissingWorkflow, readDeploys, readDeploysOf, readLiveDeploy, REREAD_MS, type DeploySource, type ProvenDeploy } from "./deploy-runs"
 import { findObservedProject, listObservedProjects, type ObservedProject } from "./registry"
 import { signal, stateId } from "./signals"
 import type { ReadWindow } from "./scope"
@@ -30,7 +30,7 @@ async function opexReleases(): Promise<FoundRelease[]> {
 }
 
 /** Depois de trocar o ambiente valem a versão que estava no ar na troca e os deploys seguintes: as anteriores não são reescritas. */
-async function deployedReleases({ id, doc: { environmentId, environmentSince } }: ObservedProject): Promise<FoundRelease[]> {
+async function deployedReleases({ id, doc: { environmentId, environmentSince, proofCuts } }: ObservedProject): Promise<FoundRelease[]> {
     if (!environmentId) return []
     const all = await EnvironmentDeploy.find({ environmentId, kind: { $in: ["deploy", "move"] }, status: "success", commit: { $ne: null }, finishedAt: { $ne: null } })
         .select({ commit: 1, version: 1, finishedAt: 1 })
@@ -38,7 +38,13 @@ async function deployedReleases({ id, doc: { environmentId, environmentSince } }
         .lean()
     const since = environmentSince ? new Date(environmentSince) : null
     const live = since ? all.filter(({ finishedAt }) => finishedAt && finishedAt <= since).at(-1) : undefined
-    const deploys = since ? [...(live ? [{ ...live, finishedAt: since }] : []), ...all.filter(({ finishedAt }) => finishedAt && finishedAt > since)] : all
+    const own = since ? [...(live ? [{ ...live, finishedAt: since }] : []), ...all.filter(({ finishedAt }) => finishedAt && finishedAt > since)] : all
+    // Quando outra fonte saiu, este ambiente continuou: a versão que ele tinha no ar vale também dali em diante.
+    const kept = (proofCuts ?? []).map((cut) => new Date(cut)).filter((cut) => !since || cut > since).flatMap((cut) => {
+        const running = own.filter(({ finishedAt }) => finishedAt && finishedAt <= cut).at(-1)
+        return running ? [{ ...running, finishedAt: cut }] : []
+    })
+    const deploys = [...own, ...kept]
     const found = new Map<string, FoundRelease>()
     for (const { commit, version, finishedAt } of deploys) {
         if (!commit || !finishedAt) continue
@@ -63,8 +69,8 @@ const toReleases = (project: string, deploys: readonly ProvenDeploy[]): FoundRel
 
 const deploySourceOf = ({ repository, doc: { deploy } }: ObservedProject): DeploySource | null => (repository && deploy ? { repository, workflow: deploy.workflow, job: deploy.job, branch: deploy.branch } : null)
 
-/** Execuções que mudaram pouco antes da última leitura são relidas: a lista do GitHub pode chegar atrasada. */
-const REREAD_MS = 10 * 60_000
+/** Instantes em que falta registrar a versão que estava no ar: a ativação e a saída da outra fonte. */
+const missingAnchors = ({ since, baselineAt, recheckAt }: NonNullable<ObservedProject["doc"]["deploy"]>): Date[] => [...(baselineAt ? [] : [since]), ...(recheckAt ? [recheckAt] : [])].map((at) => new Date(at))
 
 /**
  * Grava as versões publicadas pelo GitHub Actions desde a ativação, e a que estava no ar nela. Devolve se o histórico mudou. Uma falha do
@@ -79,19 +85,26 @@ async function syncActions(project: ObservedProject, now: Date): Promise<boolean
     try {
         const state = await ObservabilityState.findById(stateId(project.id)).lean<IObservabilityState | null>()
         const from = deploy.baselineAt && state?.deploysReadAt ? new Date(Number(state.deploysReadAt) - REREAD_MS) : since
-        const live = deploy.baselineAt ? null : await readLiveDeploy(source, since)
-        const { deploys, runs, jobMissing } = await readDeploys(source, from)
-        const changed = await saveReleases(toReleases(project.id, [...(live ? [{ ...live, finishedAt: since }] : []), ...deploys.filter(({ finishedAt }) => finishedAt > since)]), now)
-        // Só depois de gravar: sem a marca, a próxima leitura refaz a versão da ativação.
-        if (!deploy.baselineAt) await ObservabilityProject.updateOne({ _id: project.id, "deploy.since": deploy.since }, { $set: { "deploy.baselineAt": now } })
+        const anchored: ProvenDeploy[] = []
+        for (const at of missingAnchors(deploy)) {
+            const live = await readLiveDeploy(source, at)
+            if (live) anchored.push({ ...live, finishedAt: at })
+        }
+        const { deploys, runs, jobMissing, readUntil } = await readDeploys(source, from)
+        const changed = await saveReleases(toReleases(project.id, [...anchored, ...deploys.filter(({ finishedAt }) => finishedAt > since)]), now)
+        // Só depois de gravar: sem a marca, a próxima leitura refaz a versão daqueles instantes.
+        if (missingAnchors(deploy).length > 0) await ObservabilityProject.updateOne({ _id: project.id, "deploy.since": deploy.since, "deploy.recheckAt": deploy.recheckAt ?? null }, { $set: { "deploy.baselineAt": deploy.baselineAt ?? now, "deploy.recheckAt": null } })
         const missing = jobMissing || (runs === 0 && state?.deploys?.state === "missing")
         const proven = await ObservabilityRelease.exists({ project: project.id, starts: { $gte: since } })
         const found = missing
             ? signal("missing", `As últimas execuções não têm o job "${source.job}". Edite o projeto e escolha outro.`, now)
-            : proven
-              ? signal("ok", "Os deploys do GitHub Actions estão sendo lidos.", now)
-              : signal("partial", "Nenhum deploy com sucesso foi encontrado neste job.", now)
-        await save({ deploys: found, deploysReadAt: now })
+            : readUntil
+              ? signal("partial", "Há execuções do GitHub Actions ainda não lidas. A leitura continua de onde parou.", now)
+              : proven
+                ? signal("ok", "Os deploys do GitHub Actions estão sendo lidos.", now)
+                : signal("partial", "Nenhum deploy com sucesso foi encontrado neste job.", now)
+        // A marca só anda até onde tudo foi conferido.
+        await save({ deploys: found, deploysReadAt: readUntil ? new Date(Math.max(Number(readUntil), Number(state?.deploysReadAt ?? 0))) : now })
         return changed
     } catch (error) {
         if (!(error instanceof GithubError)) throw error
@@ -118,10 +131,11 @@ export async function refreshDeploys(project: ObservedProject, now: Date): Promi
     let warning: string | null = null
     if (deploySourceOf(project)) {
         const known = await read()
-        if (!known?.deploysReadAt || Number(now) - Number(known.deploysReadAt) > FRESH_MS || known.deploys?.state === "unavailable") changed = (await syncActions(project, now)) || changed
+        const isLate = (state: IObservabilityState | null) => !state?.deploysReadAt || Number(now) - Number(state.deploysReadAt) > FRESH_MS
+        if (isLate(known) || known?.deploys?.state === "unavailable" || missingAnchors(project.doc.deploy!).length > 0) changed = (await syncActions(project, now)) || changed
         const state = await read()
         if (state?.deploys?.state === "missing") warning = state.deploys.message
-        else if (state?.deploys?.state === "unavailable") warning = `${state.deploysReadAt ? `Os deploys foram conferidos no GitHub até ${formatMoment(new Date(state.deploysReadAt).toISOString())}` : "Os deploys ainda não foram conferidos no GitHub"}: uma troca de versão mais recente pode não estar considerada.`
+        else if (isLate(state) || state?.deploys?.state === "unavailable") warning = `${state?.deploysReadAt ? `Os deploys foram conferidos no GitHub até ${formatMoment(new Date(state.deploysReadAt).toISOString())}` : "Os deploys ainda não foram conferidos no GitHub"}: uma troca de versão mais recente pode não estar considerada.`
     }
     if (changed) await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: project.id, part: "releases" })
     return warning
@@ -155,8 +169,8 @@ export async function proveRelease(project: ObservedProject, commit: string, now
     let found: ProvenDeploy[] = []
     if (source && since) {
         try {
-            // A versão no ar na ativação só é conhecida pela leitura completa.
-            if (!project.doc.deploy!.baselineAt) await syncActions(project, now)
+            // A versão no ar na ativação, ou quando a outra fonte saiu, só é conhecida pela leitura completa.
+            if (missingAnchors(project.doc.deploy!).length > 0) await syncActions(project, now)
             found = (await readDeploysOf(source, commit, abort)).filter(({ finishedAt }) => finishedAt > since)
         } catch (error) {
             if (!(error instanceof GithubError)) throw error

@@ -18,6 +18,7 @@ import { DELETE, GET as STATUS, POST as ISSUE } from '@/app/api/observability/pr
 import { POST as TEST_POST } from '@/app/api/v1/test-telemetry/batches/route'
 import { TELEMETRY_LIMITS } from '@/features/epics/telemetry/contract'
 import { PRODUCTION_TELEMETRY_PATH } from '@/features/production-telemetry/contract'
+import { archiveObservabilityProject } from '@/features/observability/server/registry-write'
 import { revokeCredential } from '@/features/production-telemetry/server/credential'
 import { getProductionTelemetry } from '@/features/production-telemetry/server/view'
 
@@ -184,6 +185,19 @@ describe('credencial', () => {
     vi.restoreAllMocks()
     expect(hour().batches).toHaveLength(1)
     expect(await getProductionTelemetry(PROJECT, new Date(NOW))).toMatchObject({ configured: false, status: 'off' })
+  })
+
+  it('na prévia, nem revogar nem arquivar o projeto corta a credencial da produção', async () => {
+    vi.stubEnv('OPEX_PREVIEW', '1')
+    const before = structuredClone(source())
+    expect((await call(DELETE, { method: 'DELETE', body: { revision: 1 } })).body).toMatchObject({ code: 'TELEMETRY_BLOCKED' })
+    const { version } = db.projects.docs.find(({ _id }) => _id === PROJECT)! as { version: number }
+    await expect(archiveObservabilityProject(PROJECT, version, { id: 'dono', name: 'Dono', via: 'screen' }, new Date(NOW))).rejects.toMatchObject({ code: 'TELEMETRY_BLOCKED' })
+    expect(source()).toEqual(before)
+    expect(db.projects.docs.find(({ _id }) => _id === PROJECT)!.archivedAt).toBeNull()
+    expect(await getProductionTelemetry(PROJECT, new Date(NOW))).toMatchObject({ configured: true, revokeBlocked: expect.stringContaining('prévia') })
+    vi.stubEnv('OPEX_PREVIEW', '')
+    expect(await answer(fresh())).toEqual([200, 'accepted'])
   })
 
   it('projeto arquivado, prévia e acesso sem sessão não recebem nem geram credencial', async () => {

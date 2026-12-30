@@ -5,6 +5,7 @@ import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } f
 import type { MetricLayer } from "@/features/observability/metric-types"
 import type { AssociationDto, CoverageDto, SourceId, Verdict } from "@/features/observability/types"
 import type { ComparisonResult, Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, RunTrigger, Severity } from "./constants"
+import type { ProductionStatus } from "@/features/production-telemetry/status"
 import type { ReleaseDetailDto } from "@/features/production-telemetry/types"
 import type { PrognosticLimits, PrognosticSettings, ProposalBrief, ProposalContent } from "./schemas"
 
@@ -57,6 +58,17 @@ export interface TestFactDto {
     dimensions: { label: string; value: string }[]
 }
 
+/** Situação da recepção de um projeto no momento da leitura, qualquer que seja o período escolhido. */
+export interface DetailReceptionDto {
+    status: ProductionStatus
+    /** O que fazer. */
+    hint: string
+    /** O que o Opex viu por último: a recusa ou a versão sem prova. */
+    reason: string | null
+    lastReceivedAt: string | null
+    checkedAt: string
+}
+
 /** Dados detalhados de um projeto no período (OPE-294). */
 export interface DetailProjectDto {
     id: string
@@ -69,6 +81,10 @@ export interface DetailProjectDto {
     omitted: number
     /** Por que o histórico de deploys usado pode estar atrasado. */
     warning: string | null
+    /** Por que lotes de versões do período não puderam ser usados. */
+    excluded: string[]
+    /** Nula quando o projeto não envia ou não deu para ler. */
+    reception: DetailReceptionDto | null
 }
 
 export interface DetailDataDto {

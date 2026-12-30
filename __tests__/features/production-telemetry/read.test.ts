@@ -99,6 +99,22 @@ describe('recorte e cobertura', () => {
   })
 })
 
+describe('cobertura', () => {
+  const ratio = async (now: number) => (await read(COMMIT, { from: HOUR_START, to: END }, now)).coverage
+
+  it('num período encerrado, os minutos finais sem coleta contam como falta', async () => {
+    for (let at = 0; at < 49; at++) await minute(at)
+    const { ratio: covered, holes } = await ratio(END + 3 * DAY)
+    expect(covered).toBeCloseTo(49 / 60, 2)
+    expect(holes.length).toBeGreaterThan(0)
+  })
+
+  it('o envio que ainda pode estar a caminho não conta', async () => {
+    for (let at = 0; at < 60; at++) await minute(at)
+    expect((await read(COMMIT, { from: HOUR_START, to: END + 5 * MINUTE }, END + 5 * MINUTE)).coverage.ratio).toBe(1)
+  })
+})
+
 describe('versões com dados', () => {
   it('aparecem pelos recibos, sem depender de nenhum contador', async () => {
     await minute(0)

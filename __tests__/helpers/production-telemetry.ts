@@ -50,6 +50,8 @@ export const NEXT = 'b'.repeat(40)
 export interface FakeRun {
   id: number
   sha: string
+  /** Criação da execução; sem ela, o fim do job. */
+  created?: number
   /** Fim do job de deploy; `null` = ainda rodando. */
   at: number | null
   conclusion?: string
@@ -71,8 +73,17 @@ function actions(path: string): unknown {
     const deploy = (at: number | null, conclusion: string | null) => ({ name: 'Deploy production', conclusion, completed_at: at && time(at) })
     return { jobs: [deploy(run.at, run.at ? (run.conclusion ?? 'success') : null), ...(run.retries ?? []).map((at) => deploy(at, 'success')), ...(run.others ?? []).map((job) => ({ ...job, completed_at: run.at && time(run.at + MINUTE) }))] }
   }
-  const head = /head_sha=(\w+)/.exec(path)?.[1]
-  return { workflow_runs: runs.filter(({ sha }) => !head || sha === head).map(({ id, sha, at, event = 'push', branch = 'main', repo = REPO }) => ({ id, head_sha: sha, head_branch: branch, event, head_repository: { full_name: repo }, updated_at: time((at ?? Date.now()) + 2 * MINUTE) })) }
+  // Como o GitHub: da criada por último para a mais antiga, uma página por vez, no intervalo de criação pedido.
+  const query = new URL(path, 'https://api.github.com').searchParams
+  const head = query.get('head_sha')
+  const range = query.get('created') ?? ''
+  const [from, to] = range.startsWith('>=') ? [range.slice(2), null] : range.startsWith('<=') ? [null, range.slice(2)] : range ? range.split('..') : [null, null]
+  const found = runs
+    .map((run) => ({ ...run, created: Math.floor((run.created ?? run.at ?? Date.now()) / 1000) * 1000 }))
+    .filter(({ sha, created }) => (!head || sha === head) && (!from || created >= Date.parse(from)) && (!to || created <= Date.parse(to)))
+    .sort((a, b) => b.created - a.created)
+    .slice(0, Number(query.get('per_page')))
+  return { workflow_runs: found.map(({ id, sha, at, created, event = 'push', branch = 'main', repo = REPO }) => ({ id, head_sha: sha, head_branch: branch, event, head_repository: { full_name: repo }, created_at: time(created), updated_at: time((at ?? Date.now()) + 2 * MINUTE) })) }
 }
 
 /** Projeto com o deploy lido do GitHub Actions desde `since`. */

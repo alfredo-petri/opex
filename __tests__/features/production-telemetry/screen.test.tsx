@@ -32,6 +32,7 @@ const { reading, ...detail } = releaseDetail(lightDuration('classic', 30), light
 const state = (change: Partial<ProductionTelemetryDto> = {}): ProductionTelemetryDto => ({
   configured: true,
   blocked: null,
+  revokeBlocked: null,
   revision: 3,
   credentialSince: AT,
   previousUntil: null,
@@ -173,6 +174,15 @@ it('revoga com a revisão que a pessoa viu', async () => {
   fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revogar credencial' }))
   await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(URL_, { data: { revision: 3 } }))
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+})
+
+it('na prévia não abre a confirmação de revogar', async () => {
+  telemetry = state({ revokeBlocked: 'Não dá para revogar a credencial na prévia.' })
+  page()
+  await screen.findByText(/Em uso desde/)
+  expect(screen.getByRole('button', { name: 'Revogar' }).getAttribute('aria-disabled')).toBe('true')
+  press('Revogar')
+  expect(screen.queryByRole('alertdialog')).toBeNull()
 })
 
 it('bloqueada diz o motivo e não gera', async () => {

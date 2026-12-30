@@ -80,6 +80,7 @@ endereço público (`APP_URL`).
 - **Trocar** mantém a anterior por 24 horas. Trocar de novo antes disso encerra a mais antiga na hora.
 - **Revogar** vale na hora para as duas. Um lote já conferido perde a gravação, porque a revisão das horas muda. O que já chegou fica.
 - **Arquivar** o projeto revoga. Restaurar não a devolve: gere outra.
+- **Na prévia** não dá para revogar, nem arquivar um projeto com credencial em uso: o banco é o da produção, e a coleta real pararia.
 - Gerar, trocar e revogar levam a `revision` que a pessoa viu; se outra janela mudou antes, a resposta é 409. As três são auditadas.
 
 ## Versões no ar (`server/releases.ts`)
@@ -92,6 +93,11 @@ O commit do lote é só uma alegação. A versão vem de `observability_releases
 - Fora do período: por até 30 minutos a versão pode ter voltado num rollback ainda sem prova (`RELEASE_PENDING`); depois, `RELEASE_ENDED`.
 - **A recepção não consulta o GitHub a cada lote** de uma versão conhecida: uma queda dele viraria perda de dados. Por isso um lote pode
   entrar antes de o deploy seguinte ser descoberto. Quem corrige é a leitura.
+- **A prova vale enquanto a fonte vale.** Trocar ou retirar o ambiente ou o workflow encerra, naquele instante, o que a fonte comprovava
+  (`proofCuts`). Os períodos anteriores ficam. Daí em diante só conta a versão que a fonte nova, ou a que ficou, disser que estava no ar.
+  Sem nenhuma, os lotes seguintes não entram.
+- A leitura do GitHub percorre todas as páginas, incluindo execuções criadas até 31 dias antes, que podem ter sido reexecutadas. São até 40
+  execuções novas por vez, das mais antigas para as novas; `deploysReadAt` só avança até onde tudo foi conferido, e a análise avisa.
 
 ## Leitura (`server/read.ts`)
 
@@ -100,6 +106,7 @@ O commit do lote é só uma alegação. A versão vem de `observability_releases
 - Passados os 7 dias dos lotes, uma hora cortada não pode ser refeita: ela fica de fora e aparece como lacuna. Nunca entra a hora inteira.
 - Versões e lotes aceitos saem dos **recibos gravados com as medições**. Uma falha ao atualizar contadores não esconde dados.
 - Cobertura é a parte do **tempo no ar** com coleta, contada desde que a credencial existe.
+  Só os últimos 11 minutos antes da leitura têm folga, porque o envio pode estar a caminho. No passado, minuto sem coleta é falta.
 - Comparação, percentis e perdas seguem `epic-test-telemetry.md`, "Leitura e comparação". Os limites das faixas fazem parte da
   identidade da comparação: a mesma medida com faixas diferentes forma pares separados, e a tela e o relatório avisam.
 - **Versões nunca se somam**, nem etapas aninhadas.

@@ -239,15 +239,49 @@ describe("coleta", () => {
         runs.push({ id: 1, sha: "c".repeat(40), at: LIVE + 3 * HOUR })
         const { projects } = await previewDetail({ epicId: EPIC, taskIds: [], period: "7d" }, NOW)
         expect(projects[0]!.releases[0]).toMatchObject({ batches: 1, operations: [{ count: 40 }] })
-        expect(projects[0]!.releases[0]!.gaps.join()).toContain("outra versão estava no ar")
+        expect(projects[0]!.releases[0]!.gaps.join()).toContain("não comprovam esta versão no ar")
     })
 
     it("a falha dos dados detalhados vira aviso e não derruba a análise", async () => {
         const find = vi.spyOn(store.sources, "findById").mockImplementation(() => {
             throw new Error("mongodb://usuario:senha@host")
         })
-        expect(await previewDetail({ epicId: EPIC, taskIds: [], period: "7d" }, NOW)).toEqual({ ready: false, projects: [{ id: PROJECT, name: "Dndicas", state: "failed", releases: [], omitted: 0, warning: null }] })
+        expect(await previewDetail({ epicId: EPIC, taskIds: [], period: "7d" }, NOW)).toEqual({ ready: false, projects: [{ id: PROJECT, name: "Dndicas", state: "failed", releases: [], omitted: 0, warning: null, excluded: [], reception: null }] })
         find.mockRestore()
+    })
+
+    it("versões sem lote que possa ser usado não ocupam o lugar das que têm", async () => {
+        db.releases.docs.length = 0
+        const commits = [COMMIT, ..."12345".split("").map((digit) => digit.repeat(40))]
+        for (const [index, commit] of commits.entries()) addRelease(commit, [LIVE + index * 5 * HOUR])
+        for (const [index, commit] of commits.entries()) await send(LIVE + (index * 5 + 2) * HOUR, commit, { rust: [40, 7] })
+        // Descobertos depois: nas cinco mais novas, outra versão já estava no ar quando os lotes chegaram.
+        addRelease("e".repeat(40), commits.slice(1).map((_, index) => LIVE + ((index + 1) * 5 + 1) * HOUR))
+        const { ready, projects } = await previewDetail({ epicId: EPIC, taskIds: [], period: "7d" }, NOW)
+        expect(ready).toBe(true)
+        expect(projects[0]).toMatchObject({ state: "data", omitted: 0, releases: [{ release: { id: ID } }] })
+        expect(projects[0]!.excluded).toHaveLength(5)
+    })
+
+    it("conta como omitidas só as versões com dados além do limite", async () => {
+        db.releases.docs.length = 0
+        const commits = "1234567".split("").map((digit) => digit.repeat(40))
+        for (const [index, commit] of commits.entries()) addRelease(commit, [LIVE + index * 5 * HOUR])
+        for (const [index, commit] of commits.entries()) await send(LIVE + (index * 5 + 2) * HOUR, commit, { rust: [40, 7] })
+        addRelease("e".repeat(40), [LIVE + HOUR])
+        const { projects } = await previewDetail({ epicId: EPIC, taskIds: [], period: "7d" }, NOW)
+        expect(projects[0]).toMatchObject({ omitted: 1 })
+        expect(projects[0]!.releases).toHaveLength(5)
+    })
+
+    it("sem dados no período, diz a situação da recepção, o último recebimento e o que fazer", async () => {
+        const reception = async () => (await previewDetail({ epicId: EPIC, taskIds: [], period: "7d" }, NOW)).projects[0]
+        expect(await reception()).toMatchObject({ state: "empty", reception: { status: "waiting", lastReceivedAt: null, checkedAt: new Date(NOW).toISOString() } })
+        const at = new Date(NOW - 60_000)
+        Object.assign(store.sources.docs[0]!, { unproven: { at, commit: "f".repeat(40) } })
+        expect(await reception()).toMatchObject({ reception: { status: "unproven", reason: expect.stringContaining("fffffff"), hint: expect.stringMatching(/deploy/i) } })
+        await send(LIVE + HOUR, COMMIT, { rust: [40, 7] })
+        expect(await reception()).toMatchObject({ state: "data", reception: { lastReceivedAt: expect.any(String) } })
     })
 
     it("projeto que não envia telemetria não consulta o GitHub nem oferece a ferramenta", async () => {

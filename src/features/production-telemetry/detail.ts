@@ -17,7 +17,7 @@ export interface ReleaseReading {
     coverage: CoverageSummary
     /** Lotes que cruzam uma ponta do período. */
     cut: number
-    /** Lotes recebidos de quando os deploys mostram que outra versão estava no ar. */
+    /** Lotes recebidos de quando os deploys não comprovam a versão no ar. */
     offAir: number
     /** Lotes certos de uma hora que não dá mais para refazer: as medições deles já venceram. */
     expired: number
@@ -73,7 +73,8 @@ function rowsOf({ series, catalog }: Pick<ReleaseReading, "series" | "catalog">)
 /** O que a coleta não cobriu, em frases. */
 export function collectionGaps({ batches, coverage, losses, cut, offAir, expired }: Pick<ReleaseReading, "batches" | "coverage" | "losses" | "cut" | "offAir" | "expired">): string[] {
     const left = [
-        ...(offAir ? [`${offAir} ${offAir === 1 ? "lote ficou" : "lotes ficaram"} de fora: os deploys mostram que outra versão estava no ar.`] : []),
+        ...(cut ? [`${cut} ${cut === 1 ? "lote ficou" : "lotes ficaram"} de fora por cruzar o começo ou o fim do período.`] : []),
+        ...(offAir ? [`${offAir} ${offAir === 1 ? "lote ficou" : "lotes ficaram"} de fora: os deploys não comprovam esta versão no ar naquele momento.`] : []),
         ...(expired ? [`${expired} ${expired === 1 ? "lote ficou" : "lotes ficaram"} de fora: a hora precisava ser refeita, e as medições de cada lote só ficam guardadas por 7 dias.`] : []),
     ]
     if (batches.length === 0) return ["Nenhum lote desta versão no período.", ...left]
@@ -82,7 +83,6 @@ export function collectionGaps({ batches, coverage, losses, cut, offAir, expired
         ...(coverage.ratio !== null && coverage.ratio < MIN_COVERAGE ? [`A coleta cobriu ${Math.floor(coverage.ratio * 100)}% do tempo em que a versão esteve no ar.`] : []),
         ...(lost ? [`Perdas na coleta: ${lost}.`] : []),
         ...(losses.sampling !== null && losses.sampling < 1 ? [`Parte do uso foi medida: a menor amostragem foi de ${Math.round(losses.sampling * 100)}%.`] : []),
-        ...(cut ? [`${cut} ${cut === 1 ? "lote ficou" : "lotes ficaram"} de fora por cruzar o começo ou o fim do período.`] : []),
         ...left,
     ]
 }

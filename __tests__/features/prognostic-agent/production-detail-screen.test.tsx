@@ -123,8 +123,8 @@ afterEach(cleanup)
 const { reading: _reading, ...release } = releaseDetail(lightDuration("classic", 30), lightDuration("rust", 210))
 const detailData: DetailDataDto = {
     projects: [
-        { id: "dndicas", name: "Dndicas", state: "data", releases: [release], omitted: 0, warning: "Deploys conferidos até 29/12 às 15:00." },
-        { id: "site", name: "Site", state: "off", releases: [], omitted: 0, warning: null },
+        { id: "dndicas", name: "Dndicas", state: "data", releases: [release], omitted: 0, warning: "Deploys conferidos até 29/12 às 15:00.", excluded: [], reception: { status: "receiving", hint: "", reason: null, lastReceivedAt: "2026-12-29T18:00:00.000Z", checkedAt: "2026-12-29T18:01:00.000Z" } },
+        { id: "site", name: "Site", state: "off", releases: [], omitted: 0, warning: null, excluded: [], reception: null },
     ],
     ready: true,
 }
@@ -150,6 +150,17 @@ describe("etapa Dados", () => {
         expect(screen.getByRole("region", { name: "Dados detalhados de Site" }).textContent).toContain("não envia telemetria detalhada")
         expect(calls("/preview/data")).toEqual([[expect.any(String), { epicId: EPIC, taskIds: [], period: expect.any(String) }]])
         expect([calls("/check"), calls("/runs")]).toEqual([[], []])
+    })
+
+    it("sem dados no período, mostra a recusa, o último recebimento e o que fazer", async () => {
+        routes.post["/preview/data"] = {
+            ready: false,
+            projects: [{ id: "dndicas", name: "Dndicas", state: "empty", releases: [], omitted: 0, warning: null, excluded: ["Versão aaaaaaa: 2 lotes ficaram de fora."], reception: { status: "refused", hint: "Corrija o envio.", reason: "Última recusa: Lote fora do contrato em measurements.0.", lastReceivedAt: "2026-12-29T18:00:00.000Z", checkedAt: "2026-12-29T18:01:00.000Z" } }],
+        } satisfies DetailDataDto
+        await openData()
+        const text = (await screen.findByRole("region", { name: "Dados detalhados de Dndicas" })).textContent
+        for (const part of ["Nenhum lote que possa ser usado no período escolhido", "Lotes recusados", "último recebimento em", "Lote fora do contrato em measurements.0", "Corrija o envio.", "2 lotes ficaram de fora"]) expect(text).toContain(part)
+        expect(refused(button("Continuar"))).toBe(false)
     })
 
     it("falha mostra o motivo, tenta de novo e não impede de seguir", async () => {

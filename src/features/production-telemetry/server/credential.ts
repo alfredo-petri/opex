@@ -30,6 +30,17 @@ export function credentialBlocker({ id, archivedAt }: Pick<ObservedProject, "id"
     return publicEndpoint(PRODUCTION_TELEMETRY_PATH) ? null : "O Opex não tem endereço público configurado (APP_URL): a aplicação não teria para onde enviar."
 }
 
+/** Por que a credencial em uso não pode ser revogada aqui; `null` = pode. Na prévia, cortaria a coleta da produção. */
+export const revocationBlocker = ({ current }: Pick<IProductionTelemetrySource, "current">): string | null =>
+    current && isPreviewInstance() ? "Não dá para revogar a credencial na prévia: ela usa o banco da produção. Faça isso no Opex publicado." : null
+
+/** Recusa antes de qualquer mudança que revogaria a credencial em uso. */
+export async function requireRevocable(projectId: string): Promise<void> {
+    const source = await ProductionTelemetrySource.findById(projectId).lean()
+    const blocked = source && revocationBlocker(source)
+    if (blocked) throw new DomainError(409, blocked, "TELEMETRY_BLOCKED")
+}
+
 const conflict = () => new DomainError(409, "A credencial mudou em outro lugar. Confira a situação antes de tentar de novo.", "VERSION_CONFLICT")
 
 /** Gera a credencial (ou outra, no lugar da atual). O segredo sai só daqui, uma vez. `revision` é a que a pessoa viu. */
@@ -72,6 +83,7 @@ export async function issueCredential(projectId: string, revision: number, actor
  */
 export async function revokeCredential(projectId: string, revision: number | null, actorId: string, now = new Date()): Promise<void> {
     await dbConnect()
+    await requireRevocable(projectId)
     const known = await ProductionTelemetrySource.findById(projectId).lean()
     if (revision === null && !known?.current) return
     if (!known?.current) throw new DomainError(409, "Este projeto já não recebe telemetria.", "INVALID_STATE")

@@ -22,8 +22,10 @@ export interface IObservabilityProject {
     environmentSince: Date | null
     /** `dono/nome` no GitHub. */
     repository: string | null
-    /** Job do GitHub Actions que publica o projeto. Vale a partir de `since`; `baselineAt` = a versão no ar naquele momento já foi registrada. */
-    deploy?: { workflow: string; job: string; branch: string; since: Date; baselineAt: Date | null } | null
+    /** Job do GitHub Actions que publica o projeto. Vale a partir de `since`; `baselineAt` = a versão no ar naquele momento já foi registrada; `recheckAt` = falta registrar a que estava no ar quando a outra fonte saiu. */
+    deploy?: { workflow: string; job: string; branch: string; since: Date; baselineAt: Date | null; recheckAt?: Date | null } | null
+    /** Quando uma fonte de deploy foi trocada ou retirada: a prova que ela deu não vale daí em diante. */
+    proofCuts?: Date[]
     /** Versões do mapeamento: cada hora é lida com a que valia nela. Vazia = sem métricas próprias. */
     mappings: MappingVersion[]
     /** Nome e funcionalidade exibidos, por operação (`grupo.valor`). Valem para todo o histórico. */
@@ -55,6 +57,7 @@ const ObservabilityProjectSchema = new Schema<IObservabilityProject>(
         environmentSince: { type: Date, default: null },
         repository: { type: String, default: null },
         deploy: { type: Schema.Types.Mixed, default: null },
+        proofCuts: { type: [Date], default: [] },
         mappings: { type: Schema.Types.Mixed, default: () => [] },
         operations: { type: Schema.Types.Mixed, default: () => [] },
         features: { type: Schema.Types.Mixed, default: () => [] },

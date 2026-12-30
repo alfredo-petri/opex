@@ -9,6 +9,8 @@ vi.mock('@/lib/db/models/ProductionTelemetry', async () => (await import('../../
 
 import { GithubError } from '@/features/github/client'
 import { BatchRefused } from '@/features/epics/telemetry/contract'
+import { updateObservabilityProjectSchema } from '@/features/observability/project-schemas'
+import { updateObservabilityProject } from '@/features/observability/server/registry-write'
 import { requireObservedProject } from '@/features/observability/server/registry'
 import { refreshDeploys, syncDeployChoice } from '@/features/observability/server/releases'
 import { airReleases, provenRelease, requireOnAir } from '@/features/production-telemetry/server/releases'
@@ -102,6 +104,97 @@ describe('trocas', () => {
       { commit: COMMIT, current: true, spans: [[NOW - 2 * HOUR, NOW]] },
       { commit: OLD, current: false, spans: [[NOW - 5 * HOUR, NOW - 2 * HOUR]] },
     ])
+  })
+})
+
+describe('muitas execuções desde a última leitura', () => {
+  const failed = (id: number, at: number): FakeRun => ({ id, sha: 'd'.repeat(40), at, conclusion: 'failure' })
+  const caughtUp = async () => {
+    const project = await requireObservedProject(PROJECT)
+    for (let read = 0; read < 10 && (await refreshDeploys(project, now)); read++);
+  }
+
+  it('acha o deploy intermediário que ficou além da primeira página', async () => {
+    addRelease(OLD, [NOW - 9 * HOUR])
+    runs.push(deploy({ id: 1000, at: NOW - 8 * HOUR }), ...Array.from({ length: 150 }, (_, index) => failed(index + 1, NOW - 7 * HOUR + index * MINUTE)))
+    await caughtUp()
+    expect(await spans()).toEqual([
+      { commit: COMMIT, current: true, spans: [[NOW - 8 * HOUR, NOW]] },
+      { commit: OLD, current: false, spans: [[NOW - 9 * HOUR, NOW - 8 * HOUR]] },
+    ])
+  })
+
+  it('a leitura que não coube avisa, marca só até onde conferiu e continua dali', async () => {
+    const project = await requireObservedProject(PROJECT)
+    runs.push(...Array.from({ length: 60 }, (_, index) => failed(index + 1, NOW - 5 * HOUR + index * MINUTE)), deploy({ id: 1000, at: NOW - HOUR }))
+    expect(await refreshDeploys(project, now)).toMatch(/conferidos no GitHub até/)
+    expect(Number(db.states.docs.find(({ project: id }) => id === PROJECT)!.deploysReadAt)).toBeLessThan(NOW - 4 * HOUR)
+    expect(db.releases.docs).toHaveLength(0)
+    expect(await refreshDeploys(project, now)).toBeNull()
+    expect(await spans()).toMatchObject([{ commit: COMMIT, current: true }])
+  })
+
+  it('muitas execuções no mesmo instante não param a leitura', async () => {
+    runs.push(...Array.from({ length: 90 }, (_, index) => failed(index + 1, NOW - 5 * HOUR + index * 1_000)), deploy({ id: 1000, at: NOW - HOUR }))
+    await caughtUp()
+    expect(await spans()).toMatchObject([{ commit: COMMIT, current: true }])
+  })
+
+  it('a reexecução de um deploy criado muito antes é encontrada', async () => {
+    addRelease(COMMIT, [NOW - 9 * HOUR])
+    addRelease(NEXT, [NOW - 5 * HOUR])
+    runs.push(deploy({ id: 1000, created: NOW - 20 * 24 * HOUR }), ...Array.from({ length: 120 }, (_, index) => failed(index + 1, NOW - 15 * 24 * HOUR + index * MINUTE)))
+    await caughtUp()
+    expect((await spans())[0]).toEqual({ commit: COMMIT, current: true, spans: [[NOW - 9 * HOUR, NOW - 5 * HOUR], [NOW - HOUR, NOW]] })
+  })
+})
+
+describe('troca da fonte de deploy', () => {
+  const owner = { id: 'dono', name: 'Dono', via: 'screen' as const }
+  const CHANGED = NOW - 2 * HOUR
+  const edit = async (change: object) => {
+    await updateObservabilityProject(PROJECT, updateObservabilityProjectSchema.parse({ version: db.projects.docs.find(({ _id }) => _id === PROJECT)!.version, ...change }), owner, new Date(CHANGED))
+  }
+  const window = (at: number) => ({ from: new Date(at), to: new Date(at + MINUTE) })
+  const receives = (commit: string, at: number) =>
+    refused(async () => {
+      const project = await requireObservedProject(PROJECT)
+      await requireOnAir(project, await provenRelease(project, commit, now), window(at), now)
+    })
+
+  it('sem fonte, a última versão vale até a retirada e nada depois', async () => {
+    addRelease(COMMIT, [NOW - 5 * HOUR])
+    await edit({ deploy: null })
+    expect(await receives(COMMIT, CHANGED - HOUR)).toBe('ok')
+    expect(await receives(COMMIT, CHANGED + MINUTE)).toBe('RELEASE_ENDED')
+    expect(await spans()).toEqual([{ commit: COMMIT, current: false, spans: [[NOW - 5 * HOUR, CHANGED]] }])
+  })
+
+  it('a fonte nova comprova a versão que estava no ar na troca', async () => {
+    addRelease(OLD, [NOW - 5 * HOUR])
+    await edit({ deploy: { workflow: 'ci-cd.yml', job: 'Deploy production', branch: 'release' } })
+    runs.push(deploy({ at: CHANGED - HOUR, branch: 'release' }))
+    await syncDeployChoice(PROJECT, now)
+    expect(await receives(COMMIT, CHANGED + HOUR)).toBe('ok')
+    expect(await receives(OLD, CHANGED + HOUR)).toBe('RELEASE_ENDED')
+  })
+
+  it('ao retirar o ambiente, o GitHub Actions que ficou confirma a versão e o período não se parte', async () => {
+    db.projects.docs.find(({ _id }) => _id === PROJECT)!.environmentId = 'env1'
+    addRelease(COMMIT, [NOW - 5 * HOUR])
+    runs.push(deploy({ at: NOW - 5 * HOUR }))
+    await edit({ environmentId: null })
+    expect(await receives(COMMIT, CHANGED + HOUR)).toBe('ok')
+    expect(await spans()).toEqual([{ commit: COMMIT, current: true, spans: [[NOW - 5 * HOUR, NOW]] }])
+  })
+
+  it('ao retirar o workflow, o ambiente que ficou confirma a versão dele', async () => {
+    db.projects.docs.find(({ _id }) => _id === PROJECT)!.environmentId = 'env1'
+    db.deploys.docs.push({ _id: 'x1', environmentId: 'env1', kind: 'deploy', status: 'success', commit: COMMIT, version: null, finishedAt: new Date(NOW - 5 * HOUR) })
+    addRelease(COMMIT, [NOW - 5 * HOUR])
+    await edit({ deploy: null })
+    await refreshDeploys(await requireObservedProject(PROJECT), now)
+    expect(await receives(COMMIT, CHANGED + HOUR)).toBe('ok')
   })
 })
 

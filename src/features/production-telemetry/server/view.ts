@@ -8,7 +8,7 @@ import { PRODUCTION_ERRORS, type ProductionErrorCode } from "../contract"
 import { detailOf } from "../detail"
 import { productionStatus } from "../status"
 import type { ProductionTelemetryDto, RefusalCountDto, ReleaseDetailDto } from "../types"
-import { credentialBlocker } from "./credential"
+import { credentialBlocker, revocationBlocker } from "./credential"
 import { readRelease, storedTotals } from "./read"
 import { airReleases } from "./releases"
 
@@ -44,6 +44,7 @@ export async function getProductionTelemetry(projectId: string, now = new Date()
     return {
         configured: Boolean(source?.current),
         blocked: credentialBlocker(project),
+        revokeBlocked: source && revocationBlocker(source),
         revision: source?.revision ?? 0,
         credentialSince: iso(source?.current?.createdAt),
         previousUntil: source?.previous && new Date(source.previous.until) > now ? iso(source.previous.until) : null,

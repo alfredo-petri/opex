@@ -23,10 +23,11 @@ function measuredPeriod(release: AirRelease, period: Period, now: Date): { from:
 }
 
 /** Cobertura somando só os trechos em que a versão esteve no ar. */
-function coverageIn(spans: readonly Period[], windows: readonly { from: Date; to: Date }[]): CoverageSummary {
+function coverageIn(spans: readonly Period[], windows: readonly { from: Date; to: Date }[], now: number): CoverageSummary {
+    // Só o que acabou de acontecer ainda pode estar a caminho. No passado, o que não chegou é falta.
+    const arrived = collectionEnd(windows, now, SILENT_AFTER_MS)
     const parts = spans.map(({ from, to }) => {
-        // O fim de cada trecho tem folga: o último envio de uma versão que sai pode não ter acontecido.
-        const end = collectionEnd(windows.filter((window) => Number(window.from) < to), to, SILENT_AFTER_MS)
+        const end = Math.min(to, arrived)
         return { ...coverageOf(windows, from, end), length: Math.max(0, end - from) }
     })
     const measured = parts.filter(({ ratio }) => ratio !== null)
@@ -65,7 +66,7 @@ export async function readRelease(project: string, release: AirRelease, period: 
         catalog: saved?.catalog ?? EMPTY_CATALOG,
         batches,
         losses: lossesOf(batches, Number(now), fromStart ? born : null, seen, period.from),
-        coverage: coverageIn(spans, batches),
+        coverage: coverageIn(spans, batches, Number(now)),
         cut,
         offAir: refused,
         expired,

@@ -2,7 +2,7 @@ import { TelemetrySourceError } from "@nandobfer/integracoes/telemetria/integrat
 import { Environment } from "@/features/environments/server/models"
 import { GithubError, githubGetWithPublicFallback } from "@/features/github/client"
 import { runAfterResponse } from "@/lib/after-response"
-import { revokeCredential } from "@/features/production-telemetry/server/credential"
+import { requireRevocable, revokeCredential } from "@/features/production-telemetry/server/credential"
 import { DomainError } from "@/lib/api/route"
 import { recordAudit } from "@/lib/audit/record"
 import { dbConnect } from "@/lib/db"
@@ -168,7 +168,7 @@ async function finish(before: IObservabilityProject | null, after: IObservabilit
     const { antes, depois } = before ? difference(auditOf(before), auditOf(after)) : { antes: undefined, depois: auditOf(after) }
     await recordAudit({ userId: actor.id, entidade: "ObservabilityProject", entidadeId: after._id, acao: before ? "ATUALIZAR" : "CRIAR", antes, depois: { ...depois, origem: actor.via, autor: actor.name } })
     await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: after._id, part: "project" })
-    if (after.deploy && !after.deploy.baselineAt) runAfterResponse("observability-deploys", () => syncDeployChoice(after._id))
+    if (after.deploy && (!after.deploy.baselineAt || after.deploy.recheckAt)) runAfterResponse("observability-deploys", () => syncDeployChoice(after._id))
     return detailOf(new ObservedProject(after))
 }
 
@@ -260,6 +260,12 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
         const next = await resolveDeploy(id, deploy, repository, now)
         if (next || doc.deploy) change.deploy = next
     }
+    const deployChanged = "deploy" in change
+    if ((doc.environmentId && "environmentId" in change) || (doc.deploy && deployChanged)) {
+        change.proofCuts = [...(doc.proofCuts ?? []), now]
+        // A fonte que ficou precisa dizer qual versão estava no ar neste momento.
+        if (doc.deploy && !deployChanged) change.deploy = { ...doc.deploy, recheckAt: now }
+    }
     const names: { group: string; names: MetricGroupOutput["names"] }[] = []
     let mapping: MetricGroup[] | null = null
     if (input.groups) {
@@ -276,7 +282,7 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
     if (Object.keys(change).length === 0 && !mapping) return detailOf(observed)
     const saved = await save(observed, input.version, change, actor, now, mapping)
     if ("website" in change) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { umami: websiteSignal(saved.website, now) } })
-    if ("deploy" in change) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { deploys: null, deploysReadAt: null } })
+    if (deployChanged) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { deploys: null, deploysReadAt: null } })
     // As comparações concluídas valem por commit; as que falharam podem dar certo no repositório novo.
     if ("repository" in change) await ObservabilityDiff.deleteMany({ project: id, state: "failed" })
     return finish(doc, saved, actor)
@@ -288,6 +294,7 @@ async function setArchived(id: string, version: number, archived: boolean, actor
     if (archived && id === OPEX_PROJECT) throw new DomainError(409, "O Opex não pode ser arquivado: a saúde do painel depende dele", "NOT_ARCHIVABLE")
     if (doc.version !== version) throw conflict()
     if (Boolean(doc.archivedAt) === archived) throw new DomainError(409, archived ? "O projeto já está arquivado" : "O projeto não está arquivado", "INVALID_STATE")
+    if (archived) await requireRevocable(id)
     const pauses = archived ? [...doc.pauses, { from: now, to: null }] : doc.pauses.map((pause) => (pause.to ? pause : { from: pause.from, to: now }))
     const saved = await save(observed, version, { archivedAt: archived ? now : null, pauses }, actor, now)
     // Um projeto arquivado não recebe mais nada, nem com a credencial de antes depois de restaurado.
