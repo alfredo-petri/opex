@@ -1,7 +1,8 @@
-import { fail, ok } from "@/lib/api/responses"
+import { ok } from "@/lib/api/responses"
 import { withRoute } from "@/lib/api/route"
-import { BatchRefused, TELEMETRY_ERRORS } from "@/features/epics/telemetry/contract"
+import { BatchRefused } from "@/features/epics/telemetry/contract"
 import { ingestBatch } from "@/features/epics/telemetry/server/ingest"
+import { refusalResponse } from "@/features/epics/telemetry/server/reception"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -15,9 +16,6 @@ export const POST = withRoute(async ({ req }) => {
         return ok(await ingestBatch(req))
     } catch (error) {
         if (!(error instanceof BatchRefused)) throw error
-        const { code, message, details, retryAfterSeconds } = error
-        const response = fail(TELEMETRY_ERRORS[code].status, message, code, details.length ? details : undefined)
-        if (retryAfterSeconds !== null) response.headers.set("Retry-After", String(retryAfterSeconds))
-        return response
+        return refusalResponse(error)
     }
 })

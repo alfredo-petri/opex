@@ -31,6 +31,47 @@ function endOf(publication: Publication, now: Date): number | null {
     return ends.length ? Math.min(...ends) : null
 }
 
+interface HourSource {
+    hours(from: Date, to: Date): Promise<{ series?: Measurement[]; batches: BatchReceipt[] }[]>
+    /** Medições dos lotes pedidos que ainda estão guardadas. */
+    batches(ids: string[]): Promise<{ batch: string; measurements: Measurement[] }[]>
+}
+
+export interface HoursReading {
+    series: Measurement[]
+    /** Lotes inteiros dentro do trecho. */
+    batches: BatchReceipt[]
+    /** Os de dentro e, com `before`, os anteriores a ele. */
+    seen: BatchReceipt[]
+    cut: number
+}
+
+/**
+ * Soma as horas guardadas entre `start` e `until`. Só entram os lotes com a janela inteira em `bounds`; a hora que ele corta é somada
+ * de novo, lote a lote. Um lote cujas medições já venceram fica de fora, como os cortados.
+ */
+export async function readHours(source: HourSource, bounds: { from: number; to: number }, { start, until, before, withSeries }: { start: number; until: number; before: boolean; withSeries: boolean }): Promise<HoursReading> {
+    const found: HoursReading = { series: [], batches: [], seen: [], cut: 0 }
+    for (let at = Number(hourOf(new Date(start))); at < until; at += CHUNK_HOURS * HOUR) {
+        for (const hour of await source.hours(new Date(at), new Date(Math.min(until, at + CHUNK_HOURS * HOUR)))) {
+            let inside = hour.batches.filter(({ from, to }) => Number(from) >= bounds.from && Number(to) <= bounds.to)
+            if (withSeries && inside.length) {
+                if (inside.length === hour.batches.length) found.series = mergeSeries(found.series, hour.series ?? [])
+                else {
+                    const kept = await source.batches(inside.map(({ id }) => id))
+                    const ids = new Set(kept.map(({ batch }) => batch))
+                    inside = inside.filter(({ id }) => ids.has(id))
+                    found.series = mergeSeries(found.series, ...kept.map(({ measurements }) => measurements))
+                }
+            }
+            found.cut += hour.batches.filter((item) => !inside.includes(item) && Number(item.to) > bounds.from && Number(item.from) < bounds.to).length
+            found.batches.push(...inside)
+            found.seen.push(...(before ? hour.batches.filter(({ from }) => Number(from) < bounds.to) : inside))
+        }
+    }
+    return found
+}
+
 /**
  * Só entram os lotes com a janela inteira no trecho, também quando ele começa ou termina com a versão. A hora que ele corta é somada
  * de novo, lote a lote. Sem `period`, a leitura é da publicação inteira.
@@ -44,24 +85,14 @@ export async function readPublication(publication: Publication, period: { from: 
     const fromStart = bounds.from <= live
     const withSeries = options.series ?? true
     const until = Math.min(bounds.to, Number(now) + TELEMETRY_LIMITS.windowAheadMs)
-    let series: Measurement[] = []
-    let cut = 0
-    const batches: BatchReceipt[] = []
-    const seen: BatchReceipt[] = []
-    for (let start = Number(hourOf(new Date(fromStart ? born : bounds.from))); start < until; start += CHUNK_HOURS * HOUR) {
-        const hours = await EpicTestTelemetryHour.find({ publicationId, hour: { $gte: new Date(start), $lt: new Date(Math.min(until, start + CHUNK_HOURS * HOUR)) } })
-            .select(withSeries ? { series: 1, batches: 1 } : { batches: 1 })
-            .lean()
-        for (const hour of hours) {
-            const inside = hour.batches.filter(({ from, to }) => Number(from) >= bounds.from && Number(to) <= bounds.to)
-            cut += hour.batches.filter((item) => !inside.includes(item) && Number(item.to) > bounds.from && Number(item.from) < bounds.to).length
-            batches.push(...inside)
-            seen.push(...(fromStart ? hour.batches.filter(({ from }) => Number(from) < bounds.to) : inside))
-            if (!withSeries || !inside.length) continue
-            if (inside.length === hour.batches.length) series = mergeSeries(series, hour.series)
-            else series = mergeSeries(series, ...(await EpicTestTelemetryBatch.find({ publicationId, batch: { $in: inside.map(({ id }) => id) } }).lean()).map(({ measurements }) => measurements))
-        }
+    const source: HourSource = {
+        hours: (from, to) =>
+            EpicTestTelemetryHour.find({ publicationId, hour: { $gte: from, $lt: to } })
+                .select(withSeries ? { series: 1, batches: 1 } : { batches: 1 })
+                .lean(),
+        batches: (ids) => EpicTestTelemetryBatch.find({ publicationId, batch: { $in: ids } }).lean(),
     }
+    const { series, batches, seen, cut } = await readHours(source, bounds, { start: fromStart ? born : bounds.from, until, before: fromStart, withSeries })
     const last = Math.min(bounds.to, end ?? Number(now), Number(now))
     const first = Math.max(bounds.from, live)
     return {

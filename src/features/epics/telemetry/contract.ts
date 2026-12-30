@@ -53,6 +53,15 @@ export const TELEMETRY_ERRORS = {
 } as const satisfies Record<string, { status: number; message: string }>
 export type TelemetryErrorCode = keyof typeof TELEMETRY_ERRORS
 
+/** Recusas que só existem na telemetria de produção (OPE-294), ver `@/features/production-telemetry/contract`. */
+export const RELEASE_ERRORS = {
+    RELEASE_PENDING: { status: 409, message: "O deploy deste commit ainda não foi comprovado: reenvie depois" },
+    RELEASE_ENDED: { status: 410, message: "A janela está fora do período em que esta versão esteve no ar" },
+} as const satisfies Record<string, { status: number; message: string }>
+export type RefusalCode = TelemetryErrorCode | keyof typeof RELEASE_ERRORS
+
+const REFUSALS: Record<RefusalCode, { status: number; message: string }> = { ...TELEMETRY_ERRORS, ...RELEASE_ERRORS }
+
 export interface TelemetryIssue {
     path: string
     message: string
@@ -61,17 +70,21 @@ export interface TelemetryIssue {
 /** Recusa de um lote. `details` leva só caminhos e mensagens, nunca o valor recebido. */
 export class BatchRefused extends Error {
     constructor(
-        readonly code: TelemetryErrorCode,
+        readonly code: RefusalCode,
         readonly details: TelemetryIssue[] = [],
         readonly retryAfterSeconds: number | null = null,
     ) {
-        super(TELEMETRY_ERRORS[code].message)
+        super(REFUSALS[code].message)
+    }
+
+    get status(): number {
+        return REFUSALS[this.code].status
     }
 }
 
-const identifier = z.string("Informe um identificador").regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, "Use minúsculas, números, _ e -, até 40 caracteres")
+export const identifier = z.string("Informe um identificador").regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, "Use minúsculas, números, _ e -, até 40 caracteres")
 const operationId = z.string("Informe a operação").regex(/^[a-z0-9][a-z0-9_.-]{0,79}$/, "Use minúsculas, números, ponto, _ e -, até 80 caracteres")
-const label = z.string("Informe o nome").min(1, "Informe o nome").max(60, "Máximo de 60 caracteres").refine((value) => value === value.trim() && !/\p{C}|\p{Zl}|\p{Zp}/u.test(value), "Use uma linha, sem espaços nas pontas")
+export const label = z.string("Informe o nome").min(1, "Informe o nome").max(60, "Máximo de 60 caracteres").refine((value) => value === value.trim() && !/\p{C}|\p{Zl}|\p{Zp}/u.test(value), "Use uma linha, sem espaços nas pontas")
 const MAX_VALUE = Number.MAX_SAFE_INTEGER
 const amount = z.number("Informe um número").min(0, "Não pode ser negativo").max(MAX_VALUE, "Valor grande demais")
 const whole = z.int("Informe um número inteiro").min(0, "Não pode ser negativo")
@@ -102,9 +115,12 @@ export const measurementSchema = z.discriminatedUnion("kind", [distributionSchem
 export type Measurement = z.infer<typeof measurementSchema>
 export type DistributionMeasurement = z.infer<typeof distributionSchema>
 
-export const batchSchema = z.strictObject({
-    schema: z.literal(TEST_TELEMETRY_SCHEMA),
-    version: z.literal(TEST_TELEMETRY_VERSION),
+export const dimensionShape = { id: identifier, label, comparable: z.boolean("Informe true ou false") }
+const dimensionSchema = z.strictObject(dimensionShape)
+export const listOfDimensions = <Item extends z.ZodType>(item: Item) => z.array(item).max(TELEMETRY_LIMITS.dimensions, `Máximo de ${TELEMETRY_LIMITS.dimensions} dimensões`)
+
+/** O que os contratos de teste e de produção têm em comum. */
+export const batchShape = {
     batch: z.guid("Use um UUID"),
     emitter: z.guid("Use um UUID"),
     sequence: z.int("Informe um número inteiro").min(1, "Começa em 1"),
@@ -114,11 +130,27 @@ export const batchSchema = z.strictObject({
         discarded: z.strictObject({ invalid: whole, limit: whole, expired: whole, transport: whole }),
         sampling: z.number("Informe um número").gt(0, "Precisa ser maior que 0").max(1, "Vai até 1"),
     }),
-    dimensions: z.array(z.strictObject({ id: identifier, label, comparable: z.boolean("Informe true ou false") })).max(TELEMETRY_LIMITS.dimensions, `Máximo de ${TELEMETRY_LIMITS.dimensions} dimensões`),
     operations: z.array(z.strictObject({ id: operationId, feature: identifier, label, parent: operationId.nullable() })).max(TELEMETRY_LIMITS.operations, `Máximo de ${TELEMETRY_LIMITS.operations} operações`),
     measurements: z.array(measurementSchema).max(TELEMETRY_LIMITS.measurements, `Máximo de ${TELEMETRY_LIMITS.measurements} medições`),
+}
+
+export const batchSchema = z.strictObject({
+    schema: z.literal(TEST_TELEMETRY_SCHEMA),
+    version: z.literal(TEST_TELEMETRY_VERSION),
+    ...batchShape,
+    dimensions: listOfDimensions(dimensionSchema),
 })
 export type TelemetryBatch = z.infer<typeof batchSchema>
+
+/** Valor que uma dimensão pode ter. Só os que são alternativas reais (`side`) formam pares. */
+export interface DimensionOption {
+    id: string
+    label: string
+    side: boolean
+}
+
+/** O que a recepção usa de um lote, em qualquer dos contratos. */
+export type ReceivedBatch = Omit<TelemetryBatch, "schema" | "version" | "dimensions"> & { dimensions: (TelemetryBatch["dimensions"][number] & { values?: DimensionOption[] })[] }
 
 /** Identidade da série: medições com a mesma chave se somam. Faixas com outros limites são outra série. */
 export const seriesKey = (item: Pick<Measurement, "operation" | "metric" | "kind" | "unit" | "dimensions"> & { limits?: readonly number[] }): string =>
@@ -176,16 +208,16 @@ function checkRelations(raw: Record<string, unknown>, report: Report): void {
     })
 }
 
-/** Confere versão, formato e relações do lote. Lança `BatchRefused`. */
-export function parseBatch(raw: unknown): TelemetryBatch {
-    if (isRecord(raw) && raw.schema === TEST_TELEMETRY_SCHEMA && raw.version !== TEST_TELEMETRY_VERSION) throw new BatchRefused("UNSUPPORTED_VERSION", [{ path: "version", message: `Envie a versão ${TEST_TELEMETRY_VERSION}` }])
+/** Confere versão, formato e relações do lote de um contrato. Lança `BatchRefused`. */
+export function parseContract<Schema extends z.ZodType>(raw: unknown, contract: { name: string; version: number; schema: Schema }): z.infer<Schema> {
+    if (isRecord(raw) && raw.schema === contract.name && raw.version !== contract.version) throw new BatchRefused("UNSUPPORTED_VERSION", [{ path: "version", message: `Envie a versão ${contract.version}` }])
     const issues = new Map<string, TelemetryIssue>()
     // Um problema por campo: a dimensão com texto livre e não declarada aparece uma vez.
     const report: Report = (path, message) => {
         const text = pathOf(path)
         if (!issues.has(text)) issues.set(text, { path: text, message })
     }
-    const parsed = batchSchema.safeParse(raw)
+    const parsed = contract.schema.safeParse(raw)
     if (isRecord(raw)) checkRelations(raw, report)
     for (const issue of parsed.error?.issues ?? []) {
         if (issue.code === "unrecognized_keys") for (const key of issue.keys) report([...issue.path, key], "Campo desconhecido")
@@ -197,6 +229,8 @@ export function parseBatch(raw: unknown): TelemetryBatch {
     if (!parsed.success) throw new BatchRefused("INVALID_BATCH")
     return parsed.data
 }
+
+export const parseBatch = (raw: unknown): TelemetryBatch => parseContract(raw, { name: TEST_TELEMETRY_SCHEMA, version: TEST_TELEMETRY_VERSION, schema: batchSchema })
 
 export const hourOf = (at: Date | number): Date => new Date(Math.floor(Number(at) / 3_600_000) * 3_600_000)
 
