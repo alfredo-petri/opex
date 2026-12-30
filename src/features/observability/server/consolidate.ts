@@ -7,7 +7,7 @@ import { TelemetryRollup } from "@/lib/db/models/Telemetry"
 import { getIntegrationConfig } from "@/lib/integrations/runtime"
 import { loggerFor } from "@/lib/logger"
 import { publishAppEvent } from "@/lib/pusher/channels"
-import { CLOSE_GRACE_MS, DAY_MS, HISTORY_RETENTION_DAYS, HOUR_MS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, PROMETHEUS_RETENTION_DAYS, type ObservabilityEnvironment, type ObservabilityPart } from "../constants"
+import { CLOSE_GRACE_MS, DAY_MS, HISTORY_RETENTION_DAYS, HOUR_MS, MIN_SEGMENT_MS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, PROMETHEUS_RETENTION_DAYS, type ObservabilityEnvironment, type ObservabilityPart } from "../constants"
 import { withoutPauses } from "../logic/mapping"
 import { releaseOver, type ReleaseSpan } from "../logic/releases"
 import { OTHER_FEATURE } from "../metric-types"
@@ -35,19 +35,42 @@ const WRITE_OPTIONS = { ordered: false, throwOnValidationError: true } as const
 const floorHour = (at: number) => Math.floor(at / HOUR_MS) * HOUR_MS
 const ceilHour = (at: number) => Math.ceil(at / HOUR_MS) * HOUR_MS
 
-/** Horas que voltaram sem coleta e já têm dados gravados: o Prometheus foi recriado, e a leitura antiga é a que vale. */
+/** Diferença de cobertura que a divisão de uma hora causa sozinha: uma coleta que cai na borda de um trecho. */
+const COVERAGE_SLACK_MS = 60_000
+
+interface Stretch {
+    startAt: number
+    endAt: number
+    coverage: number
+}
+type ClosedHour = Pick<IObservabilityHour, "hour" | "segments">
+
+const CLOSED_FIELDS = { hour: 1, "segments.startAt": 1, "segments.endAt": 1, "segments.coverage": 1 } as const
+const coveredMs = (stretches: readonly Stretch[]) => stretches.reduce((sum, { startAt, endAt, coverage }) => sum + (endAt - startAt) * coverage, 0)
+const stretchesOf = ({ segments }: ClosedHour): Stretch[] => segments.map(({ startAt, endAt, coverage }) => ({ startAt: startAt.getTime(), endAt: endAt.getTime(), coverage }))
+/** Há um trecho sem coleta onde a hora gravada tem medições. */
+const blankOver = (saved: readonly Stretch[], next: readonly Stretch[]) => next.some((blank) => blank.coverage === 0 && saved.some((item) => item.coverage > 0 && item.startAt < blank.endAt && item.endAt > blank.startAt))
+
+/**
+ * Horas já gravadas que a nova leitura não consegue repor inteiras: o Prometheus foi recriado ou perdeu uma parte, ou o trecho é
+ * curto demais para ser lido. Vale a leitura antiga, porque substituí-la apagaria medições.
+ */
 async function keptHours(project: string, segments: readonly CollectedSegment[]): Promise<Set<number>> {
-    const collected = new Set(segments.filter(({ coverage }) => coverage > 0).map(({ startAt }) => floorHour(startAt)))
-    const empty = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))].filter((hour) => !collected.has(hour))
-    if (empty.length === 0) return new Set()
-    const saved = await ObservabilityHour.find({ project, environment: "production", hour: { $in: empty.map((hour) => new Date(hour)) }, coverage: { $gt: 0 } }).select({ hour: 1 }).lean<{ hour: Date }[]>()
-    return new Set(saved.map(({ hour }) => hour.getTime()))
+    const hours = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))]
+    const saved = await ObservabilityHour.find({ project, environment: "production", hour: { $in: hours.map((hour) => new Date(hour)) }, coverage: { $gt: 0 } }).select(CLOSED_FIELDS).lean<ClosedHour[]>()
+    const kept = saved.filter((item) => {
+        const own = segments.filter(({ startAt }) => floorHour(startAt) === item.hour.getTime())
+        const before = stretchesOf(item)
+        return blankOver(before, own) || coveredMs(own) < coveredMs(before) - COVERAGE_SLACK_MS
+    })
+    return new Set(kept.map(({ hour }) => hour.getTime()))
 }
 
-async function saveHours(project: string, collected: readonly CollectedSegment[], now: Date): Promise<void> {
+/** Devolve quantas horas foram gravadas. */
+async function saveHours(project: string, collected: readonly CollectedSegment[], now: Date): Promise<number> {
     const kept = await keptHours(project, collected)
     const segments = collected.filter(({ startAt }) => !kept.has(floorHour(startAt)))
-    if (segments.length === 0) return
+    if (segments.length === 0) return 0
     const hours = [...new Set(segments.map(({ startAt }) => floorHour(startAt)))]
     // Uma hora, um documento: quem lê durante a gravação vê a divisão antiga inteira ou a nova inteira, nunca as duas.
     await ObservabilityHour.bulkWrite(
@@ -74,6 +97,7 @@ async function saveHours(project: string, collected: readonly CollectedSegment[]
         }),
         WRITE_OPTIONS,
     )
+    return hours.length
 }
 
 interface SeenOperation {
@@ -135,21 +159,24 @@ async function syncSdk(reader: PrometheusReader, project: ObservedProject, now: 
 const claimHistory = async ({ id, doc }: ObservedProject, now: number) => (await ObservabilityProject.updateOne({ _id: id, version: doc.version }, { $set: { historyAt: new Date(now) } })).matchedCount === 1
 
 /**
- * Uma troca comprovada só depois divide horas que já foram fechadas inteiras: elas são refeitas enquanto o Prometheus as tem. As que
- * não cruzam troca não precisam: a leitura já usa a versão conhecida agora.
+ * Uma troca comprovada só depois divide horas que já foram fechadas inteiras: elas são refeitas se o Prometheus ainda
+ * repõe todos os trechos; senão, continuam inteiras e sem versão. As que não cruzam troca não precisam: a leitura já usa a versão conhecida agora.
  */
 async function splitClosedHours(reader: PrometheusReader, observed: ObservedProject, spans: readonly ReleaseSpan[], from: number, now: number, deadline: number): Promise<number> {
     const { id: project, pauses } = observed
     const closed = await ObservabilityHour.find({ project, environment: "production", hour: { $gte: new Date(from) } })
-        .select({ hour: 1, "segments.startAt": 1, "segments.endAt": 1 })
-        .lean<Pick<IObservabilityHour, "hour" | "segments">[]>()
+        .select(CLOSED_FIELDS)
+        .lean<ClosedHour[]>()
     const divided = closed.filter(({ segments }) => segments.some(({ startAt, endAt }) => releaseOver(spans, startAt.getTime(), endAt.getTime()) === undefined))
     let saved = 0
-    for (const { hour } of divided) {
+    for (const closedHour of divided) {
         if (Date.now() >= deadline) break
-        const at = hour.getTime()
-        await saveHours(project, await collectSegments(reader, observed, hourSegments(spans, at, at + HOUR_MS, pauses)), new Date(now))
-        saved++
+        const at = closedHour.hour.getTime()
+        const parts = hourSegments(spans, at, at + HOUR_MS, pauses)
+        // Um trecho curto demais nunca é lido: nem adianta consultar.
+        const unreadable = parts.filter(({ startAt, endAt }) => endAt - startAt < MIN_SEGMENT_MS).map((part) => ({ ...part, coverage: 0 }))
+        if (blankOver(stretchesOf(closedHour), unreadable)) continue
+        saved += await saveHours(project, await collectSegments(reader, observed, parts), new Date(now))
     }
     return saved
 }

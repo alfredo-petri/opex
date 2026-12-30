@@ -110,7 +110,8 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
   e parado volta com aumento zero, e isso comprova a falta de uso; sem série nenhuma, é falta de coleta.
 - A hora só conta como consolidada depois de gravada. Um documento recusado pelo schema derruba a gravação
   (`throwOnValidationError`): `consolidatedUntil` não avança e a leitura continua no Prometheus.
-- Hora sem coleta é gravada com zero. Se o Prometheus for recriado, uma hora vazia não substitui a que já tinha dados.
+- Hora sem coleta é gravada com zero. Uma leitura nova só substitui a hora gravada se repuser o que ela tinha: com o Prometheus
+  recriado, ou com um trecho sem coleta ou curto demais para ser lido (menos de 2 min), vale a gravada.
 - O que o Prometheus apagou antes da consolidação vira lacuna em `observability_state.gaps`.
 - Na prévia o agendador não roda (ver `deployment.md`): ela mostra o histórico gravado pela produção.
 
@@ -165,7 +166,7 @@ valem nos dois lados.
 - Trocar ou retirar a fonte de deploy encerra o período da versão no ar. Até outra fonte comprovar uma versão, o trecho é uma lacuna: não há
   versão atual, as medições ficam sem versão e as entregas não contam como expostas.
 - **Prova que chega depois** (o GitHub voltou, por exemplo): a leitura das horas fechadas usa a versão conhecida agora, não a gravada, em
-  qualquer idade do histórico. Só a hora que cruza a troca precisa ser refeita no Prometheus. Até lá, ou se ele já a apagou, ela fica sem
+  qualquer idade do histórico. Só a hora que cruza a troca precisa ser refeita no Prometheus. Até lá, ou se ele não repõe a hora inteira, ela fica sem
   versão, e as consultas por versão, tarefa ou épico trazem a lacuna `version`. A primeira versão das operações também é preenchida.
 - A entrega está numa versão quando o commit do merge está entre os que a troca trouxe. Um rollback a retira; publicar de novo a
   devolve. Troca não conferida no GitHub aparece como "não conferida", não como "sem entregas".

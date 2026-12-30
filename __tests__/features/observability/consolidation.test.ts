@@ -139,6 +139,47 @@ describe('consolidação', () => {
     })
   })
 
+  describe('hora que não pode ser dividida sem perder medições', () => {
+    const total = async () => (await apiTotal(NOW, '24h')).count
+    const gapOf = async () => {
+      clearLiveCache()
+      return (await runObservabilityRead({ query: 'operations', project: 'opex', period: '24h', releases: ['b1'] }, { kind: 'owner' }, NOW)).gaps.some(({ message }) => message.includes('fora da separação por versão'))
+    }
+    // Uma hora já fora do reprocessamento normal e outra ainda dentro dele.
+    it.each([8, 2])('o deploy no último minuto, há %s h, mantém o total', async (ago) => {
+      const hour = NOW - ago * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 5 })
+      prometheus.request(hour + 59.5 * MINUTE, { times: 2 })
+      await runObservabilityRollup(at(NOW))
+      addOpexRelease('b2', sha(2), [hour + 59 * MINUTE])
+      for (let run = 0; run < 2; run++) await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(hour)).toHaveLength(1)
+      expect(await total()).toBe(7)
+      expect(await gapOf()).toBe(true)
+    })
+
+    it('o Prometheus que perdeu parte da hora não substitui a gravada', async () => {
+      const hour = NOW - 8 * HOUR
+      addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
+      prometheus.request(hour + 10 * MINUTE, { times: 5 })
+      prometheus.request(hour + 50 * MINUTE, { times: 2 })
+      await runObservabilityRollup(at(NOW))
+      addOpexRelease('b2', sha(2), [hour + 30 * MINUTE])
+      // Primeiro um trecho inteiro, depois só uma parte dele.
+      for (const lost of [30, 45]) {
+        prometheus.down = [{ from: hour + lost * MINUTE, to: hour + HOUR }]
+        await runObservabilityRollup(at(NOW))
+        expect(segmentsOf(hour)).toHaveLength(1)
+        expect([await total(), await gapOf()]).toEqual([7, true])
+      }
+      prometheus.down = []
+      await runObservabilityRollup(at(NOW))
+      expect(segmentsOf(hour).map(({ releaseId, rows }) => [releaseId, rows[0]?.count])).toEqual([['b1', 5], ['b2', 2]])
+      expect([await total(), await gapOf()]).toEqual([7, false])
+    })
+  })
+
   it('quem lê enquanto uma hora é refeita vê a divisão antiga ou a nova, nunca as duas', async () => {
     addOpexRelease('b1', sha(1), [NOW - 3 * DAY])
     addOpexRelease('b2', sha(2), [NOW - 90 * MINUTE])
