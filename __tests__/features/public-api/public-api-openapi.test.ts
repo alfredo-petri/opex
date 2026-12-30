@@ -1,4 +1,5 @@
 import { existsSync } from 'fs'
+import { parseProductionBatch, PRODUCTION_TELEMETRY_PATH } from '@/features/production-telemetry/contract'
 import { join } from 'path'
 import { describe, expect, it, vi } from 'vitest'
 import { parseOpenApiSpec } from "@nandobfer/integracoes/modules/server/openapi/parser"
@@ -33,7 +34,7 @@ describe('buildPublicApiSpec', () => {
     expect(spec.openapi).toBe('3.1.0')
     expect(spec.info).toMatchObject({ title: 'API interna do Opex', version: packageJson.version })
     expect(spec.servers).toEqual(['/'])
-    expect(spec.operations.map((op) => op.key)).toEqual(['GET /api/v1/whoami', 'POST /api/v1/routine-agents/{id}/runs', 'POST /api/v1/test-telemetry/batches'])
+    expect(spec.operations.map((op) => op.key)).toEqual(['GET /api/v1/whoami', 'POST /api/v1/routine-agents/{id}/runs', 'POST /api/v1/test-telemetry/batches', 'POST /api/v1/production-telemetry/batches'])
   })
 
   it('a versão pode ser sobrescrita', () => {
@@ -96,6 +97,18 @@ describe('buildPublicApiSpec', () => {
     expect(parseBatch(op.requestBody.content['application/json'].example).measurements).toHaveLength(1)
     expect(Object.keys(op.responses)).toEqual(['200', '400', '401', '403', '409', '410', '413', '415', '422', '429', '503'])
     expect(PUBLIC_TOKEN_ROUTES.some((route) => (route.path as string) === TEST_TELEMETRY_PATH)).toBe(false)
+  })
+
+  it('a telemetria de produção usa a credencial do projeto e documenta as respostas da versão', () => {
+    const op = (buildPublicApiSpec() as unknown as { paths: Record<string, { post: { security: unknown; requestBody: { content: { 'application/json': { example: unknown } } }; responses: Record<string, { description: string }> } }> }).paths[PRODUCTION_TELEMETRY_PATH]!.post
+    expect(op.security).toEqual([{ productionTelemetryToken: [] }])
+    expect((buildPublicApiSpec() as RawSpec).components.securitySchemes).toHaveProperty('productionTelemetryToken')
+    expect(parseProductionBatch(op.requestBody.content['application/json'].example).measurements).toHaveLength(1)
+    expect(Object.keys(op.responses)).toEqual(['200', '400', '401', '403', '409', '410', '413', '415', '422', '429', '503'])
+    expect(op.responses['409']!.description).toContain('RELEASE_PENDING')
+    expect(op.responses['410']!.description).toContain('RELEASE_ENDED')
+    expect(JSON.stringify(op.responses)).not.toContain('PUBLICATION_')
+    expect(PUBLIC_TOKEN_ROUTES.some((route) => (route.path as string) === PRODUCTION_TELEMETRY_PATH)).toBe(false)
   })
 
   it('não documenta rotinas/crons', () => {

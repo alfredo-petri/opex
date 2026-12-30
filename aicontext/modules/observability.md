@@ -36,6 +36,8 @@ tela, a rotina, a cobertura da telemetria, os vínculos, o épico, os agentes e 
 - **Site do Umami**: a leitura usa só o ID. Nome e domínio são para exibição e se atualizam sozinhos: renomear o domínio não perde
   as visitas, e uma falha da fonte não apaga o vínculo. `websiteHint` é o domínio que a rotina procura enquanto não há ID; só a
   migração o preenche.
+- **Deploy pelo GitHub Actions** (OPE-294): dá as versões de quem não publica pelos Ambientes. Workflow, job e branch são escolhidos em listas
+  lidas do repositório (ver `production-telemetry.md`, "Configurar um projeto"). Vale do momento em que foi escolhido em diante, com a versão que estava no ar.
 - **Ambiente**: dá as versões. Ao trocar, entram a versão no ar e os deploys seguintes (`environmentSince`).
 - **Repositório**: dá as entregas. Ao trocar, só as comparações que falharam são refeitas.
 - Sem site, ambiente ou repositório o projeto funciona, e o card e a página dizem o que falta.
@@ -94,7 +96,7 @@ um que já exista. `seed-observability-projects.data.ts` é uma cópia congelada
 
 `server/consolidate.ts`, nesta ordem:
 
-1. Copia as versões: `telemetry_releases` no Opex, deploys com sucesso dos Ambientes nos demais.
+1. Copia as versões: `telemetry_releases` no Opex, deploys com sucesso dos Ambientes e do GitHub Actions nos demais.
 2. Registra a primeira e a última medição de cada operação e a versão em que ela apareceu.
 3. Verifica o site de cada projeto no Umami (pelo ID), o alvo no Prometheus e se ele já publica as métricas do SDK.
 4. Fecha as horas pendentes, 5 min depois do fim de cada uma, e refaz as 2 últimas.
@@ -207,6 +209,9 @@ emite é o Agente Prognóstico, uma por análise de produção no host, e o segr
 `epic-test-telemetry.md`). `issueTestGrant` usa a mesma coleção de concessões, com `publicationId` e sem projetos. `scopeOfAuthorization`
 a recusa e `testGrantOfAuthorization` só aceita essa: nenhuma das duas abre o que é da outra.
 
+**Telemetria detalhada de produção** (OPE-294): a aba **Telemetria** do projeto tem coleções e leitura próprias (`production-telemetry.md`) e
+não se soma às medições daqui. Usa as mesmas versões.
+
 ## Ocorrências
 
 `src/lib/telemetry/evidence.ts` guarda erros e operações a partir de 2,5 s, só no Opex. Vêm do SDK (`onMeasurement`) e das rotas
@@ -261,10 +266,12 @@ porque `GET /api/tasks` contaria como `tasks.list.read`.
 | `GET` e `PUT /api/observability/projects/[id]` | Ler e editar o cadastro |
 | `POST /api/observability/projects/[id]/archive` e `/restore` | Arquivar e restaurar |
 | `POST /api/observability/check` | Conferência, sem gravar |
+| `GET /api/observability/sources/deploys` | Workflows, branches e jobs de um repositório |
+| `GET`, `POST` e `DELETE /api/observability/projects/[id]/telemetry` | Telemetria detalhada (`production-telemetry.md`) |
 | `GET /api/observability/sources` | Alvos, sites, ambientes, repositórios e métricas de um projeto |
 | `POST /api/observability/mcp` | MCP, só com concessão |
 
-Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" }`). A parte
+Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" | "releases" | "links" | "project" | "telemetry" }`). A parte
 `project` (cadastro) também atualiza a cobertura da telemetria e o épico.
 
 ## Coleções (`src/lib/db/models/Observability.ts`)
@@ -286,7 +293,7 @@ Tempo real em `private-app`: `observability-updated` (`{ project, part: "hours" 
 - Sete dos oito projetos migrados ainda não usam o SDK: mostram só as métricas que já expõem. Grimfight conta requisições sem o
   resultado; Fomia e Engramind não têm histograma.
 - O histórico começa com o que o Prometheus ainda guardava na primeira execução da rotina.
-- Projeto sem deploy registrado nos Ambientes aparece sem versões.
+- Projeto sem ambiente nem workflow de deploy escolhido aparece sem versões.
 - Corrigir um significado errado vale da hora da correção em diante: as horas já consolidadas não são refeitas.
 - Mudar o nome de uma métrica no projeto exige trocá-la no cadastro; até lá o período dela aparece sem coleta, com o nome
   da métrica que falta.

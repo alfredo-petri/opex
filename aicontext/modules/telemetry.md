@@ -223,6 +223,8 @@ Tempo real em `private-app`: `telemetry-updated` (`{ environment }`, a cada grav
   configurações chegaram a receber uma entrega. `configure` também conta trocas e remoções, então a razão é uma aproximação.
 - Os ambientes de teste de épicos não usam este caminho: a aplicação envia agregados por publicação (`epic-test-telemetry.md`). A rota
   de recepção é medida aqui como qualquer chamada HTTP, sem operação própria no catálogo.
+- As aplicações em produção também não: enviam agregados por versão (`production-telemetry.md`). A recepção é a operação
+  `observability.telemetry.ingest` do catálogo.
 - O grafo de épicos mantém a coleta própria (`epic_graph_metrics`, ver `epics.md`) e usa daqui só o ambiente e a versão.
 
 ## Testes

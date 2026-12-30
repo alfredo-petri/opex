@@ -1,4 +1,4 @@
-# Agente Prognóstico (OPE-277, OPE-278, OPE-279, OPE-293)
+# Agente Prognóstico (OPE-277, OPE-278, OPE-279, OPE-293, OPE-294)
 
 Analisa como as entregas de um épico se comportam em produção (ou, a pedido, numa publicação de teste): uso, erros e tempo. Entrega achados com evidência, a saúde de cada
 entrega e propostas. Roda quando o dono pede ou, nos épicos que ele deixou sob acompanhamento, pela rotina (ver "Acompanhamento
@@ -8,7 +8,7 @@ tarefas"). O agente não tem ferramenta de aprovação.
 - Código: `src/features/prognostic-agent/` (`logic/` é puro; `server/` tem o ciclo e os motores).
 - Página: `/agente-prognostico`. Configuração: Integrações › Agentes › Agente Prognóstico (`agente-prognostico`).
 - Dados: vêm da observabilidade, pelo contrato de leitura dela (ver `modules/observability.md`). Os de teste vêm da própria publicação
-  (ver "Análise de uma publicação de teste").
+  (ver "Análise de uma publicação de teste"). A produção tem ainda os dados detalhados, quando o projeto os envia.
 
 ## O que se analisa
 
@@ -23,6 +23,23 @@ tarefas"). O agente não tem ferramenta de aprovação.
   de um rollback não entra, e a entrega republicada soma os trechos. Só contam horas cheias, e a cobertura é a desses trechos.
 - **Referência da entrega**: se ela já estava no ar antes do período anterior, é comparada com ele, no mesmo recorte. Se entrou
   depois, é comparada com o que havia antes da publicação, em duração equivalente.
+
+## Dados detalhados de produção (OPE-294)
+
+Os projetos que enviam telemetria detalhada (`production-telemetry.md`) dão à análise as etapas internas de cada operação, por versão.
+Somam-se às outras fontes, sem substituí-las.
+
+- **Coleta** (`server/detail.ts`): antes de ler, atualiza o histórico de deploys do projeto. Se o GitHub falhar, segue e avisa até quando os
+  deploys foram conferidos. Lê até 5 versões por projeto que estiveram no ar no período, cada uma sozinha; as que ficam de fora são citadas.
+- **Fatos**: os pares comparáveis primeiro, depois as operações, sempre de uma versão só. A chave inclui versão, condições e **limites das
+  faixas**: dois conjuntos de faixas nunca viram o mesmo fato. O fato abre a versão na aba Telemetria (`versao`).
+- **Base mínima**: 30 medições de uma operação num mesmo lado. Só com dados detalhados a análise já pode rodar. Faltar dado aqui não impede
+  as outras fontes.
+- **Nível**: a versão reúne várias entregas, então esses fatos ficam no épico. Comparar motores não diz que uma entrega melhorou.
+- **Ferramenta**: `read_operation_details`, nos dois motores, só quando há dados. Projeto, versão e período fora da análise são recusados.
+- **Etapa Dados** da nova análise de Produção, entre Vínculos e Motor (`POST /api/prognostic-agent/preview/data`): projeto, versões, período,
+  operações, cobertura, perdas e o motivo quando faltam dados. Não usa IA, e uma falha não impede de seguir.
+- **Página da análise**: o mesmo resumo, congelado na coleta (`detailData`). Análises antigas não o têm e abrem normalmente.
 
 ## Análise de uma publicação de teste (OPE-293)
 
@@ -356,7 +373,7 @@ O endereço do MCP é a URL pública do Opex (Integrações › Engramind › Co
 
 - `/agente-prognostico`: Visão geral (métricas), Análises (filtros na URL; com um épico escolhido, mostra também a saúde das
   entregas, o acompanhamento e os ciclos) e Configuração dos épicos, onde o acompanhamento é ativado.
-- **Nova análise**, em etapas: origem e entregas, período, vínculos (dados, no ambiente de teste) e motor. A última mostra motor, modelo, origem da escolha e do consumo,
+- **Nova análise**, em etapas: origem e entregas, período, vínculos (só na produção), dados e motor. A última mostra motor, modelo, origem da escolha e do consumo,
   cota, preço e limites. Abre também pelo botão **Analisar** do painel do épico (`?aba=analises&nova=<épico>`).
 - `/agente-prognostico/analises/[id]`: Visão geral, Achados, Correções (se algo foi reavaliado), Métricas, Propostas, Execução e Histórico
   (`?aba=`). Etapas e passos
