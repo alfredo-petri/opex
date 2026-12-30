@@ -377,6 +377,15 @@ export interface ObservabilitySourcesDto {
     repositories: string[]
 }
 
+/** O que dá para escolher como prova de deploy num repositório. */
+export interface DeployOptionsDto {
+    workflows: { file: string; name: string }[]
+    branches: string[]
+    /** Jobs das últimas execuções do workflow pedido. */
+    jobs: string[]
+    defaultBranch: string
+}
+
 export interface ObservabilityProjectDetailDto {
     id: string
     name: string
@@ -385,6 +394,8 @@ export interface ObservabilityProjectDetailDto {
     websiteHint: string | null
     environment: { id: string; name: string } | null
     repository: string | null
+    /** Job do GitHub Actions que publica o projeto; nulo = só os deploys do Opex dão as versões. */
+    deploy: { workflow: string; job: string; branch: string } | null
     /** Mapeamento atual, no formato da edição. */
     groups: MetricGroupOutput[]
     sdkNames: { value: string; label: string; feature: string }[]

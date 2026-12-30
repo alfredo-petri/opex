@@ -1,6 +1,6 @@
 import { PrognosticProposal, PrognosticRun, type IPrognosticProposal, type IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { PRODUCTION_RUNS } from "../constants"
-import { baselineFromFact, compareMeasure, joinOutcomes, levelOf, measuredBy, measureLabel } from "../logic/comparison"
+import { baselineFromFact, citesOnlyDetails, compareMeasure, DETAIL_ONLY, joinOutcomes, levelOf, measuredBy, measureLabel } from "../logic/comparison"
 import { ownerIn, type Lineage } from "../logic/lineage"
 import { exposureIn, hoursOf, lastHours, spanOf, type Stretch } from "../logic/precheck"
 import { sourceOf } from "../logic/proposals"
@@ -156,7 +156,7 @@ async function compareFinding(input: CompareInput, target: Target, source: Sourc
         const outcome = compareMeasure({ metric: item.metric, before: levels.before, problem: levels.after, after: level, resolved: resolved.get(measureKey(item)) ?? null, minSample: input.minSample })
         return { ...measure, before: levels.before, problem: levels.after, after: level, corrections: after.covered.get(readKey(item)) ?? [], result: outcome.result, reason: level === null && after.failure ? after.failure : outcome.reason }
     })
-    const joined = joinOutcomes(measures.map((measure) => ({ result: measure.result, reason: measure.reason, label: measureLabel(measure) })))
+    const joined = citesOnlyDetails(finding, facts) ? { result: "inconclusive" as const, reason: DETAIL_ONLY } : joinOutcomes(measures.map((measure) => ({ result: measure.result, reason: measure.reason, label: measureLabel(measure) })))
     return {
         key,
         signal: findingSignal(finding, facts),

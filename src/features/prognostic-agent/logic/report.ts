@@ -63,7 +63,7 @@ export function proposalFingerprint({ type, taskId, title }: Pick<ProposalDraft,
 const READING_LABELS: Record<FactReading, string> = { value: "o valor", up: "que subiu", down: "que desceu" }
 const LOWER_IS_BETTER: readonly FactDto["metric"][] = ["error_rate", "average", "p50", "p95", "occurrences"]
 /** Fora do tempo e do erro, a aplicação não diz se menos é melhor. */
-const lowerIsBetter = ({ metric, unit, test }: FactDto) => LOWER_IS_BETTER.includes(metric) && (!test || unit === "ms" || metric === "error_rate")
+const lowerIsBetter = ({ metric, unit, test, detail }: FactDto) => LOWER_IS_BETTER.includes(metric) && (!(test || detail) || unit === "ms" || metric === "error_rate")
 const improved = (fact: FactDto) => fact.verdict === "better" || (lowerIsBetter(fact) && fact.verdict !== "worse" && directionOf(fact) === "down")
 
 /** Cada fato é usado pelo que ele mede, no sentido em que mudou. */

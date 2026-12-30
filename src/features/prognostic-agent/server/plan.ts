@@ -4,8 +4,9 @@ import { PrognosticRun, type IPrognosticRun } from "@/lib/db/models/Prognostic"
 import { ACTIVE_STATUSES, activeKeyOf, type ConfigSource } from "../constants"
 import { activeChoice } from "../logic/config"
 import type { PrognosticSettings, StartRunData } from "../schemas"
-import type { ConsumptionDto, DeliveryScopeDto, FrozenConfigDto, PreviewDto, TestOriginDto } from "../types"
+import type { ConsumptionDto, DeliveryScopeDto, DetailDataDto, FrozenConfigDto, PreviewDto, TestOriginDto } from "../types"
 import { engineStatus } from "./consumption"
+import { collectDetail, projectsOf } from "./detail"
 import { loadTestOrigin, previewTestData, testDeliveries, testScopeOf, testWindow } from "./origin"
 import { loadDependents, loadEpicRef, loadEpicScope, loadLinks, resolveAnalysisWindow, type AnalysisWindow } from "./scope"
 import { settingsForRun } from "./settings"
@@ -46,6 +47,16 @@ export async function previewRun(input: Request, now = Date.now()): Promise<Prev
         activeRun: active ? { id: String(active._id), status: active.status } : null,
         blocked: scope.deliveries.length === 0 ? "Este épico ainda não tem tarefas." : selectable.length === 0 ? NOTHING_PUBLISHED : null,
     }
+}
+
+/** Dados detalhados das entregas escolhidas, antes de qualquer gasto. Não usa IA nem grava. */
+export async function previewDetail(input: Request, now = Date.now()): Promise<DetailDataDto> {
+    await dbConnect()
+    if (input.publicationId) throw new DomainError(422, "O ambiente de teste não lê a produção", "TEST_ORIGIN")
+    const window = resolveAnalysisWindow(input, now)
+    const { deliveries } = await loadEpicScope(input.epicId, window, now)
+    const wanted = new Set(input.taskIds)
+    return (await collectDetail(projectsOf(deliveries.filter(({ taskId, selectable }) => selectable && (wanted.size === 0 || wanted.has(taskId)))), window, new Date(now))).data
 }
 
 async function previewTestRun(input: Request, publicationId: string, now: number): Promise<PreviewDto> {

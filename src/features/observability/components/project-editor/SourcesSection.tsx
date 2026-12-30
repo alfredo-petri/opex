@@ -9,6 +9,7 @@ import { OPEX_PROJECT } from "../../constants"
 import type { ProjectEditor } from "../../hooks/useProjectEditor"
 import { projectSectionAnchor } from "../../project-editor"
 import type { ObservabilityProjectDetailDto, ObservabilitySourcesDto } from "../../types"
+import { DeployFields } from "./DeployFields"
 import { errorAt } from "./errors"
 import { PickerField } from "./PickerField"
 import { RetryButton } from "./RetryButton"
@@ -73,7 +74,7 @@ export function SourcesSection({ editor, detail, sources, loading, error, onRetr
                     onClear={() => setField("environmentId", null)}
                     suggested={suggested.has("environmentId")}
                     loading={loading}
-                    hint={project === OPEX_PROJECT ? "As versões do Opex vêm da própria telemetria." : environmentId ? (detail && detail.environment?.id !== environmentId ? "Entram a versão no ar e os próximos deploys. As versões anteriores ficam como estão." : undefined) : "Sem ambiente, as medições ficam sem versão."}
+                    hint={project === OPEX_PROJECT ? "As versões do Opex vêm da própria telemetria." : environmentId ? (detail && detail.environment?.id !== environmentId ? "Entram a versão no ar e os próximos deploys. As versões anteriores ficam como estão." : undefined) : "Sem ambiente nem GitHub Actions, as medições ficam sem versão."}
                     error={errorAt(errors, "environmentId")}
                 />
                 <PickerField
@@ -90,6 +91,7 @@ export function SourcesSection({ editor, detail, sources, loading, error, onRetr
                     error={errorAt(errors, "repository")}
                 />
             </div>
+            {project !== OPEX_PROJECT && <DeployFields editor={editor} repository={repository} saved={detail?.deploy ?? null} />}
         </FormSection>
     )
 }

@@ -88,7 +88,7 @@ async function prepareSession(input: EngineInput, client: OpencodeClient) {
     )
     await waitConnected(client, server, directory, signal)
 
-    const permissions = sessionPermissions(server, toolNames(context.readCode))
+    const permissions = sessionPermissions(server, toolNames(context))
     // O pedido fica gravado antes: se a resposta se perder, a limpeza encontra a sessão pela pasta e pela metadata.
     await saveResources({ sessionRequestedAt: new Date().toISOString() })
     signal.throwIfAborted()
@@ -119,7 +119,7 @@ export async function openOpencodeEngine(input: EngineInput): Promise<EngineSess
         throw new StopError("engine", hostFailure(error))
     }
     const { server, sessionId } = session
-    const names = toolNames(context.readCode)
+    const names = toolNames(context)
 
     return {
         ask: async (text) => {

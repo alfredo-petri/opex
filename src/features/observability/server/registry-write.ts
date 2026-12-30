@@ -1,5 +1,8 @@
 import { TelemetrySourceError } from "@nandobfer/integracoes/telemetria/integration/server"
 import { Environment } from "@/features/environments/server/models"
+import { GithubError, githubGetWithPublicFallback } from "@/features/github/client"
+import { runAfterResponse } from "@/lib/after-response"
+import { revokeCredential } from "@/features/production-telemetry/server/credential"
 import { DomainError } from "@/lib/api/route"
 import { recordAudit } from "@/lib/audit/record"
 import { dbConnect } from "@/lib/db"
@@ -15,6 +18,7 @@ import type { CreateObservabilityProjectValues, MetricGroupOutput, UpdateObserva
 import type { ObservabilityProjectDetailDto, ProjectIssue } from "../types"
 import { discoverMetrics, listTargets, listWebsites } from "./metric-discovery"
 import { ObservedProject, requireObservedProject } from "./registry"
+import { syncDeployChoice } from "./releases"
 import { stateId, websiteSignal } from "./signals"
 
 /** Gravação do cadastro (OPE-283). A tela, os agentes e o MCP do dono passam por aqui, com as mesmas recusas. */
@@ -118,15 +122,35 @@ async function requireEnvironment(environmentId: string | null): Promise<void> {
     if (environmentId && !(await Environment.exists({ _id: environmentId }))) throw invalid([{ path: ["environmentId"], message: "Este ambiente não existe mais no Opex" }])
 }
 
+type DeployValues = CreateObservabilityProjectValues["deploy"]
+
+const plainDeploy = (deploy: IObservabilityProject["deploy"]): DeployValues => (deploy ? { workflow: deploy.workflow, job: deploy.job, branch: deploy.branch } : null)
+
+/** Vale da ativação em diante: a versão no ar neste momento e as seguintes. */
+async function resolveDeploy(project: string, deploy: DeployValues, repository: string | null, now: Date): Promise<IObservabilityProject["deploy"]> {
+    if (!deploy) return null
+    if (project === OPEX_PROJECT) throw invalid([{ path: ["deploy"], message: "As versões do Opex vêm da própria telemetria" }])
+    if (!repository) throw invalid([{ path: ["deploy"], message: "Escolha o repositório antes do workflow" }])
+    try {
+        await githubGetWithPublicFallback(`/repos/${repository}/actions/workflows/${encodeURIComponent(deploy.workflow)}`)
+    } catch (error) {
+        if (!(error instanceof GithubError)) throw error
+        if (error.code === "NOT_FOUND") throw invalid([{ path: ["deploy", "workflow"], message: "Este workflow não existe no repositório" }])
+        throw new DomainError(503, `Não dá para conferir o workflow agora: ${error.message}`, "SOURCE_UNAVAILABLE")
+    }
+    return { ...deploy, since: now, baselineAt: null }
+}
+
 function requireNoCatalogNames(project: string, names: readonly unknown[] | undefined) {
     if (project === OPEX_PROJECT && names?.length) throw invalid([{ path: ["sdkNames"], message: "As operações do SDK no Opex já têm o nome no catálogo do código" }])
 }
 
-const auditOf = ({ name, website, environmentId, repository, operations, features, archivedAt, version, mappings }: IObservabilityProject): Record<string, unknown> => ({
+const auditOf = ({ name, website, environmentId, repository, deploy, operations, features, archivedAt, version, mappings }: IObservabilityProject): Record<string, unknown> => ({
     name,
     website: website && { id: website.id, domain: website.domain },
     environmentId,
     repository,
+    deploy: plainDeploy(deploy),
     groups: mappingAt(mappings, Date.now())?.groups ?? [],
     operations,
     features,
@@ -144,6 +168,7 @@ async function finish(before: IObservabilityProject | null, after: IObservabilit
     const { antes, depois } = before ? difference(auditOf(before), auditOf(after)) : { antes: undefined, depois: auditOf(after) }
     await recordAudit({ userId: actor.id, entidade: "ObservabilityProject", entidadeId: after._id, acao: before ? "ATUALIZAR" : "CRIAR", antes, depois: { ...depois, origem: actor.via, autor: actor.name } })
     await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: after._id, part: "project" })
+    if (after.deploy && !after.deploy.baselineAt) runAfterResponse("observability-deploys", () => syncDeployChoice(after._id))
     return detailOf(new ObservedProject(after))
 }
 
@@ -174,7 +199,8 @@ async function create(input: CreateObservabilityProjectValues, actor: ProjectAct
     const targets = await listTargets()
     if (!targets.items.some(({ project }) => project === input.project)) throw invalid([{ path: ["project"], message: "O Prometheus ainda não coleta este projeto. Adicione o alvo antes de cadastrar" }])
     requireNoCatalogNames(input.project, input.sdkNames)
-    const [website, { groups, ids }] = await Promise.all([resolveWebsite(input.websiteId, null), resolveMapping(input.project, input.groups, null), requireEnvironment(input.environmentId)])
+    const repository = input.repository?.toLowerCase() ?? null
+    const [website, { groups, ids }, deploy] = await Promise.all([resolveWebsite(input.websiteId, null), resolveMapping(input.project, input.groups, null), resolveDeploy(input.project, input.deploy, repository, now), requireEnvironment(input.environmentId)])
     const doc: IObservabilityProject = {
         _id: input.project,
         name: input.name,
@@ -182,7 +208,8 @@ async function create(input: CreateObservabilityProjectValues, actor: ProjectAct
         websiteHint: null,
         environmentId: input.environmentId,
         environmentSince: null,
-        repository: input.repository?.toLowerCase() ?? null,
+        repository,
+        deploy,
         mappings: groups.length > 0 ? withMapping([], groups, { now: now.getTime(), by: actor.name, consolidated: false }) : [],
         ...applyNames({ operations: [], features: [{ id: OTHER_FEATURE, label: "Outros" }] }, [...input.groups.map(({ names }, index) => ({ group: ids[index], names })), { group: SDK_GROUP, names: input.sdkNames }]),
         sdk: null,
@@ -227,6 +254,12 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
         change.repository = repository
         change.pastRepositories = [...new Set([...(doc.pastRepositories ?? []), ...(doc.repository ? [doc.repository] : [])])].filter((item) => item !== repository)
     }
+    // O workflow é do repositório: ao trocar o repositório, a escolha anterior não vale mais.
+    const deploy = input.deploy === undefined ? (repository === doc.repository ? plainDeploy(doc.deploy) : null) : input.deploy
+    if (repository !== doc.repository || JSON.stringify(deploy) !== JSON.stringify(plainDeploy(doc.deploy))) {
+        const next = await resolveDeploy(id, deploy, repository, now)
+        if (next || doc.deploy) change.deploy = next
+    }
     const names: { group: string; names: MetricGroupOutput["names"] }[] = []
     let mapping: MetricGroup[] | null = null
     if (input.groups) {
@@ -243,6 +276,7 @@ async function update(id: string, input: UpdateObservabilityProjectValues, actor
     if (Object.keys(change).length === 0 && !mapping) return detailOf(observed)
     const saved = await save(observed, input.version, change, actor, now, mapping)
     if ("website" in change) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { umami: websiteSignal(saved.website, now) } })
+    if ("deploy" in change) await ObservabilityState.updateOne({ _id: stateId(id) }, { $set: { deploys: null, deploysReadAt: null } })
     // As comparações concluídas valem por commit; as que falharam podem dar certo no repositório novo.
     if ("repository" in change) await ObservabilityDiff.deleteMany({ project: id, state: "failed" })
     return finish(doc, saved, actor)
@@ -255,7 +289,10 @@ async function setArchived(id: string, version: number, archived: boolean, actor
     if (doc.version !== version) throw conflict()
     if (Boolean(doc.archivedAt) === archived) throw new DomainError(409, archived ? "O projeto já está arquivado" : "O projeto não está arquivado", "INVALID_STATE")
     const pauses = archived ? [...doc.pauses, { from: now, to: null }] : doc.pauses.map((pause) => (pause.to ? pause : { from: pause.from, to: now }))
-    return finish(doc, await save(observed, version, { archivedAt: archived ? now : null, pauses }, actor, now), actor)
+    const saved = await save(observed, version, { archivedAt: archived ? now : null, pauses }, actor, now)
+    // Um projeto arquivado não recebe mais nada, nem com a credencial de antes depois de restaurado.
+    if (archived) await revokeCredential(id, null, actor.id, now)
+    return finish(doc, saved, actor)
 }
 
 const measured = async (run: () => Promise<ObservabilityProjectDetailDto>) => {
@@ -281,6 +318,7 @@ async function detailOf(observed: ObservedProject): Promise<ObservabilityProject
         websiteHint: doc.websiteHint,
         environment: doc.environmentId ? { id: doc.environmentId, name: environment?.name ?? "Ambiente removido" } : null,
         repository: doc.repository,
+        deploy: plainDeploy(doc.deploy),
         groups: groups.map(({ limits: _limits, ...group }) => ({ ...group, names: namesOf(group.id) })),
         sdkNames: namesOf(SDK_GROUP),
         sdk: observed.sdk ? { since: new Date(observed.sdk.since).toISOString(), operations: observed.sdk.operations.map(({ value }) => value) } : null,

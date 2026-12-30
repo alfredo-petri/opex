@@ -22,6 +22,8 @@ export interface IObservabilityProject {
     environmentSince: Date | null
     /** `dono/nome` no GitHub. */
     repository: string | null
+    /** Job do GitHub Actions que publica o projeto. Vale a partir de `since`; `baselineAt` = a versão no ar naquele momento já foi registrada. */
+    deploy?: { workflow: string; job: string; branch: string; since: Date; baselineAt: Date | null } | null
     /** Versões do mapeamento: cada hora é lida com a que valia nela. Vazia = sem métricas próprias. */
     mappings: MappingVersion[]
     /** Nome e funcionalidade exibidos, por operação (`grupo.valor`). Valem para todo o histórico. */
@@ -52,6 +54,7 @@ const ObservabilityProjectSchema = new Schema<IObservabilityProject>(
         environmentId: { type: String, default: null },
         environmentSince: { type: Date, default: null },
         repository: { type: String, default: null },
+        deploy: { type: Schema.Types.Mixed, default: null },
         mappings: { type: Schema.Types.Mixed, default: () => [] },
         operations: { type: Schema.Types.Mixed, default: () => [] },
         features: { type: Schema.Types.Mixed, default: () => [] },
@@ -138,7 +141,7 @@ export interface IObservabilityRelease {
     version: string | null
     commit: string | null
     starts: Date[]
-    source: "telemetry" | "deploy"
+    source: "telemetry" | "deploy" | "github"
     expiresAt: Date
 }
 
@@ -321,6 +324,10 @@ export interface IObservabilityState {
     gaps: { from: Date; to: Date }[]
     prometheus: IObservabilitySignal | null
     umami: IObservabilitySignal | null
+    /** Leitura dos deploys do GitHub Actions. */
+    deploys?: IObservabilitySignal | null
+    /** Até quando as execuções foram lidas com sucesso. */
+    deploysReadAt?: Date | null
 }
 
 const ObservabilityStateSchema = new Schema<IObservabilityState>(
@@ -335,6 +342,8 @@ const ObservabilityStateSchema = new Schema<IObservabilityState>(
         gaps: { type: [new Schema({ from: { type: Date, required: true }, to: { type: Date, required: true } }, { _id: false })], default: [] },
         prometheus: { type: Schema.Types.Mixed, default: null },
         umami: { type: Schema.Types.Mixed, default: null },
+        deploys: { type: Schema.Types.Mixed, default: null },
+        deploysReadAt: { type: Date, default: null },
     },
     { collection: "observability_state", versionKey: false },
 )

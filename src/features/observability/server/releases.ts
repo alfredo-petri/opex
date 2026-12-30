@@ -4,12 +4,15 @@ import { GithubError, githubGetWithPublicFallback } from "@/features/github/clie
 import { AgenticWorkbench } from "@/lib/db/models/Agentic"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDelivery } from "@/lib/db/models/Epic"
-import { ObservabilityDiff, ObservabilityRelease, type IObservabilityDiff, type IObservabilityRelease } from "@/lib/db/models/Observability"
+import { ObservabilityDiff, ObservabilityProject, ObservabilityRelease, ObservabilityState, type IObservabilityState, type IObservabilityDiff, type IObservabilityRelease } from "@/lib/db/models/Observability"
 import { TelemetryRelease, type ITelemetryRelease } from "@/lib/db/models/Telemetry"
-import { DAY_MS, HISTORY_RETENTION_DAYS, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
+import { publishAppEvent } from "@/lib/pusher/channels"
+import { DAY_MS, HISTORY_RETENTION_DAYS, OBSERVABILITY_UPDATED_EVENT, OPEX_PROJECT, type ObservabilityEnvironment } from "../constants"
 import { commitPair, releaseName, releaseSpans, sameCommit, spansWithCommit, type CommitDiff, type ReleaseSpan } from "../logic/releases"
 import type { DeliveriesState, DeliveryDto, ReleaseChangeDto, ReleaseDto } from "../types"
-import { listObservedProjects, type ObservedProject } from "./registry"
+import { isMissingWorkflow, readDeploys, readDeploysOf, readLiveDeploy, type DeploySource, type ProvenDeploy } from "./deploy-runs"
+import { findObservedProject, listObservedProjects, type ObservedProject } from "./registry"
+import { signal, stateId } from "./signals"
 import type { ReadWindow } from "./scope"
 
 const expiry = (from: number) => new Date(from + HISTORY_RETENTION_DAYS * DAY_MS)
@@ -46,25 +49,112 @@ async function deployedReleases({ id, doc: { environmentId, environmentSince } }
     return [...found.values()]
 }
 
+const toReleases = (project: string, deploys: readonly ProvenDeploy[]): FoundRelease[] => {
+    const found = new Map<string, FoundRelease>()
+    for (const { commit, finishedAt } of deploys) {
+        const releaseId = commit.slice(0, COMMIT_LENGTH)
+        const release = found.get(releaseId)
+        if (release) release.starts.push(finishedAt)
+        else found.set(releaseId, { project, environment: "production", releaseId, version: null, commit, starts: [finishedAt], source: "github" })
+    }
+    return [...found.values()]
+}
+
+const deploySourceOf = ({ repository, doc: { deploy } }: ObservedProject): DeploySource | null => (repository && deploy ? { repository, workflow: deploy.workflow, job: deploy.job, branch: deploy.branch } : null)
+
+/** Execuções que mudaram pouco antes da última leitura são relidas: a lista do GitHub pode chegar atrasada. */
+const REREAD_MS = 10 * 60_000
+
+/**
+ * Grava as versões publicadas pelo GitHub Actions desde a ativação, e a que estava no ar nela. Devolve se o histórico mudou. Uma falha do
+ * GitHub fica na situação do projeto e não para a rotina.
+ */
+async function syncActions(project: ObservedProject, now: Date): Promise<boolean> {
+    const source = deploySourceOf(project)
+    const { deploy } = project.doc
+    if (!source || !deploy) return false
+    const save = (change: Partial<IObservabilityState>) => ObservabilityState.updateOne({ _id: stateId(project.id) }, { $set: { project: project.id, environment: "production", ...change } }, { upsert: true })
+    const since = new Date(deploy.since)
+    try {
+        const state = await ObservabilityState.findById(stateId(project.id)).lean<IObservabilityState | null>()
+        const from = deploy.baselineAt && state?.deploysReadAt ? new Date(Number(state.deploysReadAt) - REREAD_MS) : since
+        const live = deploy.baselineAt ? null : await readLiveDeploy(source, since)
+        const { deploys, runs, jobMissing } = await readDeploys(source, from)
+        const changed = await saveReleases(toReleases(project.id, [...(live ? [{ ...live, finishedAt: since }] : []), ...deploys.filter(({ finishedAt }) => finishedAt > since)]), now)
+        // Só depois de gravar: sem a marca, a próxima leitura refaz a versão da ativação.
+        if (!deploy.baselineAt) await ObservabilityProject.updateOne({ _id: project.id, "deploy.since": deploy.since }, { $set: { "deploy.baselineAt": now } })
+        const missing = jobMissing || (runs === 0 && state?.deploys?.state === "missing")
+        const proven = await ObservabilityRelease.exists({ project: project.id, starts: { $gte: since } })
+        const found = missing
+            ? signal("missing", `As últimas execuções não têm o job "${source.job}". Edite o projeto e escolha outro.`, now)
+            : proven
+              ? signal("ok", "Os deploys do GitHub Actions estão sendo lidos.", now)
+              : signal("partial", "Nenhum deploy com sucesso foi encontrado neste job.", now)
+        await save({ deploys: found, deploysReadAt: now })
+        return changed
+    } catch (error) {
+        if (!(error instanceof GithubError)) throw error
+        await save({ deploys: isMissingWorkflow(error) ? signal("missing", `O workflow ${source.workflow} não existe mais no repositório. Edite o projeto e escolha outro.`, now) : signal("unavailable", error.message, now) })
+        return false
+    }
+}
+
+/** Primeira leitura logo depois de escolher o workflow, sem esperar a rotina. */
+export async function syncDeployChoice(id: string, now = new Date()): Promise<void> {
+    const project = await findObservedProject(id)
+    if (project && (await syncActions(project, now))) await publishAppEvent(OBSERVABILITY_UPDATED_EVENT, { project: id, part: "releases" })
+}
+
+/** Grava as versões sem duplicar: a mesma, publicada pelo Opex e pelo GitHub, é uma só. Devolve se algo mudou. */
+async function saveReleases(releases: readonly FoundRelease[], now: Date): Promise<boolean> {
+    if (releases.length === 0) return false
+    const result = await ObservabilityRelease.bulkWrite(
+        releases.map(({ starts, source, commit, version, ...release }) => ({
+            updateOne: {
+                filter: { _id: `${release.project}|${release.environment}|${release.releaseId}` },
+                update:
+                    source === "telemetry"
+                        ? { $set: { ...release, version, commit, source }, $addToSet: { starts: { $each: starts } }, $setOnInsert: { expiresAt: expiry(now.getTime()) } }
+                        : // O commit identifica as comparações já feitas: a forma gravada primeiro continua.
+                          { $set: { ...release, ...(version ? { version } : {}) }, $addToSet: { starts: { $each: starts } }, $setOnInsert: { commit, source, ...(version ? {} : { version }), expiresAt: expiry(now.getTime()) } },
+                upsert: true,
+            },
+        })),
+        { ordered: false },
+    )
+    return result.upsertedCount + result.modifiedCount > 0
+}
+
+/** Procura agora um deploy do commit, no Opex e no GitHub. Devolve se o histórico mudou; o GitHub fora do ar não é erro. */
+export async function proveRelease(project: ObservedProject, commit: string, now: Date, abort?: AbortSignal): Promise<boolean> {
+    const same = (await deployedReleases(project)).filter((release) => release.commit && sameCommit(release.commit, commit))
+    const source = deploySourceOf(project)
+    const since = project.doc.deploy && new Date(project.doc.deploy.since)
+    let found: ProvenDeploy[] = []
+    if (source && since) {
+        try {
+            // A versão no ar na ativação só é conhecida pela leitura completa.
+            if (!project.doc.deploy!.baselineAt) await syncActions(project, now)
+            found = (await readDeploysOf(source, commit, abort)).filter(({ finishedAt }) => finishedAt > since)
+        } catch (error) {
+            if (!(error instanceof GithubError)) throw error
+        }
+    }
+    return saveReleases([...same, ...toReleases(project.id, found)], now)
+}
+
 /** Copia as versões que estiveram no ar. Devolve os projetos em que algo mudou. */
 export async function syncReleases(now: Date): Promise<string[]> {
     const changed: string[] = []
     for (const project of await listObservedProjects()) {
         const releases = project.id === OPEX_PROJECT ? await opexReleases() : await deployedReleases(project)
-        if (releases.length === 0) continue
-        const result = await ObservabilityRelease.bulkWrite(
-            releases.map(({ starts, ...release }) => ({
-                updateOne: {
-                    filter: { _id: `${release.project}|${release.environment}|${release.releaseId}` },
-                    update: { $set: release, $addToSet: { starts: { $each: starts } }, $setOnInsert: { expiresAt: expiry(now.getTime()) } },
-                    upsert: true,
-                },
-            })),
-            { ordered: false },
-        )
+        const published = await syncActions(project, now)
+        const saved = await saveReleases(releases, now)
+        const onAir = project.doc.deploy ? await ReleaseHistory.current(project.id, "production", now.getTime()) : null
+        const kept = [...releases.map(({ releaseId }) => releaseId), ...(onAir ? [onAir.id] : [])]
         // A versão no ar não vence, mesmo sem deploy novo por mais de um ano.
-        await ObservabilityRelease.updateMany({ project: project.id, releaseId: { $in: releases.map(({ releaseId }) => releaseId) }, expiresAt: { $lt: expiry(now.getTime() - 30 * DAY_MS) } }, { $set: { expiresAt: expiry(now.getTime()) } })
-        if (result.upsertedCount + result.modifiedCount > 0) changed.push(project.id)
+        await ObservabilityRelease.updateMany({ project: project.id, releaseId: { $in: kept }, expiresAt: { $lt: expiry(now.getTime() - 30 * DAY_MS) } }, { $set: { expiresAt: expiry(now.getTime()) } })
+        if (saved || published) changed.push(project.id)
     }
     return changed
 }

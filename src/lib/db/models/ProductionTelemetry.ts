@@ -49,7 +49,6 @@ export interface IProductionTelemetrySource {
     /** Última procura de um deploy por causa de um lote. */
     proofAt: Date | null
     notifiedAt: Date | null
-    notifiedAs: string | null
 }
 
 const counters = { accepted: { type: Number, default: 0 }, duplicated: { type: Number, default: 0 }, refused: { type: Schema.Types.Mixed, default: () => ({}) } }
@@ -69,7 +68,6 @@ const ProductionTelemetrySourceSchema = new Schema<IProductionTelemetrySource>(
         unproven: { type: Schema.Types.Mixed, default: null },
         proofAt: { type: Date, default: null },
         notifiedAt: { type: Date, default: null },
-        notifiedAs: { type: String, default: null },
     },
     { collection: "production_telemetry_sources", versionKey: false, minimize: false },
 )

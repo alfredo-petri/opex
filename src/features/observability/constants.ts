@@ -7,7 +7,7 @@ export const OBSERVABILITY_QUERY_KEY = "observability"
 
 /** Dados novos de um projeto (`{ project, part }`). `project` = o cadastro mudou. */
 export const OBSERVABILITY_UPDATED_EVENT = "observability-updated"
-export type ObservabilityPart = "hours" | "releases" | "links" | "project"
+export type ObservabilityPart = "hours" | "releases" | "links" | "project" | "telemetry"
 
 export const HOUR_MS = 3_600_000
 export const DAY_MS = 24 * HOUR_MS
@@ -72,9 +72,9 @@ export type ObservabilityPeriod = (typeof OBSERVABILITY_PERIODS)[number]
 export const PERIOD_LABELS: Record<ObservabilityPeriod, string> = { "24h": "Últimas 24 horas", "7d": "Últimos 7 dias", "30d": "Últimos 30 dias", "90d": "Últimos 90 dias", "400d": "Últimos 400 dias" }
 export const PERIOD_HOURS: Record<ObservabilityPeriod, number> = { "24h": 24, "7d": 7 * 24, "30d": 30 * 24, "90d": 90 * 24, "400d": 400 * 24 }
 
-export const OBSERVABILITY_TABS = ["geral", "operacoes", "comparar", "evidencias", "associacoes"] as const
+export const OBSERVABILITY_TABS = ["geral", "operacoes", "comparar", "evidencias", "associacoes", "telemetria"] as const
 export type ObservabilityTab = (typeof OBSERVABILITY_TABS)[number]
-export const TAB_LABELS: Record<ObservabilityTab, string> = { geral: "Visão geral", operacoes: "Operações", comparar: "Comparar", evidencias: "Evidências", associacoes: "Associações" }
+export const TAB_LABELS: Record<ObservabilityTab, string> = { geral: "Visão geral", operacoes: "Operações", comparar: "Comparar", evidencias: "Evidências", associacoes: "Associações", telemetria: "Telemetria" }
 
 /** Fora de `/observabilidade/[projeto]`: a label de um projeto pode ser qualquer palavra, inclusive "novo". */
 export const NEW_PROJECT_PATH = `${OBSERVABILITY_PATH}/projetos/novo`

@@ -12,6 +12,7 @@ import { groupByOperation, operationDto } from "../logic/merge"
 import { OTHER_FEATURE } from "../metric-types"
 import type { CheckObservabilityProjectValues } from "../project-schemas"
 import type { ProjectCheckDto, SourceCheckDto } from "../types"
+import { isMissingWorkflow, readLiveDeploy } from "./deploy-runs"
 import { hydrate } from "./history"
 import { discoverMetrics } from "./metric-discovery"
 import { collectSegments, observabilityReader } from "./prometheus-source"
@@ -70,24 +71,41 @@ async function checkUmami(websiteId: string | null, from: number, to: number): P
     }
 }
 
-async function checkReleases({ project, environmentId, repository }: CheckObservabilityProjectValues): Promise<Pick<ProjectCheckDto, "versions" | "repository">> {
-    const deploy = environmentId
+/** O deploy mais recente entre os do Opex e os do GitHub Actions. */
+async function latestDeploy({ environmentId, repository, deploy }: CheckObservabilityProjectValues): Promise<{ commit: string; version: string | null; finishedAt: Date } | null> {
+    const own = environmentId
         ? await EnvironmentDeploy.findOne({ environmentId, kind: { $in: ["deploy", "move"] }, status: "success", commit: { $ne: null }, finishedAt: { $ne: null } }).select({ commit: 1, version: 1, finishedAt: 1 }).sort({ finishedAt: -1 }).lean()
         : null
+    const actions = repository && deploy ? await readLiveDeploy({ repository, ...deploy }, new Date()) : null
+    const found = [...(own?.commit && own.finishedAt ? [{ commit: own.commit, version: own.version ?? null, finishedAt: own.finishedAt }] : []), ...(actions ? [{ ...actions, version: null }] : [])]
+    return found.sort((a, b) => Number(b.finishedAt) - Number(a.finishedAt))[0] ?? null
+}
+
+async function checkReleases(input: CheckObservabilityProjectValues): Promise<Pick<ProjectCheckDto, "versions" | "repository">> {
+    const { project, environmentId, repository, deploy: choice } = input
+    let deploy: Awaited<ReturnType<typeof latestDeploy>> = null
+    let failure: string | null = null
+    try {
+        deploy = await latestDeploy(input)
+    } catch (error) {
+        if (!(error instanceof GithubError)) throw error
+        failure = isMissingWorkflow(error) ? "Este workflow não existe no repositório." : error.message
+    }
     const versions = ((): SourceCheckDto => {
         if (project === OPEX_PROJECT) return { state: "ok", message: "As versões do Opex vêm da própria telemetria." }
-        if (!environmentId) return { state: "missing", message: "Sem ambiente: as medições ficam sem versão." }
-        if (!deploy?.commit || !deploy.finishedAt) return { state: "partial", message: "O ambiente ainda não tem um deploy concluído com commit." }
+        if (failure) return { state: "unavailable", message: failure }
+        if (!environmentId && !choice) return { state: "missing", message: "Sem ambiente nem GitHub Actions: as medições ficam sem versão." }
+        if (!deploy) return { state: "partial", message: choice ? "Nenhum deploy concluído foi encontrado neste job." : "O ambiente ainda não tem um deploy concluído com commit." }
         return { state: "ok", message: `No ar: ${deploy.version ? `${deploy.version} (${deploy.commit.slice(0, 7)})` : deploy.commit.slice(0, 7)}, desde ${formatMoment(deploy.finishedAt.toISOString())}.` }
     })()
     if (!repository) return { versions, repository: { state: "missing", message: "Sem repositório: não dá para saber o que cada versão trouxe." } }
     try {
-        if (deploy?.commit) await githubGetWithPublicFallback(`/repos/${repository}/commits/${deploy.commit}`)
+        if (deploy) await githubGetWithPublicFallback(`/repos/${repository}/commits/${deploy.commit}`)
         else await githubGetWithPublicFallback(`/repos/${repository}`)
-        return { versions, repository: { state: "ok", message: deploy?.commit ? "A versão no ar está neste repositório." : "Repositório encontrado no GitHub." } }
+        return { versions, repository: { state: "ok", message: deploy ? "A versão no ar está neste repositório." : "Repositório encontrado no GitHub." } }
     } catch (error) {
         if (!(error instanceof GithubError)) throw error
-        return { versions, repository: { state: error.code === "NOT_FOUND" ? "missing" : "unavailable", message: error.code === "NOT_FOUND" && deploy?.commit ? "A versão no ar não está neste repositório, ou o token do GitHub não o alcança." : error.message } }
+        return { versions, repository: { state: error.code === "NOT_FOUND" ? "missing" : "unavailable", message: error.code === "NOT_FOUND" && deploy ? "A versão no ar não está neste repositório, ou o token do GitHub não o alcança." : error.message } }
     }
 }
 

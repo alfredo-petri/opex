@@ -8,13 +8,14 @@ import { DomainError } from "@/lib/api/route"
 import { DevTask } from "@/lib/db/models/DevTask"
 import { TaskDelivery } from "@/lib/db/models/Epic"
 import { loggerFor } from "@/lib/logger"
-import { MAX_CODE_LINES, MAX_CODE_READS, MAX_FACTS_PER_READ, MAX_READS, MAX_TOOL_RESULT_CHARS, READ_CODE_TOOL, READ_DELIVERY_TOOL } from "../constants"
+import { MAX_CODE_LINES, MAX_CODE_READS, MAX_FACTS_PER_READ, MAX_READS, MAX_TOOL_RESULT_CHARS, READ_CODE_TOOL, READ_DELIVERY_TOOL, READ_DETAILS_TOOL } from "../constants"
 import { factLine, factsFromCompare, factsFromEvidence, factsFromOperations, factsFromOverview, type FactContext } from "../logic/facts"
 import { isReadablePath } from "../logic/code-paths"
 import { dataBlock } from "../prompt"
-import { readCodeSchema, readDeliverySchema, testReadSchema, type TestReadInput } from "../schemas"
+import { detailReadSchema, readCodeSchema, readDeliverySchema, testReadSchema, type DetailReadInput, type TestReadInput } from "../schemas"
 import type { DeliveryScopeDto, EvidenceCheckDto, FactDraft } from "../types"
 import type { GrantScope } from "./collect"
+import { readDetailScope } from "./detail"
 import { addFacts } from "./fact-store"
 import { errorForLog } from "./log"
 import { readTestScope, type TestScope } from "./origin"
@@ -34,6 +35,8 @@ export interface ToolContext {
     /** Operações confirmadas só para cada entrega: a coleta já decidiu quem é dono do quê. */
     checks: readonly EvidenceCheckDto[]
     readCode: boolean
+    /** Período analisado, quando algum projeto tem dados detalhados de produção. Sem ele, a leitura detalhada não é oferecida. */
+    detail?: { from: number; to: number } | null
     signal?: AbortSignal
     onStep: (label: string, kind: "read" | "warning") => Promise<void>
     /** Conta a leitura e devolve quantas já foram feitas, incluindo esta. Vale entre requisições. */
@@ -45,11 +48,11 @@ export interface ToolResult {
     isError: boolean
 }
 
-const schemas = { [READ_TOOL_NAME]: observabilityReadSchema, [READ_DELIVERY_TOOL]: readDeliverySchema, [READ_CODE_TOOL]: readCodeSchema } as const
+const schemas = { [READ_TOOL_NAME]: observabilityReadSchema, [READ_DELIVERY_TOOL]: readDeliverySchema, [READ_CODE_TOOL]: readCodeSchema, [READ_DETAILS_TOOL]: detailReadSchema } as const
 type ToolName = keyof typeof schemas
 const schemaOf = (name: ToolName, scope: ToolContext["scope"]): z.ZodType => (scope.kind === "test" && name === READ_TOOL_NAME ? testReadSchema : schemas[name])
 
-export const toolNames = (readCode: boolean): string[] => [READ_TOOL_NAME, READ_DELIVERY_TOOL, ...(readCode ? [READ_CODE_TOOL] : [])]
+export const toolNames = ({ readCode, detail }: Pick<ToolContext, "readCode" | "detail">): string[] => [READ_TOOL_NAME, ...(detail ? [READ_DETAILS_TOOL] : []), READ_DELIVERY_TOOL, ...(readCode ? [READ_CODE_TOOL] : [])]
 
 export interface ToolDefinition {
     name: string
@@ -58,15 +61,19 @@ export interface ToolDefinition {
     schema: z.ZodType
 }
 
-export function toolDefinitions({ readCode, scope }: Pick<ToolContext, "readCode" | "scope">): ToolDefinition[] {
+export function toolDefinitions({ readCode, scope, detail }: Pick<ToolContext, "readCode" | "scope" | "detail">): ToolDefinition[] {
     const measures = scope.kind === "test" ? testReadDescription(scope) : productionReadDescription(scope)
     const all: Record<ToolName, Omit<ToolDefinition, "name" | "schema">> = {
         [READ_TOOL_NAME]: { title: "Ler as medições", description: measures },
+        [READ_DETAILS_TOOL]: { title: "Ler os dados detalhados", description: detailReadDescription },
         [READ_DELIVERY_TOOL]: { title: "Ler uma entrega", description: "Devolve a descrição, a especificação e os Pull Requests de uma entrega desta análise." },
         [READ_CODE_TOOL]: { title: "Ler código publicado", description: `Devolve até ${MAX_CODE_LINES} linhas de um arquivo alterado por um Pull Request da entrega, no commit publicado.` },
     }
-    return toolNames(readCode).map((name) => ({ name, ...all[name as ToolName], schema: schemaOf(name as ToolName, scope) }))
+    return toolNames({ readCode, detail }).map((name) => ({ name, ...all[name as ToolName], schema: schemaOf(name as ToolName, scope) }))
 }
+
+const detailReadDescription =
+    "Lê as etapas que a aplicação mediu em produção, uma versão por vez: operations traz cada etapa; compare traz os dois lados de uma alternativa nas mesmas condições. O bloco `dados detalhados` lista os projetos, as versões e as dimensões. As medições voltam como fatos numerados (F1, F2): cite esses ids no relatório."
 
 const testReadDescription = ({ origin, window }: TestScope) =>
     `Lê as medições que a aplicação enviou da versão ${origin.sha.slice(0, 7)} em ambiente de teste, de ${window.from} a ${window.to}. Publicação e período são fixos. As medições voltam como fatos numerados (F1, F2): cite esses ids no relatório. Use compare para ver os dois lados de uma alternativa nas mesmas condições.`
@@ -126,9 +133,11 @@ function draftsOf(input: ObservabilityReadInput, envelope: ObservabilityEnvelope
     }
 }
 
-async function readTestPublication(input: TestReadInput, scope: TestScope, context: ToolContext): Promise<string> {
-    const { facts: drafts, gaps } = await readTestScope(scope, input)
-    await context.onStep(`Leitura do ambiente de teste: ${input.query === "compare" ? "comparação" : "operações"}`, "read")
+const readDetails = async (input: DetailReadInput, scope: GrantScope, context: ToolContext) => answerWith(await readDetailScope(input, scope, context.detail!), `Leitura dos dados detalhados de ${input.project}`, input, context)
+const readTestPublication = async (input: TestReadInput, scope: TestScope, context: ToolContext) => answerWith(await readTestScope(scope, input), "Leitura do ambiente de teste", input, context)
+
+async function answerWith({ facts: drafts, gaps }: { facts: FactDraft[]; gaps: string[] }, label: string, { query }: Pick<TestReadInput, "query">, context: ToolContext): Promise<string> {
+    await context.onStep(`${label}: ${query === "compare" ? "comparação" : "operações"}`, "read")
     const { facts, omitted } = await addFacts(context.runId, drafts.slice(0, MAX_FACTS_PER_READ))
     const left = Math.max(0, drafts.length - MAX_FACTS_PER_READ) + omitted
     return [
@@ -209,7 +218,7 @@ async function readCode({ code, path, startLine = 1 }: z.output<typeof readCodeS
 }
 
 export async function runPrognosticTool(name: string, args: unknown, context: ToolContext): Promise<ToolResult> {
-    if (!toolNames(context.readCode).includes(name)) return { text: `Ferramenta desconhecida: ${name}`, isError: true }
+    if (!toolNames(context).includes(name)) return { text: `Ferramenta desconhecida: ${name}`, isError: true }
     const parsed = schemaOf(name as ToolName, context.scope).safeParse(args ?? {})
     if (!parsed.success) return { text: `Entrada inválida: ${parsed.error.issues.map(({ path, message }) => `${path.join(".") || "entrada"}: ${message}`).join("; ")}`, isError: true }
     try {
@@ -217,7 +226,11 @@ export async function runPrognosticTool(name: string, args: unknown, context: To
         if (name === READ_CODE_TOOL && (await context.countRead("code")) > MAX_CODE_READS) throw new DomainError(429, "O limite de leituras de código acabou", "READ_LIMIT")
         const { scope } = context
         const readMeasures = () => (scope.kind === "test" ? readTestPublication(parsed.data as TestReadInput, scope, context) : readObservability(parsed.data as ObservabilityReadInput, scope, context))
-        const text = name === READ_TOOL_NAME ? await readMeasures() : name === READ_DELIVERY_TOOL ? await readDelivery((parsed.data as z.output<typeof readDeliverySchema>).code, context) : await readCode(parsed.data as z.output<typeof readCodeSchema>, context)
+        const readDetailed = () => {
+            if (scope.kind === "test") throw refused("A análise de ambiente de teste não lê a produção")
+            return readDetails(parsed.data as DetailReadInput, scope, context)
+        }
+        const text = name === READ_TOOL_NAME ? await readMeasures() : name === READ_DETAILS_TOOL ? await readDetailed() : name === READ_DELIVERY_TOOL ? await readDelivery((parsed.data as z.output<typeof readDeliverySchema>).code, context) : await readCode(parsed.data as z.output<typeof readCodeSchema>, context)
         return { text, isError: false }
     } catch (error) {
         context.signal?.throwIfAborted()

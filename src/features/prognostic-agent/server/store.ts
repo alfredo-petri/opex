@@ -127,6 +127,7 @@ export function toolContextOf(run: IPrognosticRun, signal?: AbortSignal): ToolCo
         deliveries: run.scope.deliveries,
         checks: run.checks,
         readCode: run.config.settings.readCode,
+        detail: !run.origin && run.detailData?.projects.some(({ releases }) => releases.length > 0) ? { from: new Date(run.window.from).getTime(), to: new Date(run.window.to).getTime() } : null,
         signal,
         onStep: (label, kind) => addStep(run, run.stage, kind, label),
         countRead: (kind) => countRead(run, kind),

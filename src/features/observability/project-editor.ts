@@ -15,15 +15,15 @@ export const PROJECT_SECTIONS = [...PROJECT_FORM_SECTIONS, "conferencia"] as con
 export type ProjectSection = (typeof PROJECT_SECTIONS)[number]
 export const PROJECT_SECTION_LABELS: Record<ProjectSection, string> = { projeto: "Projeto", fontes: "Fontes", metricas: "Métricas", conferencia: "Conferência" }
 
-const FIELD_SECTION: Record<keyof ObservabilityProjectValues, ProjectFormSection> = { project: "projeto", name: "projeto", websiteId: "fontes", environmentId: "fontes", repository: "fontes", groups: "metricas", sdkNames: "metricas" }
+const FIELD_SECTION: Record<keyof ObservabilityProjectValues, ProjectFormSection> = { project: "projeto", name: "projeto", websiteId: "fontes", environmentId: "fontes", repository: "fontes", deploy: "fontes", groups: "metricas", sdkNames: "metricas" }
 
 export const projectSectionAnchor = (section: ProjectSection) => `projeto-${section}`
 export const projectSections = (tree: unknown): ProjectFormSection[] => flaggedSections(tree, FIELD_SECTION, PROJECT_FORM_SECTIONS)
 export const projectEditorStatus = (input: { dirty: ProjectFormSection[]; errors: ProjectFormSection[]; creating: boolean }): FormStatus<ProjectFormSection> => formStatus({ ...input, labels: PROJECT_SECTION_LABELS, creatingText: "Projeto ainda não cadastrado" })
 
-export const EMPTY_PROJECT: ObservabilityProjectValues = { project: "", name: "", websiteId: null, environmentId: null, repository: null, groups: [], sdkNames: [] }
+export const EMPTY_PROJECT: ObservabilityProjectValues = { project: "", name: "", websiteId: null, environmentId: null, repository: null, deploy: null, groups: [], sdkNames: [] }
 
-export const projectFormValues = ({ id, name, website, environment, repository, groups, sdkNames }: ObservabilityProjectDetailDto): ObservabilityProjectValues => ({ project: id, name, websiteId: website?.id ?? null, environmentId: environment?.id ?? null, repository, groups, sdkNames })
+export const projectFormValues = ({ id, name, website, environment, repository, deploy, groups, sdkNames }: ObservabilityProjectDetailDto): ObservabilityProjectValues => ({ project: id, name, websiteId: website?.id ?? null, environmentId: environment?.id ?? null, repository, deploy, groups, sdkNames })
 
 /**
  * Só os campos alterados: "manter o que estou editando" não desfaz o que outra pessoa mudou nos demais. Compara com o que foi

@@ -5,6 +5,7 @@ import type { ObservabilityEnvironment, ObservabilityQuery, ObservabilityTab } f
 import type { MetricLayer } from "@/features/observability/metric-types"
 import type { AssociationDto, CoverageDto, SourceId, Verdict } from "@/features/observability/types"
 import type { ComparisonResult, Confidence, ConfigSource, Effort, FindingCategory, FindingKind, HealthResult, HealthState, PrognosticEngine, ProposalStatus, ProposalType, RunStage, RunStatus, RunTrigger, Severity } from "./constants"
+import type { ReleaseDetailDto } from "@/features/production-telemetry/types"
 import type { PrognosticLimits, PrognosticSettings, ProposalBrief, ProposalContent } from "./schemas"
 
 export type FactMetric = "usage" | "error_rate" | "average" | "p50" | "p95" | "occurrences" | "pageviews" | "event" | "total" | "ratio"
@@ -53,6 +54,32 @@ export interface TestFactDto {
     /** Nome da métrica enviada pela aplicação. */
     metric: string
     /** Condições da medição, já com os nomes legíveis. */
+    dimensions: { label: string; value: string }[]
+}
+
+/** Dados detalhados de um projeto no período (OPE-294). */
+export interface DetailProjectDto {
+    id: string
+    name: string
+    /** `off` = o projeto não envia; `empty` = envia, e nada chegou no período; `failed` = não deu para ler. */
+    state: "data" | "empty" | "off" | "failed"
+    /** Da versão mais recente para a mais antiga. Nunca se somam. */
+    releases: ReleaseDetailDto[]
+    /** Versões com dados que ficaram de fora do limite. */
+    omitted: number
+}
+
+export interface DetailDataDto {
+    projects: DetailProjectDto[]
+    /** Ao menos uma operação de uma versão tem medições suficientes. */
+    ready: boolean
+}
+
+/** Recorte de um fato lido dos dados detalhados de produção: sempre de uma versão só. */
+export interface DetailFactDto {
+    releaseId: string
+    releaseLabel: string
+    metric: string
     dimensions: { label: string; value: string }[]
 }
 
@@ -114,6 +141,8 @@ export interface FactDraft {
     view: FactView
     /** Só nas análises de ambiente de teste: a medição não está na Observabilidade. */
     test?: TestFactDto | null
+    /** Só nos dados detalhados de produção: a medição está na aba Telemetria do projeto, não no Prometheus. */
+    detail?: DetailFactDto | null
 }
 
 export interface FactDto extends FactDraft {
@@ -464,6 +493,8 @@ export interface RunDetailDto extends RunSummaryDto {
     scope: { whole: boolean; deliveries: DeliveryScopeDto[]; excluded: { taskId: string; code: string; title: string; reason: string }[] }
     previousFrom: string
     testData: TestDataDto | null
+    /** Dados detalhados de produção lidos na coleta; `null` = teste, análise antiga ou coleta não terminada. */
+    detailData: DetailDataDto | null
     config: FrozenConfigDto
     consumption: ConsumptionDto
     stages: StageDto[]

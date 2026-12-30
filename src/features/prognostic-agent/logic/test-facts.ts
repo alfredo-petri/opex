@@ -1,7 +1,7 @@
 import { MIN_COVERAGE, MIN_SAMPLE_COMPARE } from "@/features/observability/constants"
 import type { CoverageDto } from "@/features/observability/types"
 import { formatMoment } from "@/features/observability/format"
-import { compareSeries, type ComparisonSide } from "@/features/epics/telemetry/compare"
+import { compareSeries, optionLabel, type ComparisonSide } from "@/features/epics/telemetry/compare"
 import { seriesKey, type Measurement } from "@/features/epics/telemetry/contract"
 import { collapse, discardedCount, statsOfMeasurement, type CoverageSummary, type MeasureStats, type TelemetryCatalog } from "@/features/epics/telemetry/merge"
 import type { TestReading } from "@/features/epics/telemetry/server/read"
@@ -9,12 +9,18 @@ import type { TestReadInput } from "../schemas"
 import type { EvidenceCheckDto, EvidenceGapDto, FactDraft, FactMetric, FactUnit, TestDataDto, TestOperationDto, TestOriginDto } from "../types"
 
 /**
- * Fatos de uma publicação de teste (OPE-293). As medições ficam no épico: a versão reúne várias entregas e nenhuma é dona da
+ * Fatos de uma publicação de teste (OPE-293) ou de uma versão em produção (OPE-294, ver `detail-facts.ts`). As medições ficam no épico: a versão reúne várias entregas e nenhuma é dona da
  * operação. Operações nunca se somam entre si, porque uma pode conter a outra.
  */
 
+/** De onde vêm as medições. Uma leitura é sempre de uma publicação ou de uma versão só. */
+export type FactOrigin = Pick<TestOriginDto, "publicationId" | "projectId" | "activatedAt"> | { projectId: string; release: { id: string; label: string } }
+
+/** Produção não é experimento: quem usou cada lado, quando e em que aparelho não foi controlado. */
+export const OBSERVATIONAL = "Comparação observacional: mostra a diferença entre os lados, não o que a causou."
+
 export interface TestFactContext {
-    origin: Pick<TestOriginDto, "publicationId" | "projectId" | "activatedAt">
+    origin: FactOrigin
     /** Período congelado na análise. */
     window: { from: string; to: string }
 }
@@ -92,7 +98,11 @@ function metricName(metric: FactMetric, item: Measurement): string {
 }
 
 /** Nomes legíveis das condições, na ordem do catálogo. */
-const conditions = (catalog: TelemetryCatalog, dimensions: Record<string, string>) => catalog.dimensions.flatMap(({ id, label }) => (dimensions[id] === undefined ? [] : [{ label, value: dimensions[id] }]))
+const conditions = (catalog: TelemetryCatalog, dimensions: Record<string, string>) =>
+    catalog.dimensions.flatMap((dimension) => {
+        const { id, label } = dimension
+        return dimensions[id] === undefined ? [] : [{ label, value: optionLabel(dimension, dimensions[id]) }]
+    })
 
 interface Reference {
     label: string
@@ -105,10 +115,12 @@ function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading,
     const { reference, dimensions, query } = options
     const operation = reading.catalog.operations.find(({ id }) => id === item.operation)
     const shown = conditions(reading.catalog, dimensions)
-    const subject = `${operation?.label ?? item.operation}${shown.length ? ` (${shown.map(({ label, value }) => `${label}: ${value}`).join(", ")})` : ""}`
+    const release = "release" in origin ? origin.release : null
+    const evidenceId = "release" in origin ? `detail:${origin.projectId}:${origin.release.id}` : `test:${origin.publicationId}`
+    const subject = `${operation?.label ?? item.operation}${shown.length ? ` (${shown.map(({ label, value }) => `${label}: ${value}`).join(", ")})` : ""}${release ? ` · versão ${release.label}` : ""}`
     const measured = measuredWindow(reading, context)
     const make = (metric: FactMetric, value: number, unit: FactUnit, denominator: number | null, before: { value: number | null; denominator: number | null } | null, gaps: string[] = []): FactDraft => ({
-        key: ["test", origin.publicationId, query, options.id, metric, window.from, window.to].join("|"),
+        key: [evidenceId, query, options.id, metric, window.from, window.to].join("|"),
         metric,
         label: `${metricName(metric, item)}: ${subject}`,
         value,
@@ -117,7 +129,7 @@ function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading,
         reference: reference && before ? { label: reference.label, ...before, comparable: before.value !== null, ...measured, view: null } : null,
         verdict: null,
         projectId: origin.projectId,
-        environment: "preview",
+        environment: release ? "production" : "preview",
         layer: null,
         operation: item.operation,
         taskId: null,
@@ -126,11 +138,11 @@ function itemFacts(item: Measurement, stats: MeasureStats, reading: TestReading,
         sampling: reading.losses.sampling,
         approximate: false,
         source: "mongodb",
-        gaps,
-        evidenceId: `test:${origin.publicationId}`,
+        gaps: release && reference && before ? [...gaps, OBSERVATIONAL] : gaps,
+        evidenceId,
         query,
-        view: { tab: "geral", ...measured, releases: [], features: [], operations: [item.operation], tasks: [], epics: [], versions: null, kind: null },
-        test: { publicationId: origin.publicationId, metric: item.metric, dimensions: shown },
+        view: { tab: release ? "telemetria" : "geral", ...measured, releases: [], features: [], operations: [item.operation], tasks: [], epics: [], versions: null, kind: null },
+        ...("release" in origin ? { detail: { releaseId: origin.release.id, releaseLabel: origin.release.label, metric: item.metric, dimensions: shown } } : { test: { publicationId: origin.publicationId, metric: item.metric, dimensions: shown } }),
     })
     const unit = UNITS[item.unit]
     const before = reference?.stats
@@ -176,7 +188,7 @@ export function factsFromTestComparison(reading: TestReading, context: TestFactC
         const side = ({ value }: ComparisonSide) => ({ ...rest, [dimension.id]: value })
         const item = { operation, metric, kind, unit, dimensions: side(b) } as Measurement
         const id = JSON.stringify([operation, metric, kind, unit, dimension.id, a.value, b.value, Object.entries(rest).sort(([x], [y]) => (x < y ? -1 : 1)), a.stats.count, b.stats.count])
-        return itemFacts(item, b.stats, reading, context, { usage: null, query: "compare", reference: { label: `${dimension.label}: ${a.value}`, stats: a.stats, sample: a.sample }, dimensions: side(b), id })
+        return itemFacts(item, b.stats, reading, context, { usage: null, query: "compare", reference: { label: `${dimension.label}: ${optionLabel(reading.catalog.dimensions.find((known) => known.id === dimension.id) ?? {}, a.value)}`, stats: a.stats, sample: a.sample }, dimensions: side(b), id })
     })
     return { facts, gaps }
 }

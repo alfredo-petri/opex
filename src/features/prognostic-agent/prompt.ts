@@ -1,10 +1,11 @@
 import { z } from "zod"
 import { MIN_COVERAGE, MIN_SAMPLE_COMPARE, MIN_SAMPLE_P95 } from "@/features/observability/constants"
 import { READ_TOOL_NAME } from "@/features/observability/tool"
-import { COMPARISON_LABELS, MAX_DOSSIER_CHARS, READ_CODE_TOOL, READ_DELIVERY_TOOL, type HealthState, type ProposalStatus } from "./constants"
+import { COMPARISON_LABELS, MAX_DOSSIER_CHARS, READ_CODE_TOOL, READ_DELIVERY_TOOL, READ_DETAILS_TOOL, type HealthState, type ProposalStatus } from "./constants"
+import { detailBlock } from "./logic/detail-facts"
 import { factLine, formatRange } from "./logic/facts"
 import { reportSchema } from "./schemas"
-import type { DeliveryScopeDto, EvidenceCheckDto, FactDto, FindingComparisonDto, TestDataDto, TestOriginDto } from "./types"
+import type { DeliveryScopeDto, DetailDataDto, EvidenceCheckDto, FactDto, FindingComparisonDto, TestDataDto, TestOriginDto } from "./types"
 
 /** Textos enviados ao agente. Todo conteúdo vindo das fontes entra em blocos de dados, nunca solto entre as instruções. */
 
@@ -21,6 +22,8 @@ export interface DossierInput {
     openTasks: readonly { code: string; title: string }[]
     /** Análise de uma publicação de teste. */
     test?: { origin: TestOriginDto; data: TestDataDto } | null
+    /** Dados detalhados de produção, por projeto e versão. */
+    detail?: DetailDataDto | null
 }
 
 /** O conteúdo não consegue fechar o próprio bloco nem abrir outro. */
@@ -39,6 +42,13 @@ const PRODUCTION_RULES = [
     "- O bloco `correções reavaliadas` traz o resultado de cada correção já publicada, calculado pelo Opex. Não o recalcule nem o contrarie. Uma mudança depois da correção não prova que ela foi a causa. Regressão ou problema persistente só vira achado novo se os fatos desta análise o mostrarem.",
 ]
 
+const DETAIL_RULES = [
+    "- O bloco `dados detalhados` traz etapas que a aplicação mediu em produção, separadas por versão. Os fatos delas citam a versão no nome e ficam no épico: use `delivery: null` nos achados que os citam.",
+    "- Nunca some etapas, versões ou essas medições com as demais: uma etapa pode conter outra, e o mesmo uso pode aparecer nas duas fontes.",
+    "- Comparações entre alternativas (por exemplo, dois motores) são observacionais: descreva a diferença nas condições medidas e nunca diga que um lado causou o resultado. Só use os fatos com referência.",
+    "- Quando faltar um lado ou medições para comparar, diga em `limitations` qual etapa e qual lado faltam.",
+]
+
 const TEST_RULES = [
     "- São medições de um ambiente de teste, usado por poucas pessoas e com dados de teste. Não conclua nada sobre a produção nem sobre quantas pessoas usam o produto.",
     "- A versão reúne todas as entregas do épico: use sempre `delivery: null`. As entregas listadas são contexto e podem aparecer só em `hypotheses`.",
@@ -46,7 +56,7 @@ const TEST_RULES = [
     "- Ao comparar alternativas (por exemplo, dois motores), use só os fatos com referência: eles têm as mesmas condições dos dois lados. Se um lado não foi medido, diga isso em `limitations`.",
 ]
 
-export function buildInstructions({ extra, readCode, test = false, toolName }: { extra: string; readCode: boolean; test?: boolean; toolName: (tool: string) => string }): string {
+export function buildInstructions({ extra, readCode, test = false, details = false, toolName }: { extra: string; readCode: boolean; test?: boolean; details?: boolean; toolName: (tool: string) => string }): string {
     const lines = [
         test
             ? "Você é o Agente Prognóstico do Opex. Analise uma versão do épico publicada em ambiente de teste: tempo, erros, recursos e a diferença entre as alternativas medidas. Você só lê e escreve um relatório; não altera nada."
@@ -57,6 +67,7 @@ export function buildInstructions({ extra, readCode, test = false, toolName }: {
         "",
         "## Ferramentas",
         `- ${toolName(READ_TOOL_NAME)}: lê as medições do período e devolve fatos numerados.`,
+        ...(details ? [`- ${toolName(READ_DETAILS_TOOL)}: etapas medidas pela aplicação em produção, uma versão por vez.`] : []),
         `- ${toolName(READ_DELIVERY_TOOL)}: descrição, critérios e PRs de uma entrega.`,
         ...(readCode ? [`- ${toolName(READ_CODE_TOOL)}: trecho de um arquivo alterado pela entrega, na versão publicada.`] : []),
         "Não há outras. Comece pelos fatos já coletados e leia mais apenas quando isso puder mudar uma conclusão.",
@@ -68,6 +79,7 @@ export function buildInstructions({ extra, readCode, test = false, toolName }: {
         "- Causas possíveis vão em `hypotheses`, escritas como hipótese. O que contraria o achado vai em `counterEvidence`; se não houver, deixe a lista vazia.",
         "- Aconteceu junto não significa que uma coisa causou a outra. Outras entregas da mesma versão também podem explicar a mudança.",
         ...(test ? TEST_RULES : PRODUCTION_RULES),
+        ...(details ? DETAIL_RULES : []),
         `- Falta de coleta não é falta de uso. Com menos de ${MIN_SAMPLE_COMPARE} medições não compare; p95 exige ${MIN_SAMPLE_P95}; com cobertura abaixo de ${MIN_COVERAGE * 100}% diga que a coleta está incompleta. Fato "sem medição" não sustenta achado: cite a falta em \`limitations\`.`,
         "- Comparação inconclusiva não prova piora nem estabilidade. Não crie achado para dizer que está tudo bem.",
         "- Só proponha o que um achado seu sustenta. Não repita proposta aberta ou descartada nem tarefa que já existe. Nenhum achado e nenhuma proposta é um resultado válido.",
@@ -104,12 +116,16 @@ const comparisonLine = ({ code, title, corrections, result, reason }: FindingCom
 
 const checkLine = ({ code, title, ready, count, missing }: EvidenceCheckDto) => `${code ?? "Épico"} | ${ready ? "com base para avaliar" : "sem base suficiente"} | ${count} medições${missing.length ? ` | ${missing.map(({ message }) => message).join(" ")}` : ` | ${title}`}`
 
+/** Parte do espaço dos fatos reservada aos dados detalhados; o que eles não usam volta para os demais. */
+const DETAIL_SHARE = 0.4
+
 export function buildRequest(input: DossierInput): string {
     const codes = new Map(input.deliveries.map(({ taskId, code }) => [taskId, code]))
     const blocks = [
         dataBlock("épico", `${input.epic.code} | ${input.epic.title}`),
         ...(input.test ? testBlocks(input.test) : [dataBlock("período", `Analisado: ${input.window.from} a ${input.window.to}\nAnterior: ${input.window.previousFrom} a ${input.window.from}`)]),
         dataBlock("entregas", input.deliveries.map(input.test ? testDeliveryLine : deliveryLine).join("\n") || "Nenhuma"),
+        ...(input.detail?.projects.some(({ state }) => state !== "off") ? [dataBlock("dados detalhados", detailBlock(input.detail))] : []),
         dataBlock("situação da coleta", input.checks.map(checkLine).join("\n") || "Nenhuma"),
         dataBlock("análise anterior", input.previous ? [`Em ${input.previous.at}`, ...input.previous.findings.map(({ title, code, severity }) => `${code ?? "Épico"} | ${severity} | ${title}`), ...input.previous.health.map(({ code, state }) => `${code} | saúde ${state}`)].join("\n") : "Nenhuma"),
         dataBlock("correções reavaliadas", (input.comparisons ?? []).map(comparisonLine).join("\n") || "Nenhuma"),
@@ -119,14 +135,22 @@ export function buildRequest(input: DossierInput): string {
     const intro = "Analise o recorte abaixo e entregue o relatório."
     const used = blocks.reduce((sum, block) => sum + block.length, intro.length)
     // Os fatos ficam com o espaço que sobra: os cortados continuam disponíveis pela leitura.
-    const lines: string[] = []
-    let left = Math.max(4_000, MAX_DOSSIER_CHARS - used)
-    for (const fact of input.facts) {
-        const line = factLine(fact, (taskId) => codes.get(taskId) ?? null)
-        if (line.length > left) break
-        lines.push(line)
-        left -= line.length + 1
+    const left = Math.max(4_000, MAX_DOSSIER_CHARS - used)
+    const fit = (facts: readonly FactDto[], room: number) => {
+        const lines: string[] = []
+        let free = room
+        for (const fact of facts) {
+            const line = factLine(fact, (taskId) => codes.get(taskId) ?? null)
+            if (line.length > free) break
+            lines.push(line)
+            free -= line.length + 1
+        }
+        return { lines, free }
     }
+    // Os dados detalhados vêm depois na numeração: sem um espaço próprio, os demais os deixariam de fora.
+    const detailed = fit(input.facts.filter(({ detail }) => detail), left * DETAIL_SHARE)
+    const usual = fit(input.facts.filter(({ detail }) => !detail), left * (1 - DETAIL_SHARE) + detailed.free)
+    const lines = [...usual.lines, ...detailed.lines]
     const omitted = input.facts.length - lines.length
     if (omitted > 0) lines.push(`(${omitted} fatos não couberam aqui; leia de novo a operação para vê-los)`)
     return [intro, ...blocks, dataBlock("fatos", lines.join("\n") || "Nenhum")].join("\n\n")

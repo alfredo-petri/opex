@@ -2,6 +2,7 @@ import { EMPTY_METRIC, formatMetricValue } from "@/components/metrics/format"
 import { formatCount, formatMoment, formatMs, formatRate } from "@/features/observability/format"
 import { DAY_MS, EVIDENCE_RETENTION_DAYS, HISTORY_RETENTION_DAYS, observabilityProjectPath } from "@/features/observability/constants"
 import { TELEMETRY_RETENTION_DAYS } from "@/features/epics/telemetry/contract"
+import { HOURS_RETENTION_MS } from "@/features/production-telemetry/contract"
 import { formatValue } from "./logic/facts"
 import type { ComparedMetric, FactDto, FactUnit, FactView, LevelDto, RunCostDto, RunSummaryDto, TestOriginDto } from "./types"
 
@@ -48,7 +49,8 @@ export function formatRunCost({ effectiveUsd, estimatedUsd }: RunCostDto): strin
 }
 
 /** Painel da observabilidade com a mesma consulta que devolveu a medição. */
-export function factPath({ projectId, environment, layer, view }: Pick<FactDto, "projectId" | "environment" | "layer"> & { view: FactView }): string {
+export function factPath({ projectId, environment, layer, detail, view }: Pick<FactDto, "projectId" | "environment" | "layer" | "detail"> & { view: FactView }): string {
+    if (detail) return observabilityProjectPath(projectId, { aba: "telemetria", detalhe: detail.releaseId })
     const lists = { versoes: view.releases, funcionalidades: view.features, operacoes: view.operations, tarefas: view.tasks, epicos: view.epics }
     return observabilityProjectPath(projectId, {
         aba: view.tab,
@@ -62,10 +64,10 @@ export function factPath({ projectId, environment, layer, view }: Pick<FactDto, 
     })
 }
 
-/** A E05 apaga as ocorrências em 30 dias e os resumos em 400, e a telemetria de teste sai em 60, contados pela data de cada medição. Valem os períodos medidos dos dois lados: a janela da consulta
+/** A E05 apaga as ocorrências em 30 dias e os resumos em 400, a telemetria de teste sai em 60 e a detalhada de produção em 90, contados pela data de cada medição. Valem os períodos medidos dos dois lados: a janela da consulta
  * (`view`) pode ir além deles. */
-export function expiredState({ metric, window, reference, test }: Pick<FactDto, "metric" | "window" | "reference" | "test">, now: number): "partial" | "full" | null {
-    const days = test ? TELEMETRY_RETENTION_DAYS : metric === "occurrences" ? EVIDENCE_RETENTION_DAYS : HISTORY_RETENTION_DAYS
+export function expiredState({ metric, window, reference, test, detail }: Pick<FactDto, "metric" | "window" | "reference" | "test" | "detail">, now: number): "partial" | "full" | null {
+    const days = detail ? HOURS_RETENTION_MS / DAY_MS : test ? TELEMETRY_RETENTION_DAYS : metric === "occurrences" ? EVIDENCE_RETENTION_DAYS : HISTORY_RETENTION_DAYS
     const limit = now - days * DAY_MS
     const sides = reference ? [window, reference] : [window]
     if (sides.every(({ from }) => Date.parse(from) >= limit)) return null
