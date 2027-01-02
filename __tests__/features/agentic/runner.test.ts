@@ -42,9 +42,10 @@ function fakeClient(events: Raw[], options: { promptError?: Error } = {}) {
         (async function* () {
           opts.onActivity?.()
           yield { type: 'server.connected', data: {} }
-          await prompted
+          const aborted = new Promise<'aborted'>((resolve) => opts.signal?.addEventListener('abort', () => resolve('aborted')))
+          if ((await Promise.race([prompted, aborted])) === 'aborted') return
           for (const event of events) yield event
-          const reason = await Promise.race([interrupted, new Promise((resolve) => opts.signal?.addEventListener('abort', () => resolve('aborted')))])
+          const reason = await Promise.race([interrupted, aborted])
           if (reason === 'interrupted') yield { type: 'session.execution.interrupted', data: { sessionID: 's1', reason: 'user' } }
         })(),
     },

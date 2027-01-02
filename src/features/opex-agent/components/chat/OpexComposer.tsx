@@ -165,7 +165,7 @@ export const OpexComposer = forwardRef<OpexComposerHandle, OpexComposerProps>(fu
                     onKeyDown={onKeyDown}
                     enterKeyHint={touch ? "enter" : undefined}
                     onPaste={onPaste}
-                    placeholder={blocked ? (disabledReason ?? "") : `Peça algo ao ${agentLabel}…`}
+                    placeholder={blocked ? (disabledReason ?? "") : running ? "Envie outra mensagem: ela entra na fila…" : `Peça algo ao ${agentLabel}…`}
                     aria-label={`Mensagem para o ${agentLabel}`}
                     data-ctrl-enter-ignore
                     className="max-h-[180px] min-h-[24px] flex-1 resize-none border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0"

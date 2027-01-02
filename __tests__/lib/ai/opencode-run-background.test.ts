@@ -487,3 +487,60 @@ describe('mensagem no meio da execução (OPE-280)', () => {
     await turn.promise
   })
 })
+
+describe('mensagem numa sessão que já está em execução (OPE-5)', () => {
+  const permission = { id: 'per_1', sessionID: 's1', action: 'opex_app_set_workbench_stage', resources: ['*'], source: { type: 'tool', messageID: 'm1', id: 'call_1' } }
+
+  it('a confirmação pedida antes do turno aparece uma vez, e a mensagem é enviada', async () => {
+    const fake = fakeClient()
+    fake.state.active = { s1: {} }
+    fake.raw.permission.list.mockResolvedValue([permission] as never)
+    const turn = start(fake)
+    await fake.push()
+    const shown = () => turn.published.filter((event) => event.type === 'permission')
+    expect(shown()).toHaveLength(1)
+    await fake.push(ev('permission.asked', permission))
+    expect(shown()).toEqual([{ type: 'permission', permission: expect.objectContaining({ id: 'per_1', toolCallId: 'call_1' }) }])
+    expect(fake.raw.session.prompt).toHaveBeenCalledTimes(1)
+    fake.state.active = {}
+    await fake.push(ev('session.execution.succeeded'))
+    await turn.promise
+  })
+
+  it('sessão parada: não lê as pendências', async () => {
+    const fake = fakeClient()
+    const turn = start(fake)
+    await fake.push()
+    expect(fake.raw.permission.list).not.toHaveBeenCalled()
+    await fake.push(ev('session.execution.succeeded'))
+    await turn.promise
+  })
+
+  it('a leitura das pendências falha: a mensagem é enviada assim mesmo', async () => {
+    const fake = fakeClient()
+    fake.state.active = { s1: {} }
+    fake.raw.permission.list.mockRejectedValue(new Error('fora do ar'))
+    const turn = start(fake)
+    await fake.push()
+    expect(fake.raw.session.prompt).toHaveBeenCalledTimes(1)
+    fake.state.active = {}
+    await fake.push(ev('session.execution.succeeded'))
+    expect(await turn.promise).toMatchObject({ outcome: 'succeeded' })
+  })
+
+  it('a leitura das pendências não responde: a mensagem é enviada depois do prazo', async () => {
+    vi.useFakeTimers()
+    const fake = fakeClient()
+    fake.state.active = { s1: {} }
+    fake.raw.permission.list.mockReturnValue(new Promise<never>(() => {}))
+    const controller = new AbortController()
+    const turn = start(fake, base(controller.signal))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(fake.raw.session.prompt).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(fake.raw.session.prompt).toHaveBeenCalledTimes(1)
+    controller.abort(new Error('Interrompido'))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(await turn.promise).toMatchObject({ outcome: 'interrupted' })
+  })
+})

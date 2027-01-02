@@ -789,6 +789,9 @@ export async function runAgentTurn(client: OpencodeClient, request: TurnRequest,
 
     try {
         await Promise.race([ready, sleep(READY_TIMEOUT_MS)])
+        // Sessão já em execução por fora deste turno (ex.: agendamento do OpenCode): o pedido aberto antes não chega pelo SSE e
+        // seguraria a mensagem sem ninguém ver (OPE-5).
+        if (!attach && (await sessionIsActive(client, sessionId))) await Promise.race([syncSessionPending().catch(() => undefined), sleep(BACKGROUND_REQUEST_TIMEOUT_MS)])
         if (request.signal.aborted) finish({ outcome: "interrupted", message: "Interrompido antes de começar" })
         else if (!attach && (!hooks.beforePrompt || (await allowed(hooks.beforePrompt)))) {
             try {
