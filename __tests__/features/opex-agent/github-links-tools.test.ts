@@ -20,7 +20,6 @@ vi.mock('@/lib/db', async (original) => ({ ...(await original<object>()), dbConn
 vi.mock('@/lib/db/models/Epic', async (original) => ({ ...(await original<object>()), Epic: { exists: mocks.epics } }))
 
 import { maddoxIncludesOwnerTool } from '@/features/maddox-agent/catalog'
-import { confirmationSummary } from '@/features/opex-agent/server/tools/define'
 import { findOpexTool, needsConfirmation } from '@/features/opex-agent/server/tools/registry'
 
 const context = { sessionId: 's1', actorId: 'local' }
@@ -93,15 +92,11 @@ describe('vínculos do GitHub pelos agentes', () => {
     ['entrada igual à conclusão', { repo: 'dono/novo', entryColumnKey: 'todo', closedColumnKey: 'todo' }, /colunas diferentes/],
   ])('recusa sem gravar: %s', async (_case, input, message) => {
     await expect(run('link_repository', input)).rejects.toThrow(message)
-    // O dono nem chega a ver o card de uma ação que seria recusada.
-    await expect(confirmationSummary(tool('link_repository'), input, '')).rejects.toThrow(message)
     expect(mocks.createLink).not.toHaveBeenCalled()
   })
 
-  it('o card de confirmação mostra o repositório e os nomes das colunas', async () => {
-    expect(await confirmationSummary(tool('link_repository'), { repo: 'dono/novo', entryColumnKey: 'todo', closedColumnKey: 'done' }, '')).toBe(
-      'Vincular dono/novo: as issues abertas entram em "A Fazer"; concluir em "Concluído"; sincronização ligada',
-    )
+  it('o card de confirmação mostra o repositório e as colunas', () => {
+    expect(tool('link_repository').summarize!({ repo: 'dono/novo', entryColumnKey: 'todo', closedColumnKey: 'done' })).toBe('Vincular dono/novo: entrada na coluna todo; conclusão na coluna done; sincronização ligada')
   })
 
   it('altera só o que foi enviado', async () => {

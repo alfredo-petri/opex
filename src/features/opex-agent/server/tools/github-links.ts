@@ -43,8 +43,6 @@ async function queueColumnOf(projectId: string | null): Promise<string | null> {
 
 interface PlannedLink {
     values: RepoLinkValues
-    entryName: string
-    closedName: string | null
 }
 
 /** Confere as colunas e monta os valores. A entrada só é reavaliada quando muda: a antiga não trava as outras alterações. */
@@ -57,7 +55,7 @@ async function planLink(input: RepoLinkValues, { projectId, entryChanged }: { pr
         return name
     }
     const entryName = nameOf(values.entryColumnKey)
-    const closedName = values.closedColumnKey ? nameOf(values.closedColumnKey) : null
+    if (values.closedColumnKey) nameOf(values.closedColumnKey)
     if (values.entryColumnKey === values.closedColumnKey) throw new OpexToolError("A entrada e a conclusão precisam ser colunas diferentes.")
     if (entryChanged) {
         if (values.entryColumnKey === (await queueColumnOf(projectId))) {
@@ -66,11 +64,8 @@ async function planLink(input: RepoLinkValues, { projectId, entryChanged }: { pr
         await dbConnect()
         if (await Epic.exists({ columnKey: values.entryColumnKey })) throw new OpexToolError(`A coluna "${entryName}" é de um épico. Escolha outra coluna de entrada.`)
     }
-    return { values, entryName, closedName }
+    return { values }
 }
-
-const describePlan = ({ entryName, closedName, values }: PlannedLink) =>
-    `as issues abertas entram em "${entryName}"; ${closedName ? `concluir em "${closedName}"` : "sem coluna de conclusão"}; sincronização ${values.enabled ? "ligada" : "desligada"}`
 
 const linkInput = z.object({
     repo,
@@ -131,10 +126,8 @@ export const githubLinkTools = [
         description:
             "Vincula um repositório do GitHub ao Opex e cria o projeto dele (o projectId devolvido serve para create_central, create_task e create_epic). Com a sincronização ligada, as issues abertas viram tarefas na coluna de entrada. Recusa repositório que o token não acessa ou já vinculado, e coluna de entrada que seja a fila das mesas ou de um épico.",
         input: linkInput,
-        describeConfirmation: async (input) => {
-            const planned = await planNewLink(input)
-            return `Vincular ${planned.values.repo}: ${describePlan(planned)}`
-        },
+        summarize: (input) =>
+            `Vincular ${input.repo}: entrada na coluna ${input.entryColumnKey}; ${input.closedColumnKey ? `conclusão na coluna ${input.closedColumnKey}` : "sem coluna de conclusão"}; sincronização ${input.syncEnabled === false ? "desligada" : "ligada"}`,
         execute: async (input, context) => slimLink(await createLink((await planNewLink(input)).values, context.actorId)),
     }),
     defineTool({
@@ -145,10 +138,7 @@ export const githubLinkTools = [
         confirmByDefault: true,
         description: "Altera as colunas ou a sincronização de um repositório já vinculado. Envie só o que muda. Não troca o repositório nem desvincula (isso é feito em Integrações › GitHub › Vínculos).",
         input: updateInput,
-        describeConfirmation: async (input) => {
-            const planned = await planLinkUpdate(input)
-            return `Alterar o vínculo de ${planned.values.repo}: ${describePlan(planned)}`
-        },
+        summarize: (input) => `Alterar o vínculo de ${input.repo}`,
         execute: async (input, context) => {
             const { id, values } = await planLinkUpdate(input)
             return slimLink(await updateLink(id, values, context.actorId))

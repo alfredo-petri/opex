@@ -595,8 +595,7 @@ token alcance. Só no app do dono (o catálogo do portal não tem o grupo).
   repositório). Snapshots só em memória do processo (nada persistido).
 - **Vínculos (OPE-2, `tools/github-links.ts`)**: `list_repository_links`, `link_repository` e `update_repository_link` usam os
   serviços da aba Vínculos (`createLink`/`updateLink`, com a auditoria `VinculoGithub` e o evento deles) e chegam ao Maddox pelo
-  MCP do app. As duas escritas pedem confirmação por padrão; o card é montado no servidor (`describeConfirmation`) e a ação que
-  seria recusada nem chega a ele. Além das regras do serviço, recusam: repositório fora da lista do token (relida uma vez sem
+  MCP do app. As duas escritas pedem confirmação por padrão; o card mostra o repositório e as chaves das colunas. Além das regras do serviço, recusam: repositório fora da lista do token (relida uma vez sem
   cache), chave de coluna inexistente, entrada igual à conclusão e coluna de entrada que seja a **fila das mesas** (a da central do
   projeto ou, sem central, a padrão global) ou de um **épico**. Na alteração, a entrada só é reavaliada quando muda. Trocar o
   repositório de um vínculo e desvincular ficam só na tela.
