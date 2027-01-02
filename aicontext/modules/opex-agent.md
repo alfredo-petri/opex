@@ -127,6 +127,7 @@ Página `/agente-opex` (categoria **Agentes** da sidebar, OPE-122): Visão geral
   resposta parcial é mantida); **Ir para o fim**; conversa virtualizada acima de 50 mensagens.
 - **Mensagem durante a execução (steer, OPE-280):** com o agente trabalhando, o campo continua enviando e **Parar** fica
   ao lado de **Enviar**. A mensagem entra no turno em andamento; regras em "Mensagem durante a execução".
+  Enquanto isso, o texto do campo vira "Envie outra mensagem: ela entra na fila…" (Agente Opex, Maddox, rotineiros e portal; OPE-5).
 - **Envio que falha:** a mensagem otimista some com um toast, o texto volta ao campo **antes** do que foi digitado depois
   (`joinDrafts`; com o chat fechado, volta ao campo quando ele reabrir) e os anexos continuam na fila. Se os dois textos
   não couberem no limite do campo, o recusado fica inteiro acima dele ("Mensagem não enviada", `OpexReturnedMessages`,

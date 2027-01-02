@@ -118,6 +118,9 @@ os avisos do servidor. Ele continua válido depois do turno. Confirmar revalida 
    próprio, gravado em `steer.inboxId` antes do envio), confirmada por `session.inbox.delivered`:
    - só começa depois que o OpenCode aceita o prompt do turno (`onAccepted`); na preparação e na troca de modelo ela espera;
    - com um card de confirmação aberto, é aceita e entregue **depois** da decisão; o texto não conta como resposta;
+   - sessão do OpenCode já em execução por fora do chat (ex.: agendamento): antes de enviar, o turno relê as confirmações e
+     perguntas abertas (`syncSessionPending` em `runAgentTurn`) e mostra os cards; sem isso, a mensagem ficaria na caixa de
+     entrada atrás de um pedido que ninguém vê (OPE-5). Falha ou demora na leitura (10 s) não impede o envio;
    - no fim da execução, a não entregue é **retirada da caixa** (`reclaimInboxItem`) antes de abrir o turno seguinte, senão
      seria respondida duas vezes. Se já tinha chegado à sessão, o turno seguinte pede a resposta sem repetir o texto. Sem
      conseguir conferir no OpenCode, o turno das pendentes não abre: elas mantêm `steer.inboxId` e o agendador confere de

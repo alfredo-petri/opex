@@ -15,6 +15,7 @@ vi.mock('sonner', () => ({ toast: { error: mocks.toastError, success: vi.fn() } 
 vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), api: { post: mocks.post, get: vi.fn(() => new Promise(() => {})) } }))
 
 import { OpexComposer, type OpexComposerHandle } from '@/features/opex-agent/components/chat/OpexComposer'
+import { OpexScopeProvider } from '@/features/opex-agent/components/OpexScopeProvider'
 import { AssistantMessage, UserMessage } from '@/features/opex-agent/components/chat/OpexMessageItem'
 import { opexSessionKey, useSendOpexMessage } from '@/features/opex-agent/hooks/useOpexSessions'
 import { composerDraftsKey, returnedDraftsKey, returnToComposer } from '@/features/opex-agent/hooks/useComposerDraft'
@@ -47,6 +48,22 @@ describe('campo com o agente respondendo', () => {
   it('sem execução, Parar não aparece', () => {
     render(<OpexComposer onSend={vi.fn()} attachments={attachments} onStop={vi.fn()} running={false} sending={false} stopping={false} />)
     expect(screen.queryByRole('button', { name: 'Parar resposta' })).toBeNull()
+  })
+
+  it.each([
+    ['opex', 'Agente Opex'],
+    ['maddox', 'Agente Maddox'],
+  ] as const)('%s: durante a resposta, o campo diz que a próxima mensagem entra na fila (OPE-5)', (agent, label) => {
+    const composer = (running: boolean) => (
+      <OpexScopeProvider agent={agent}>
+        <OpexComposer onSend={vi.fn()} attachments={attachments} onStop={vi.fn()} running={running} sending={false} stopping={false} />
+      </OpexScopeProvider>
+    )
+    const { rerender } = render(composer(true))
+    const input = screen.getByLabelText(`Mensagem para o ${label}`) as HTMLTextAreaElement
+    expect(input.placeholder).toBe('Envie outra mensagem: ela entra na fila…')
+    rerender(composer(false))
+    expect(input.placeholder).toBe(`Peça algo ao ${label}…`)
   })
 
   it('o texto do envio que falhou volta sem apagar o que foi digitado depois', () => {
